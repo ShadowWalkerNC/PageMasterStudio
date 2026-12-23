@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import * as THREE from "three";
   import { readCoverImage, readPageAudio, readPageImage } from "../api";
+  import { flipLeafFor, spreadFor, type SpreadLeaf } from "../pageSpread";
   import { parseStoryBlocks } from "../richtext";
   import type { Publication, PublicationPage } from "../types";
   import { isWebGLAvailable, prefersReducedMotion } from "../webgl";
@@ -11,11 +13,26 @@
     onBack: () => void;
     onEdit?: () => void;
     onSwitchFlat?: () => void;
+    /** Page to open on (cover = 0); lets the parent preserve position across reader modes. */
+    initialIndex?: number;
+    onIndexChange?: (index: number) => void;
   }
 
-  let { publication, onBack, onEdit, onSwitchFlat }: Props = $props();
+  let { publication, onBack, onEdit, onSwitchFlat, initialIndex = 0, onIndexChange }: Props = $props();
 
-  let index = $state(0);
+  function clampIndex(i: number): number {
+    return Math.min(Math.max(0, i), publication.pages.length);
+  }
+
+  // initialIndex is intentionally initial-only: later turns report via onIndexChange.
+  let index = $state(untrack(() => clampIndex(initialIndex)));
+
+  function setIndex(nextIdx: number) {
+    const clamped = clampIndex(nextIdx);
+    if (clamped === index) return;
+    index = clamped;
+    onIndexChange?.(clamped);
+  }
   let hostEl = $state<HTMLDivElement | null>(null);
   let webglFailed = $state(false);
   let audioUri = $state<string | null>(null);
@@ -302,22 +319,24 @@
       return tex;
     }
 
-    function refreshSpread() {
-      const idx = index;
-      const rightTex = textureForPageIdx(idx);
-      rightMat.map = rightTex;
-      rightMat.needsUpdate = true;
+    function blankTexture(): THREE.CanvasTexture {
+      const bt = new THREE.CanvasTexture(drawPageCanvas(null, 0));
+      bt.colorSpace = THREE.SRGBColorSpace;
+      texCache.push(bt);
+      return bt;
+    }
 
-      if (idx > 0) {
-        const leftTex = textureForPageIdx(idx - 1);
-        leftMat.map = leftTex;
-      } else {
-        const blank = drawPageCanvas(null, 0);
-        const bt = new THREE.CanvasTexture(blank);
-        bt.colorSpace = THREE.SRGBColorSpace;
-        texCache.push(bt);
-        leftMat.map = bt;
-      }
+    function textureForLeaf(leaf: SpreadLeaf): THREE.CanvasTexture {
+      if (leaf.kind === "blank") return blankTexture();
+      return textureForPageIdx(leaf.kind === "cover" ? 0 : leaf.page);
+    }
+
+    // Cover is its own spread (see pageSpread.ts): it never sits beside page 1.
+    function refreshSpread() {
+      const spread = spreadFor(index);
+      rightMat.map = textureForLeaf(spread.right);
+      rightMat.needsUpdate = true;
+      leftMat.map = textureForLeaf(spread.left);
       leftMat.needsUpdate = true;
     }
 
@@ -351,13 +370,50 @@
       flipping = true;
       flipStart = performance.now();
       pivot.visible = true;
-      const frontTex = textureForPageIdx(dir === "next" ? index : Math.min(pub.pages.length, index + 1));
-      const backTex = textureForPageIdx(dir === "next" ? Math.min(pub.pages.length, index + 1) : index);
-      leafFrontMat.map = frontTex;
+      // The leaf is the page being turned (see pageSpread.ts).
+      const leaf = flipLeafFor(index, dir);
+      leafFrontMat.map = textureForLeaf(leaf.front);
       leafFrontMat.needsUpdate = true;
-      leafBackMat.map = backTex;
+      leafBackMat.map = textureForLeaf(leaf.back);
       leafBackMat.needsUpdate = true;
     };
+
+    // Click/drag page turns: click right side = next, left side = previous;
+    // a horizontal drag past the threshold turns in the drag direction.
+    const DRAG_THRESHOLD_PX = 40;
+    let pressX: number | null = null;
+    let pressY: number | null = null;
+
+    function onCanvasPointerDown(e: PointerEvent) {
+      pressX = e.clientX;
+      pressY = e.clientY;
+    }
+
+    function onCanvasPointerUp(e: PointerEvent) {
+      if (pressX === null || pressY === null) return;
+      const dx = e.clientX - pressX;
+      const dy = e.clientY - pressY;
+      pressX = null;
+      pressY = null;
+      if (Math.abs(dx) >= DRAG_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        if (dx < 0) next();
+        else prev();
+        return;
+      }
+      if (Math.hypot(dx, dy) > 12) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (e.clientX - rect.left >= rect.width / 2) next();
+      else prev();
+    }
+
+    function onCanvasPointerCancel() {
+      pressX = null;
+      pressY = null;
+    }
+
+    renderer.domElement.addEventListener("pointerdown", onCanvasPointerDown);
+    renderer.domElement.addEventListener("pointerup", onCanvasPointerUp);
+    renderer.domElement.addEventListener("pointercancel", onCanvasPointerCancel);
 
     refreshSpread();
 
@@ -400,6 +456,9 @@
       triggerFlip = null;
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      renderer.domElement.removeEventListener("pointerdown", onCanvasPointerDown);
+      renderer.domElement.removeEventListener("pointerup", onCanvasPointerUp);
+      renderer.domElement.removeEventListener("pointercancel", onCanvasPointerCancel);
       for (const tex of texCache) tex.dispose();
       pageGeo.dispose();
       leftMat.dispose();
@@ -425,7 +484,7 @@
     if (index > 0) {
       stopAudio();
       triggerFlip?.("prev");
-      index -= 1;
+      setIndex(index - 1);
     }
   }
 
@@ -433,7 +492,7 @@
     if (index < pageCount) {
       stopAudio();
       triggerFlip?.("next");
-      index += 1;
+      setIndex(index + 1);
     }
   }
 
@@ -451,7 +510,7 @@
     if (autoAdvance && index < pageCount) {
       pendingAutoPlay = true;
       triggerFlip?.("next");
-      index += 1;
+      setIndex(index + 1);
     }
   }
 
@@ -475,7 +534,16 @@
       3D WebGL is unavailable on this display; showing the accessible Flat Reader.
     {/if}
   </p>
-  <FlatReader {publication} {onBack} {onEdit} />
+  <FlatReader
+    {publication}
+    {onBack}
+    {onEdit}
+    initialIndex={index}
+    onIndexChange={(i) => {
+      index = i;
+      onIndexChange?.(i);
+    }}
+  />
 {:else}
   <div class="toolbar">
     <button type="button" class="btn btn-secondary" onclick={() => { stopAudio(); onBack(); }}>
@@ -498,7 +566,22 @@
 
   <p class="byline">by {publication.author} &middot; Ages {publication.age_band}</p>
 
-  <div class="reader3d-stage" bind:this={hostEl}></div>
+  <nav class="reader-nav" aria-label="Reader pages">
+    <button type="button" class="btn btn-secondary" onclick={prev} disabled={index === 0}>
+      &larr; Previous
+    </button>
+    <span class="reader-count" role="status" aria-live="polite">
+      {index === 0 ? "Cover" : `Page ${index} of ${pageCount}`}
+    </span>
+    <button type="button" class="btn btn-secondary" onclick={next} disabled={index === pageCount}>
+      Next &rarr;
+    </button>
+  </nav>
+
+  <div class="reader3d-frame">
+    <div class="reader3d-stage" bind:this={hostEl}></div>
+    <p class="reader3d-hint" role="note">Click or drag to turn the page</p>
+  </div>
 
   {#if !isCover && audioUri}
     <div class="reader-audio-bar" role="region" aria-label="Read-aloud narration">
@@ -525,16 +608,4 @@
       </button>
     </div>
   {/if}
-
-  <nav class="reader-nav" aria-label="Reader pages">
-    <button type="button" class="btn btn-secondary" onclick={prev} disabled={index === 0}>
-      &larr; Previous
-    </button>
-    <span class="reader-count" role="status" aria-live="polite">
-      {index === 0 ? "Cover" : `Page ${index} of ${pageCount}`}
-    </span>
-    <button type="button" class="btn btn-secondary" onclick={next} disabled={index === pageCount}>
-      Next &rarr;
-    </button>
-  </nav>
 {/if}

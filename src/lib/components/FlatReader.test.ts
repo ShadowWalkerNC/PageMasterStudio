@@ -208,4 +208,29 @@ describe("FlatReader", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+
+  it("opens at initialIndex, reports page turns, and keeps nav above the page", () => {
+    const pub = makePublication();
+    const onIndexChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const app = mount(FlatReader, {
+      target: host,
+      props: { publication: pub, onBack: vi.fn(), initialIndex: 2, onIndexChange },
+    });
+    flushSync();
+    mounted.push({ app, host });
+
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 2 of 4");
+
+    // Previous/Next sit above the page so they are visible without scrolling.
+    const nav = host.querySelector(".reader-nav")!;
+    const page = host.querySelector(".reader-page")!;
+    expect(nav.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    (host.querySelectorAll(".reader-nav button")[1] as HTMLButtonElement).click();
+    flushSync();
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 3 of 4");
+    expect(onIndexChange).toHaveBeenCalledWith(3);
+  });
 });

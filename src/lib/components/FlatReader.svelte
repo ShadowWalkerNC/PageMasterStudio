@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { readCoverImage, readPageAudio, readPageImage } from "../api";
   import { parseStoryBlocks } from "../richtext";
   import type { Publication } from "../types";
@@ -7,12 +8,27 @@
     publication: Publication;
     onBack: () => void;
     onEdit?: () => void;
+    /** Page to open on (cover = 0); lets the parent preserve position across reader modes. */
+    initialIndex?: number;
+    onIndexChange?: (index: number) => void;
   }
 
-  let { publication, onBack, onEdit }: Props = $props();
+  let { publication, onBack, onEdit, initialIndex = 0, onIndexChange }: Props = $props();
+
+  function clampIndex(i: number): number {
+    return Math.min(Math.max(0, i), publication.pages.length);
+  }
 
   let headingEl = $state<HTMLHeadingElement | null>(null);
-  let index = $state(0);
+  // initialIndex is intentionally initial-only: later turns report via onIndexChange.
+  let index = $state(untrack(() => clampIndex(initialIndex)));
+
+  function setIndex(nextIdx: number) {
+    const clamped = clampIndex(nextIdx);
+    if (clamped === index) return;
+    index = clamped;
+    onIndexChange?.(clamped);
+  }
   let coverUri = $state<string | null>(null);
   let imageUri = $state<string | null>(null);
   let audioUri = $state<string | null>(null);
@@ -30,7 +46,9 @@
 
   $effect(() => {
     void publication.id;
-    index = 0;
+    // Opening a (different) book starts at the requested page; untrack keeps
+    // later page turns from re-running this effect and stealing focus.
+    index = untrack(() => clampIndex(initialIndex));
     headingEl?.focus();
   });
 
@@ -132,21 +150,21 @@
     isPlaying = false;
     if (autoAdvance && index < pageCount) {
       pendingAutoPlay = true;
-      index += 1;
+      setIndex(index + 1);
     }
   }
 
   function prev() {
     if (index > 0) {
       stopAudio();
-      index -= 1;
+      setIndex(index - 1);
     }
   }
 
   function next() {
     if (index < pageCount) {
       stopAudio();
-      index += 1;
+      setIndex(index + 1);
     }
   }
 
@@ -197,6 +215,23 @@
 {#if pageCount === 0}
   <p>This book has no pages yet.</p>
 {:else}
+  <nav class="reader-nav" aria-label="Reader pages">
+    <button type="button" class="btn btn-secondary" onclick={prev} disabled={index === 0}>
+      &larr; Previous
+    </button>
+    <span class="reader-count" role="status" aria-live="polite">
+      {index === 0 ? "Cover" : `Page ${index} of ${pageCount}`}
+    </span>
+    <button
+      type="button"
+      class="btn btn-secondary"
+      onclick={next}
+      disabled={index === pageCount}
+    >
+      Next &rarr;
+    </button>
+  </nav>
+
   {#if isCover}
     <div
       class="reader-page reader-cover"
@@ -293,21 +328,4 @@
       </button>
     </div>
   {/if}
-
-  <nav class="reader-nav" aria-label="Reader pages">
-    <button type="button" class="btn btn-secondary" onclick={prev} disabled={index === 0}>
-      &larr; Previous
-    </button>
-    <span class="reader-count" role="status" aria-live="polite">
-      {index === 0 ? "Cover" : `Page ${index} of ${pageCount}`}
-    </span>
-    <button
-      type="button"
-      class="btn btn-secondary"
-      onclick={next}
-      disabled={index === pageCount}
-    >
-      Next &rarr;
-    </button>
-  </nav>
 {/if}

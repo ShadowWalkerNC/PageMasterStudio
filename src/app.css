@@ -1321,7 +1321,9 @@ body {
 }
 
 .reader-cover {
-  border-top: 12px solid var(--cover-color, var(--accent));
+  background: var(--cover-color, var(--accent));
+  border-color: var(--cover-color, var(--accent));
+  color: #fffdf8;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1335,7 +1337,7 @@ body {
   width: 4.5rem;
   height: 5px;
   border-radius: 999px;
-  background: var(--cover-color, var(--accent));
+  background: rgba(255, 253, 248, 0.55);
 }
 
 .reader-cover-art {
@@ -1354,12 +1356,14 @@ body {
   margin: 0 0 0.35rem;
   font-size: clamp(1.5rem, 3vw, 2.2rem);
   line-height: 1.2;
+  color: #fffdf8;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
 .reader-cover-author,
 .reader-cover-age {
   margin: 0.15rem 0;
-  color: var(--ink-soft);
+  color: rgba(255, 253, 248, 0.92);
   font-weight: 600;
 }
 
@@ -1591,8 +1595,17 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-top: 1.25rem;
+  margin: 0 0 1rem;
   flex-wrap: wrap;
+  /* Control bar sits above the page and sticks to the viewport top while
+     scrolling, so Previous/Next are visible without scrolling at 1280x720. */
+  position: sticky;
+  top: 0.5rem;
+  z-index: 20;
+  background: var(--cream);
+  padding: 0.5rem 0.6rem;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .reader-count {
@@ -1813,6 +1826,39 @@ body {
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--ink-soft);
+}
+
+.shelf3d-idle-prompt {
+  justify-content: center;
+  text-align: center;
+}
+
+.shelf3d-idle-prompt p {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.reader3d-frame {
+  position: relative;
+}
+
+.reader3d-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 0.75rem;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0.35rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(38, 29, 21, 0.78);
+  color: #fffdf8;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+  /* The hint floats over the canvas edge but never intercepts page turns. */
+  pointer-events: none;
+  z-index: 2;
 }
 
 .reader-mode-bar {

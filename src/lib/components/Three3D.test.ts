@@ -137,4 +137,75 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
     expect(host.querySelector(".shelf3d-fallback-note")).not.toBeNull();
     expect(host.querySelector(".reader-cover")).not.toBeNull();
   });
+
+  it("preserves page position when switching between Flat Reader and 3D Page-Flip", async () => {
+    const full: BookWithPages = {
+      book: makeBook(),
+      pages: [
+        {
+          id: "p1",
+          position: 1,
+          text: "Choo choo through the pines.",
+          text_align: "left",
+          font_size: "md",
+          layout: "art-top",
+          image_file: null,
+          image_alt: "",
+          image_fit: "contain",
+          audio_file: null,
+        },
+        {
+          id: "p2",
+          position: 2,
+          text: "Over the trestle bridge.",
+          text_align: "left",
+          font_size: "md",
+          layout: "text-only",
+          image_file: null,
+          image_alt: "",
+          image_fit: "contain",
+          audio_file: null,
+        },
+      ],
+    };
+    mockedApi.getBook.mockResolvedValue(full);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const app = mount(Reader, {
+      target: host,
+      props: { bookId: "book-3d", onBack: vi.fn() },
+    });
+    mounted.push({ app, host });
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".reader-cover")).not.toBeNull();
+    });
+
+    const count = () => host.querySelector(".reader-count")?.textContent?.trim();
+    const nextBtn = () =>
+      host.querySelectorAll(".reader-nav button")[1] as HTMLButtonElement;
+    const modeBtn = (label: string) =>
+      Array.from(host.querySelectorAll(".reader-mode-bar button")).find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement;
+
+    nextBtn().click();
+    flushSync();
+    expect(count()).toBe("Page 1 of 2");
+
+    // 3D falls back to FlatReader in jsdom, but position must survive the switch.
+    modeBtn("3D Page-Flip").click();
+    flushSync();
+    expect(count()).toBe("Page 1 of 2");
+
+    nextBtn().click();
+    flushSync();
+    expect(count()).toBe("Page 2 of 2");
+
+    modeBtn("Flat Reader").click();
+    flushSync();
+    expect(count()).toBe("Page 2 of 2");
+  });
 });

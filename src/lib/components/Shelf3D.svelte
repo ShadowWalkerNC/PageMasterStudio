@@ -1,5 +1,17 @@
 <script lang="ts">
   import * as THREE from "three";
+  import {
+    clamp01,
+    easeInOutCubic,
+    easeOutBack,
+    easeOutCubic,
+    moveToward,
+    shelfTargets,
+    SHELF_HOVER_SECONDS,
+    SHELF_PULL_SECONDS,
+    SHELF_ROT_SECONDS,
+    SHELF_SHIFT_SECONDS,
+  } from "../shelfMotion";
   import { trimLabel, type Book } from "../types";
   import { isWebGLAvailable, prefersReducedMotion } from "../webgl";
   import SpineShelf from "./SpineShelf.svelte";
@@ -36,9 +48,8 @@
   const reducedMotion = prefersReducedMotion();
   const canUse3D = $derived(!reducedMotion && !webglFailed && isWebGLAvailable());
 
-  let selectedBook = $derived(
-    books.find((b) => b.id === selectedId) ?? books[0] ?? null,
-  );
+  // Idle state: no selection until the user explicitly picks a book.
+  let selectedBook = $derived(books.find((b) => b.id === selectedId) ?? null);
 
   // Non-reactive lookup so the animation loop reads latest selection immediately.
   let activeBookId = "";
@@ -46,6 +57,19 @@
   $effect(() => {
     activeBookId = selectedBook?.id ?? "";
   });
+
+  function reshelve() {
+    selectedId = null;
+    confirmingDeleteId = null;
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    // Escape reshelves the selected book (App-level Escape only acts on the "new" view).
+    if (event.key === "Escape" && selectedId !== null) {
+      reshelve();
+    }
+  }
 
   function pct(book: Book): number {
     return book.page_count > 0
@@ -246,7 +270,25 @@
       baseY: number;
       baseZ: number;
       tiltZ: number;
+      /** 0 = shelved flush, 1 = pulled fully out (chases pullTarget). */
+      pull: number;
+      /** 0 = spine facing out, 1 = rotated to cover (chases rotTarget). */
+      rot: number;
+      /** 0..1 hover/focus glow amount. */
+      hoverT: number;
+      /** Lateral nudge so a rotating neighbor never occludes this book. */
+      shift: number;
+      /** Per-book materials safe to brighten on hover (never the shared pageMat). */
+      glowMats: THREE.MeshStandardMaterial[];
     }
+
+    // Pose targets; timing/sequencing live in shelfMotion.ts (unit-tested).
+    const OUT_Z = 1.15;
+    const OUT_LIFT = 0.06;
+    const HOVER_OUT = 0.08;
+    const HOVER_LIFT = 0.03;
+    const NEIGHBOR_SHIFT = 0.24;
+    const COVER_ANGLE = Math.PI * 0.44;
 
     const entries: BookEntry[] = [];
     const spacing = 0.68;
@@ -282,7 +324,19 @@
       mesh.rotation.z = tiltZ;
       mesh.userData.bookId = book.id;
       scene.add(mesh);
-      entries.push({ id: book.id, mesh, baseX, baseY, baseZ, tiltZ });
+      entries.push({
+        id: book.id,
+        mesh,
+        baseX,
+        baseY,
+        baseZ,
+        tiltZ,
+        pull: 0,
+        rot: 0,
+        hoverT: 0,
+        shift: 0,
+        glowMats: [coverMat, backMat, spineMat],
+      });
 
       // Async load cover art texture if present
       const uri = currentCovers[book.id];
@@ -324,6 +378,9 @@
       if (id) {
         selectedId = id;
         confirmingDeleteId = null;
+      } else {
+        // Clicking/tapping empty shelf space reshelves.
+        reshelve();
       }
     }
 
@@ -348,20 +405,48 @@
     resizeObserver.observe(container);
 
     let rafId = 0;
-    function animate() {
+    let prevFrameMs = -1;
+    function animate(nowMs: number) {
       if (disposed) return;
-      for (const entry of entries) {
-        const isSelected = entry.id === activeBookId;
-        const isHovered = entry.id === hoveredBookId;
-        const targetZ = isSelected ? 1.15 : isHovered ? 0.25 : entry.baseZ;
-        const targetY = isSelected ? entry.baseY + 0.14 : isHovered ? entry.baseY + 0.06 : entry.baseY;
-        const targetRotY = isSelected ? -Math.PI * 0.44 : isHovered ? -0.14 : 0;
-        const targetRotZ = isSelected ? 0 : entry.tiltZ;
+      const dt = prevFrameMs < 0 ? 1 / 60 : Math.min(0.05, (nowMs - prevFrameMs) / 1000);
+      prevFrameMs = nowMs;
 
-        entry.mesh.position.z += (targetZ - entry.mesh.position.z) * 0.11;
-        entry.mesh.position.y += (targetY - entry.mesh.position.y) * 0.11;
-        entry.mesh.rotation.y += (targetRotY - entry.mesh.rotation.y) * 0.11;
-        entry.mesh.rotation.z += (targetRotZ - entry.mesh.rotation.z) * 0.11;
+      // Neighbors ease aside only while the selected book is actually rotating.
+      const selIdx = activeBookId ? entries.findIndex((e) => e.id === activeBookId) : -1;
+      const selRotEased = selIdx >= 0 ? easeInOutCubic(clamp01(entries[selIdx].rot)) : 0;
+
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const isSelected = entry.id === activeBookId;
+        const isHovered = entry.id === hoveredBookId && !isSelected;
+
+        // Sequence: pull straight out first (~250ms ease-out), then rotate to
+        // cover (~300ms ease-in-out) once mostly out. Reshelve reverses it:
+        // rotate back to spine first, then slide into the slot flush.
+        const { pullTarget, rotTarget } = shelfTargets(entry.pull, entry.rot, isSelected);
+        entry.pull = moveToward(entry.pull, pullTarget, dt / SHELF_PULL_SECONDS);
+        entry.rot = moveToward(entry.rot, rotTarget, dt / SHELF_ROT_SECONDS);
+        entry.hoverT = moveToward(entry.hoverT, isHovered ? 1 : 0, dt / SHELF_HOVER_SECONDS);
+
+        let shiftTarget = 0;
+        if (!isSelected && selIdx >= 0 && Math.abs(i - selIdx) === 1) {
+          shiftTarget = (i < selIdx ? -1 : 1) * NEIGHBOR_SHIFT * selRotEased;
+        }
+        entry.shift = moveToward(entry.shift, shiftTarget, dt / SHELF_SHIFT_SECONDS);
+
+        const pullEased = easeOutBack(clamp01(entry.pull));
+        const rotEased = easeInOutCubic(clamp01(entry.rot));
+        const hoverEased = easeOutCubic(clamp01(entry.hoverT));
+
+        entry.mesh.position.z = entry.baseZ + (OUT_Z - entry.baseZ) * pullEased + HOVER_OUT * hoverEased;
+        entry.mesh.position.y = entry.baseY + OUT_LIFT * pullEased + HOVER_LIFT * hoverEased;
+        entry.mesh.position.x = entry.baseX + entry.shift;
+        // Hover/focus never rotates; only an explicit selection turns the book.
+        entry.mesh.rotation.y = -COVER_ANGLE * rotEased;
+        entry.mesh.rotation.z = entry.tiltZ * (1 - rotEased);
+        for (const mat of entry.glowMats) {
+          mat.emissive.setScalar(0.07 * hoverEased);
+        }
       }
       renderer.render(scene, camera);
       rafId = requestAnimationFrame(animate);
@@ -380,6 +465,8 @@
     };
   });
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 {#if !canUse3D}
   <p class="shelf3d-fallback-note" role="status">
@@ -413,6 +500,12 @@
           onclick={() => {
             selectedId = book.id;
             confirmingDeleteId = null;
+          }}
+          onfocus={() => {
+            hoveredBookId = book.id;
+          }}
+          onblur={() => {
+            if (hoveredBookId === book.id) hoveredBookId = "";
           }}
         >
           {book.title}
@@ -552,6 +645,10 @@
           </button>
         {/if}
       </div>
+    </section>
+  {:else}
+    <section class="spine-details shelf3d-idle-prompt" aria-label="No book selected">
+      <p role="status">Pick a book to see its details.</p>
     </section>
   {/if}
 {/if}

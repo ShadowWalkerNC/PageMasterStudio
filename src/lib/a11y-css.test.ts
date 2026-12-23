@@ -32,3 +32,21 @@ describe("accessibility stylesheet contract", () => {
     expect(css).toMatch(/repeat\(auto-fill,\s*minmax\(16rem,\s*1fr\)\)/);
   });
 });
+
+// Must-fix slice 1 stylesheet contract: reachable reader controls, flat cover
+// uses the book cover color, 3D hint never blocks page turns.
+describe("must-fix slice 1 stylesheet contract", () => {
+  it("sticks the reader control bar to the viewport top", () => {
+    expect(css).toMatch(/\.reader-nav\s*\{[^}]*position:\s*sticky/s);
+    expect(css).toMatch(/\.reader-nav\s*\{[^}]*top:\s*0\.5rem/s);
+  });
+
+  it("paints the flat cover with the book cover color", () => {
+    expect(css).toMatch(/\.reader-cover\s*\{[^}]*background:\s*var\(--cover-color/s);
+    expect(css).toMatch(/\.reader-cover-title\s*\{[^}]*color:\s*#fffdf8/s);
+  });
+
+  it("floats the 3D page-turn hint without intercepting input", () => {
+    expect(css).toMatch(/\.reader3d-hint\s*\{[^}]*pointer-events:\s*none/s);
+  });
+});
