@@ -1,8 +1,36 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { readCoverImage, readPageAudio, readPageImage } from "../api";
+  import {
+    clearInk,
+    COVER_PAGE_ID,
+    INK_ALPHA,
+    INK_COLOR,
+    INK_WIDTH,
+    loadInk,
+    normalizePoint,
+    saveInk,
+    type InkPoint,
+    type InkStrokes,
+  } from "../ink";
+  import {
+    clampTypeScale,
+    DESK_THEMES,
+    loadSettings,
+    saveSettings,
+    TYPE_SCALE_STEP,
+    type DeskTheme,
+  } from "../readerSettings";
   import { parseStoryBlocks } from "../richtext";
-  import type { Publication } from "../types";
+  import { trimLabel, type Publication } from "../types";
+  import {
+    collectPageWords,
+    countSentences,
+    countWords,
+    splitRunPreservingSpaces,
+    spokenTextFrom,
+    type RunPart,
+  } from "../wordNarration";
 
   interface Props {
     publication: Publication;
@@ -22,10 +50,18 @@
   let headingEl = $state<HTMLHeadingElement | null>(null);
   // initialIndex is intentionally initial-only: later turns report via onIndexChange.
   let index = $state(untrack(() => clampIndex(initialIndex)));
+  let readerSettings = $state(untrack(() => loadSettings()));
+  let annotating = $state(false);
+  let inkStrokes = $state<InkStrokes>([]);
+  let speaking = $state(false);
+  let notesOpen = $state(false);
+  let notesText = $state("");
+  let canvasEl = $state<HTMLCanvasElement | null>(null);
 
   function setIndex(nextIdx: number) {
     const clamped = clampIndex(nextIdx);
     if (clamped === index) return;
+    stopSpeaking();
     index = clamped;
     onIndexChange?.(clamped);
   }
@@ -38,11 +74,59 @@
   let pendingAutoPlay = false;
   let touchStartX = $state<number | null>(null);
   let touchStartY = $state<number | null>(null);
+  let drawing = false;
+  let currentStroke: InkPoint[] | null = null;
 
   let pageCount = $derived(publication.pages.length);
   let isCover = $derived(index === 0);
   let current = $derived(index > 0 ? (publication.pages[index - 1] ?? null) : null);
   let blocks = $derived(current ? parseStoryBlocks(current.text) : []);
+  let pageId = $derived(isCover ? COVER_PAGE_ID : (current?.id ?? COVER_PAGE_ID));
+  let pageWords = $derived(collectPageWords(blocks));
+  let plainText = $derived(
+    blocks.map((b) => b.runs.map((r) => r.text).join("")).join(" "),
+  );
+  let wordCount = $derived(countWords(plainText));
+  let sentenceCount = $derived(countSentences(plainText));
+  let avgWords = $derived(
+    sentenceCount > 0 ? Math.round((wordCount / sentenceCount) * 10) / 10 : 0,
+  );
+  let notesKey = $derived(`pagemaster.notes.v1.${publication.id}.${pageId}`);
+  let hasPageArt = $derived(
+    !isCover && !!current?.image_file && current.layout !== "text-only",
+  );
+  let artworkNote = $derived.by(() => {
+    if (isCover) {
+      if (!publication.cover_image) return "No artwork on this page";
+      return publication.cover_alt || `${publication.title} cover illustration`;
+    }
+    if (!hasPageArt) return "No artwork on this page";
+    return current?.image_alt || "Page illustration";
+  });
+  let hasRecorded = $derived(!isCover && !!current?.audio_file);
+
+  interface RenderRun {
+    kind: "plain" | "bold" | "italic";
+    parts: RunPart[];
+  }
+  interface RenderBlock {
+    type: "heading" | "paragraph";
+    runs: RenderRun[];
+  }
+  // Global word index across the page so a tap can speak from that word on.
+  let renderBlocks = $derived.by((): RenderBlock[] => {
+    let next = 0;
+    return blocks.map((b) => ({
+      type: b.type,
+      runs: b.runs.map((r) => {
+        const parts = splitRunPreservingSpaces(r.text, next);
+        for (const p of parts) {
+          if (p.kind === "word") next += 1;
+        }
+        return { kind: r.kind, parts };
+      }),
+    }));
+  });
 
   $effect(() => {
     void publication.id;
@@ -128,6 +212,223 @@
     };
   });
 
+  // Reload per page ink when the page changes.
+  $effect(() => {
+    const bookId = publication.id;
+    const pid = pageId;
+    drawing = false;
+    currentStroke = null;
+    inkStrokes = loadInk(bookId, pid);
+    requestAnimationFrame(() => redrawInk());
+  });
+
+  // Redraw ink when the sheet resizes (ResizeObserver) with DPR scaling.
+  // The canvas lives inside the scrolling sheet content so ink scrolls with text.
+  $effect(() => {
+    const canvas = canvasEl;
+    if (!canvas) return;
+    redrawInk();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => redrawInk());
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  });
+
+  // Artwork loads after the page renders and changes sheet height.
+  $effect(() => {
+    void imageUri;
+    void coverUri;
+    requestAnimationFrame(() => redrawInk());
+  });
+
+  // Load private local notes for this page.
+  $effect(() => {
+    const key = notesKey;
+    try {
+      notesText = localStorage.getItem(key) ?? "";
+    } catch {
+      notesText = "";
+    }
+  });
+
+  // Cancel device voice speech on mode exit or unmount.
+  $effect(() => {
+    return () => {
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // Speech is optional; ignore missing API.
+      }
+    };
+  });
+
+  function stopSpeaking() {
+    speaking = false;
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // Speech is optional; ignore missing API.
+    }
+  }
+
+  function speakFromWord(fromIndex: number) {
+    stopSpeaking();
+    const text = spokenTextFrom(pageWords, fromIndex);
+    if (!text) return;
+    try {
+      const synth = window.speechSynthesis;
+      if (!synth) return;
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.onend = () => {
+        speaking = false;
+      };
+      utter.onerror = () => {
+        speaking = false;
+      };
+      speaking = true;
+      synth.speak(utter);
+    } catch {
+      speaking = false;
+    }
+  }
+
+  function handleWordClick(wordIndex: number) {
+    if (annotating) return;
+    speakFromWord(wordIndex);
+  }
+
+  function redrawInk() {
+    const canvas = canvasEl;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const bw = Math.round(rect.width * dpr);
+    const bh = Math.round(rect.height * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.strokeStyle = INK_COLOR;
+    ctx.fillStyle = INK_COLOR;
+    ctx.globalAlpha = INK_ALPHA;
+    ctx.lineWidth = INK_WIDTH;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    const all: InkStrokes =
+      currentStroke && currentStroke.length > 0
+        ? [...inkStrokes, { points: currentStroke }]
+        : inkStrokes;
+    for (const stroke of all) {
+      if (stroke.points.length === 1) {
+        const p = stroke.points[0];
+        ctx.beginPath();
+        ctx.arc(p.x * rect.width, p.y * rect.height, INK_WIDTH / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (stroke.points.length > 1) {
+        ctx.beginPath();
+        ctx.moveTo(stroke.points[0].x * rect.width, stroke.points[0].y * rect.height);
+        for (let i = 1; i < stroke.points.length; i += 1) {
+          ctx.lineTo(stroke.points[i].x * rect.width, stroke.points[i].y * rect.height);
+        }
+        ctx.stroke();
+      }
+    }
+  }
+
+  function inkPosition(event: PointerEvent): InkPoint | null {
+    const canvas = canvasEl;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    return normalizePoint(
+      event.clientX,
+      event.clientY,
+      rect.left,
+      rect.top,
+      rect.width,
+      rect.height,
+    );
+  }
+
+  function onInkDown(event: PointerEvent) {
+    if (!annotating) return;
+    event.preventDefault();
+    try {
+      canvasEl?.setPointerCapture(event.pointerId);
+    } catch {
+      // Capture is optional.
+    }
+    const point = inkPosition(event);
+    if (!point) return;
+    drawing = true;
+    currentStroke = [point];
+    redrawInk();
+  }
+
+  function onInkMove(event: PointerEvent) {
+    if (!annotating || !drawing || !currentStroke) return;
+    event.preventDefault();
+    const point = inkPosition(event);
+    if (!point) return;
+    currentStroke.push(point);
+    redrawInk();
+  }
+
+  function endInkStroke() {
+    if (!annotating || !drawing) return;
+    if (currentStroke && currentStroke.length > 0) {
+      inkStrokes = [...inkStrokes, { points: currentStroke }];
+      saveInk(publication.id, pageId, inkStrokes);
+    }
+    drawing = false;
+    currentStroke = null;
+    redrawInk();
+  }
+
+  function undoInkStroke() {
+    if (inkStrokes.length === 0) return;
+    inkStrokes = inkStrokes.slice(0, -1);
+    saveInk(publication.id, pageId, inkStrokes);
+    requestAnimationFrame(() => redrawInk());
+  }
+
+  function clearPageInk() {
+    inkStrokes = [];
+    clearInk(publication.id, pageId);
+    requestAnimationFrame(() => redrawInk());
+  }
+
+  function toggleAnnotating() {
+    annotating = !annotating;
+    if (annotating) stopSpeaking();
+  }
+
+  function changeTypeScale(delta: number) {
+    const next = clampTypeScale(
+      Math.round((readerSettings.typeScale + delta) * 10) / 10,
+    );
+    readerSettings = { ...readerSettings, typeScale: next };
+    saveSettings(readerSettings);
+  }
+
+  function setDeskTheme(theme: DeskTheme) {
+    readerSettings = { ...readerSettings, deskTheme: theme };
+    saveSettings(readerSettings);
+  }
+
+  function saveNotesInput(value: string) {
+    notesText = value;
+    try {
+      localStorage.setItem(notesKey, value);
+    } catch {
+      // Private mode: notes stay in memory for this session.
+    }
+  }
+
   function stopAudio() {
     pendingAutoPlay = false;
     if (audioEl) {
@@ -154,6 +455,11 @@
     }
   }
 
+  function goToPage(target: number) {
+    stopAudio();
+    setIndex(target);
+  }
+
   function prev() {
     if (index > 0) {
       stopAudio();
@@ -168,12 +474,35 @@
     }
   }
 
+  function goBack() {
+    stopAudio();
+    stopSpeaking();
+    onBack();
+  }
+
   function handleKeydown(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     if (event.key === "Escape") {
+      if (notesOpen) {
+        notesOpen = false;
+        return;
+      }
       stopAudio();
+      stopSpeaking();
       onBack();
-    } else if (event.key === "ArrowLeft") prev();
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "TEXTAREA" ||
+        target.tagName === "INPUT" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (event.key === "ArrowLeft") prev();
     else if (event.key === "ArrowRight") next();
   }
 
@@ -201,7 +530,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <div class="toolbar">
-  <button type="button" class="btn btn-secondary" onclick={onBack} aria-label="Back to library">
+  <button type="button" class="btn btn-secondary" onclick={goBack} aria-label="Back to library">
     &larr; Library
   </button>
   <h2 tabindex="-1" bind:this={headingEl}>{publication.title}</h2>
@@ -232,76 +561,249 @@
     </button>
   </nav>
 
-  {#if isCover}
-    <div
-      class="reader-page reader-cover"
-      style={`--cover-color: ${publication.cover_color || "#8c3f1d"}`}
-      role="region"
-      aria-label="Book cover"
-      ontouchstart={handleTouchStart}
-      ontouchend={handleTouchEnd}
-    >
-      <div class="reader-cover-accent" aria-hidden="true"></div>
-      {#if coverUri}
-        <figure class="reader-cover-art">
-          <img
-            src={coverUri}
-            alt={publication.cover_alt || `${publication.title} cover illustration`}
-          />
-        </figure>
+  <div class="quiet-tools" role="toolbar" aria-label="Quiet page tools">
+    <div class="quiet-tool-group" role="group" aria-label="Annotation">
+      <button
+        type="button"
+        class="btn btn-secondary btn-compact"
+        class:is-pressed={annotating}
+        aria-pressed={annotating}
+        onclick={toggleAnnotating}
+      >
+        Annotate
+      </button>
+      {#if annotating}
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact"
+          onclick={undoInkStroke}
+          disabled={inkStrokes.length === 0}
+        >
+          Undo stroke
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact"
+          onclick={clearPageInk}
+          disabled={inkStrokes.length === 0}
+        >
+          Clear ink
+        </button>
       {/if}
-      <div class="reader-cover-meta">
-        <h3 class="reader-cover-title">{publication.title}</h3>
-        <p class="reader-cover-author">by {publication.author}</p>
-        <p class="reader-cover-age">Ages {publication.age_band}</p>
-      </div>
     </div>
-  {:else if current}
-    <div
-      class={`reader-page reader-layout-${current.layout}`}
-      class:has-art={imageUri !== null && current.layout !== "text-only"}
-      role="region"
-      aria-label={`Page ${index} of ${pageCount}`}
-      ontouchstart={handleTouchStart}
-      ontouchend={handleTouchEnd}
-    >
-      {#if imageUri && current.layout !== "text-only"}
-        <figure class="reader-art">
-          <img
-            src={imageUri}
-            class={current.image_fit === "cover" ? "fit-cover" : "fit-contain"}
-            alt={current.image_alt || "Page illustration"}
-          />
-        </figure>
-      {/if}
+    <div class="quiet-tool-group" role="group" aria-label="Study notes">
+      <button
+        type="button"
+        class="btn btn-secondary btn-compact"
+        aria-expanded={notesOpen}
+        aria-controls="quiet-study-panel"
+        onclick={() => (notesOpen = !notesOpen)}
+      >
+        Notes
+      </button>
+    </div>
+    <div class="quiet-tool-group" role="group" aria-label="Type size">
+      <button
+        type="button"
+        class="btn btn-secondary btn-compact"
+        aria-label="Decrease text size"
+        onclick={() => changeTypeScale(-TYPE_SCALE_STEP)}
+        disabled={readerSettings.typeScale <= 0.9}
+      >
+        A-
+      </button>
+      <span class="quiet-scale-label" aria-live="polite">
+        {Math.round(readerSettings.typeScale * 100)}%
+      </span>
+      <button
+        type="button"
+        class="btn btn-secondary btn-compact"
+        aria-label="Increase text size"
+        onclick={() => changeTypeScale(TYPE_SCALE_STEP)}
+        disabled={readerSettings.typeScale >= 1.4}
+      >
+        A+
+      </button>
+    </div>
+    <div class="quiet-tool-group" role="group" aria-label="Desk theme">
+      {#each DESK_THEMES as theme (theme.id)}
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact"
+          class:is-pressed={readerSettings.deskTheme === theme.id}
+          aria-pressed={readerSettings.deskTheme === theme.id}
+          onclick={() => setDeskTheme(theme.id)}
+        >
+          {theme.label}
+        </button>
+      {/each}
+    </div>
+    {#if speaking}
+      <div class="quiet-tool-group" role="group" aria-label="Device voice">
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact"
+          onclick={stopSpeaking}
+          aria-label="Stop reading aloud"
+        >
+          Stop reading
+        </button>
+      </div>
+    {/if}
+  </div>
 
-      <div class="reader-text-block">
-        {#if blocks.length > 0}
-          <div
-            class={`story-render align-${current.text_align} size-${current.font_size}`}
-          >
-            {#each blocks as block}
-              {#if block.type === "heading"}
-                <h3>
-                  {#each block.runs as run}
-                    {#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}
-                  {/each}
-                </h3>
-              {:else}
-                <p>
-                  {#each block.runs as run}
-                    {#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}
-                  {/each}
-                </p>
-              {/if}
-            {/each}
-          </div>
-        {:else}
-          <p class="page-empty">This page has no story text yet.</p>
-        {/if}
-      </div>
-    </div>
+  {#if !isCover && pageWords.length > 0 && !annotating}
+    <p class="quiet-voice-hint">
+      Tap a word to hear the page read from there (device voice).
+    </p>
   {/if}
+  {#if annotating}
+    <p class="quiet-voice-hint" role="status">
+      Annotating: draw on the page with mouse, touch, or pen.
+    </p>
+  {/if}
+
+  <div class={`quiet-desk desk-${readerSettings.deskTheme}`}>
+    <nav class="quiet-markers" aria-label="Page markers">
+      <button
+        type="button"
+        class="quiet-marker"
+        class:is-current={index === 0}
+        aria-label="Go to cover"
+        aria-current={index === 0 ? "page" : undefined}
+        onclick={() => goToPage(0)}
+      >
+        Cover
+      </button>
+      {#each publication.pages as page, i (page.id)}
+        <button
+          type="button"
+          class="quiet-marker"
+          class:is-current={index === i + 1}
+          aria-label={`Go to page ${i + 1}`}
+          aria-current={index === i + 1 ? "page" : undefined}
+          onclick={() => goToPage(i + 1)}
+        >
+          {i + 1}
+        </button>
+      {/each}
+    </nav>
+
+    {#if isCover}
+      <div
+        class="reader-page reader-cover quiet-sheet"
+        style={`--cover-color: ${publication.cover_color || "#8c3f1d"}; --quiet-scale: ${readerSettings.typeScale}`}
+        role="region"
+        aria-label="Book cover"
+        ontouchstart={handleTouchStart}
+        ontouchend={handleTouchEnd}
+      >
+        <div class="quiet-cover-body">
+          <div class="reader-cover-accent" aria-hidden="true"></div>
+          {#if coverUri}
+            <figure class="reader-cover-art">
+              <img
+                src={coverUri}
+                alt={publication.cover_alt || `${publication.title} cover illustration`}
+              />
+            </figure>
+          {/if}
+          <div class="reader-cover-meta">
+            <h3 class="reader-cover-title">{publication.title}</h3>
+            <p class="reader-cover-author">by {publication.author}</p>
+            <p class="reader-cover-age">Ages {publication.age_band}</p>
+          </div>
+          <canvas
+            class="quiet-ink"
+            class:is-live={annotating}
+            bind:this={canvasEl}
+            aria-hidden="true"
+            onpointerdown={onInkDown}
+            onpointermove={onInkMove}
+            onpointerup={endInkStroke}
+            onpointercancel={endInkStroke}
+          ></canvas>
+        </div>
+      </div>
+    {:else if current}
+      <div
+        class={`reader-page reader-layout-${current.layout} quiet-sheet`}
+        class:has-art={imageUri !== null && current.layout !== "text-only"}
+        style={`--quiet-scale: ${readerSettings.typeScale}`}
+        role="region"
+        aria-label={`Page ${index} of ${pageCount}`}
+        ontouchstart={handleTouchStart}
+        ontouchend={handleTouchEnd}
+      >
+        <div class="quiet-sheet-body">
+          <canvas
+            class="quiet-ink"
+            class:is-live={annotating}
+            bind:this={canvasEl}
+            aria-hidden="true"
+            onpointerdown={onInkDown}
+            onpointermove={onInkMove}
+            onpointerup={endInkStroke}
+            onpointercancel={endInkStroke}
+          ></canvas>
+          {#if imageUri && current.layout !== "text-only"}
+            <figure class="reader-art quiet-plate">
+              <img
+                src={imageUri}
+                class={current.image_fit === "cover" ? "fit-cover" : "fit-contain"}
+                alt={current.image_alt || "Page illustration"}
+              />
+              {#if current.image_alt}
+                <figcaption>{current.image_alt}</figcaption>
+              {/if}
+            </figure>
+          {/if}
+
+          <div class="reader-text-block quiet-text-column">
+            {#if renderBlocks.length > 0}
+              <div
+                class={`story-render align-${current.text_align} size-${current.font_size}`}
+              >
+                {#snippet wordSpan(part: { word: string; index: number })}
+                  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: word taps are pointer-only by design so tabs and screen readers treat story text as plain text -->
+                  <span
+                    class="quiet-word"
+                    data-word-index={part.index}
+                    title="Read from here (device voice)"
+                    onclick={() => handleWordClick(part.index)}>{part.word}</span>
+                {/snippet}
+                {#each renderBlocks as block, bi (bi)}
+                  {#if block.type === "heading"}
+                    <h3>
+                      {#each block.runs as run, ri (ri)}
+                        {#if run.kind === "bold"}<strong
+                            >{#each run.parts as part, pi (pi)}{#if part.kind === "word"}{@render wordSpan(part)}{:else}{part.text}{/if}{/each}</strong
+                          >{:else if run.kind === "italic"}<em
+                            >{#each run.parts as part, pi (pi)}{#if part.kind === "word"}{@render wordSpan(part)}{:else}{part.text}{/if}{/each}</em
+                          >{:else}{#each run.parts as part, pi (pi)}{#if part.kind === "word"}{@render wordSpan(part)}{:else}{part.text}{/if}{/each}{/if}
+                      {/each}
+                    </h3>
+                  {:else}
+                    <p>
+                      {#each block.runs as run, ri (ri)}
+                        {#if run.kind === "bold"}<strong
+                            >{#each run.parts as part, pi (pi)}{#if part.kind === "word"}{@render wordSpan(part)}{:else}{part.text}{/if}{/each}</strong
+                          >{:else if run.kind === "italic"}<em
+                            >{#each run.parts as part, pi (pi)}{#if part.kind === "word"}{@render wordSpan(part)}{:else}{part.text}{/if}{/each}</em
+                          >{:else}{#each run.parts as part, pi (pi)}{#if part.kind === "word"}{@render wordSpan(part)}{:else}{part.text}{/if}{/each}{/if}
+                      {/each}
+                    </p>
+                  {/if}
+                {/each}
+              </div>
+            {:else}
+              <p class="page-empty">This page has no story text yet.</p>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {/if}
+  </div>
 
   {#if !isCover && audioUri}
     <div class="reader-audio-bar" role="region" aria-label="Read-aloud narration">
@@ -327,5 +829,93 @@
         Auto-turn pages
       </button>
     </div>
+  {/if}
+
+  {#if notesOpen}
+    <aside
+      id="quiet-study-panel"
+      class="quiet-notes"
+      aria-label="Study and author notes"
+    >
+      <div class="quiet-notes-header">
+        <h3>Study notes</h3>
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact"
+          aria-label="Close notes"
+          onclick={() => (notesOpen = false)}
+        >
+          Close
+        </button>
+      </div>
+      <section aria-label="Book details">
+        <h4>Book</h4>
+        <dl class="quiet-facts">
+          <div><dt>Title</dt><dd>{publication.title}</dd></div>
+          <div><dt>Author</dt><dd>{publication.author}</dd></div>
+          <div><dt>Ages</dt><dd>{publication.age_band}</dd></div>
+          <div><dt>Trim</dt><dd>{trimLabel(publication.trim)}</dd></div>
+        </dl>
+      </section>
+      <section aria-label="Current page details">
+        <h4>Page</h4>
+        <dl class="quiet-facts">
+          <div>
+            <dt>Position</dt>
+            <dd>{isCover ? "Cover" : `Page ${index} of ${pageCount}`}</dd>
+          </div>
+          <div><dt>Layout</dt><dd>{isCover ? "Cover" : (current?.layout ?? "-")}</dd></div>
+          <div><dt>Artwork</dt><dd>{artworkNote}</dd></div>
+          <div>
+            <dt>Narration</dt>
+            <dd>
+              {hasRecorded
+                ? "Recorded narration ready."
+                : "No recorded narration for this page."}
+            </dd>
+          </div>
+        </dl>
+      </section>
+      <section aria-label="Sources">
+        <h4>Sources</h4>
+        <ul class="quiet-sources">
+          <li>Story text: the author's original text</li>
+          <li>
+            Artwork: {isCover
+              ? publication.cover_image
+                ? "cover image"
+                : "no image"
+              : hasPageArt
+                ? "page image"
+                : "no image on this page"}
+          </li>
+          <li>Narration: {hasRecorded ? "recorded audio" : "device voice"}</li>
+        </ul>
+      </section>
+      <section aria-label="Private notes">
+        <h4><label for="quiet-notes-input">My notes for this page</label></h4>
+        <p class="quiet-private-note">Private local notes, saved on this device only.</p>
+        <textarea
+          id="quiet-notes-input"
+          class="quiet-notes-input"
+          rows="5"
+          value={notesText}
+          oninput={(e) => saveNotesInput(e.currentTarget.value)}
+          placeholder="Write what you noticed on this page."
+        ></textarea>
+      </section>
+      <section aria-label="Reading help">
+        <h4>Reading help</h4>
+        {#if isCover || wordCount === 0}
+          <p class="quiet-private-note">No story text on the cover.</p>
+        {:else}
+          <dl class="quiet-facts">
+            <div><dt>Words</dt><dd>{wordCount}</dd></div>
+            <div><dt>Sentences</dt><dd>{sentenceCount}</dd></div>
+            <div><dt>Avg words per sentence</dt><dd>{avgWords}</dd></div>
+          </dl>
+        {/if}
+      </section>
+    </aside>
   {/if}
 {/if}

@@ -209,6 +209,89 @@ describe("FlatReader", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
+  it("shows markers, word taps, and a captioned margin plate", async () => {
+    const pub = makePublication();
+    const { host } = mountReader(pub);
+
+    expect(host.querySelector(".quiet-desk")).not.toBeNull();
+    const markers = host.querySelectorAll(".quiet-markers .quiet-marker");
+    expect(markers.length).toBe(5);
+    expect((markers[0] as HTMLButtonElement).getAttribute("aria-label")).toBe("Go to cover");
+    expect(markers[0].classList.contains("is-current")).toBe(true);
+
+    (markers[3] as HTMLButtonElement).click();
+    flushSync();
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 3 of 4");
+    expect(markers[3].classList.contains("is-current")).toBe(true);
+
+    (markers[1] as HTMLButtonElement).click();
+    flushSync();
+    expect(host.querySelector(".quiet-voice-hint")?.textContent?.trim()).toBe(
+      "Tap a word to hear the page read from there (device voice).",
+    );
+    expect(
+      host.querySelector('.quiet-word[data-word-index="0"]')?.textContent,
+    ).toBe("Night");
+    expect(host.querySelector(".story-render strong")?.textContent).toBe("velvet");
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".quiet-plate figcaption")?.textContent).toBe(
+        "Owl under stars",
+      );
+    });
+  });
+
+  it("toggles annotate, notes, type size, and desk theme with persistence", () => {
+    const pub = makePublication();
+    const { host, onBack } = mountReader(pub);
+
+    const toolBtn = (label: string) =>
+      Array.from(host.querySelectorAll(".quiet-tools button")).find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement;
+
+    toolBtn("Annotate").click();
+    flushSync();
+    expect(toolBtn("Annotate").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(".quiet-ink.is-live")).not.toBeNull();
+    expect(toolBtn("Undo stroke").disabled).toBe(true);
+    expect(toolBtn("Clear ink").disabled).toBe(true);
+    toolBtn("Annotate").click();
+    flushSync();
+    expect(host.querySelector(".quiet-ink.is-live")).toBeNull();
+
+    toolBtn("Notes").click();
+    flushSync();
+    const panel = host.querySelector("#quiet-study-panel");
+    expect(panel).not.toBeNull();
+    expect(panel?.textContent).toContain("The Velvet Owl");
+    expect(panel?.textContent).toContain("the author's original text");
+    expect(panel?.textContent).toContain("Private local notes");
+    const area = panel?.querySelector("#quiet-notes-input") as HTMLTextAreaElement;
+    area.value = "Owl note";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(localStorage.getItem("pagemaster.notes.v1.pub-1.cover")).toBe("Owl note");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    flushSync();
+    expect(host.querySelector("#quiet-study-panel")).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+
+    toolBtn("A+").click();
+    flushSync();
+    expect(host.querySelector(".quiet-scale-label")?.textContent?.trim()).toBe("110%");
+    expect(localStorage.getItem("pagemaster.readerSettings.v1")).toContain('"typeScale":1.1');
+
+    toolBtn("Dark").click();
+    flushSync();
+    expect(host.querySelector(".quiet-desk.desk-dark")).not.toBeNull();
+    expect(localStorage.getItem("pagemaster.readerSettings.v1")).toContain('"deskTheme":"dark"');
+
+    localStorage.clear();
+  });
+
   it("opens at initialIndex, reports page turns, and keeps nav above the page", () => {
     const pub = makePublication();
     const onIndexChange = vi.fn();

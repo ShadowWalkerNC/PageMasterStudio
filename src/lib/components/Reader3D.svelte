@@ -529,9 +529,9 @@
 {#if !canUse3D}
   <p class="shelf3d-fallback-note" role="status">
     {#if reducedMotion}
-      Showing Flat Reader because reduced motion is enabled.
+      Showing Quiet Page because reduced motion is enabled.
     {:else}
-      3D WebGL is unavailable on this display; showing the accessible Flat Reader.
+      3D WebGL is unavailable on this display; showing the accessible Quiet Page.
     {/if}
   </p>
   <FlatReader
@@ -553,7 +553,7 @@
     <div class="form-actions">
       {#if onSwitchFlat}
         <button type="button" class="btn btn-secondary" onclick={() => { stopAudio(); onSwitchFlat?.(); }}>
-          Flat Reader
+          Quiet Page
         </button>
       {/if}
       {#if onEdit}

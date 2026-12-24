@@ -60,7 +60,7 @@
       aria-pressed={readerMode === "flat"}
       onclick={() => (readerMode = "flat")}
     >
-      Flat Reader
+      Quiet Page
     </button>
     <button
       type="button"

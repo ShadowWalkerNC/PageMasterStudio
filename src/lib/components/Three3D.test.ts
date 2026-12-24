@@ -93,7 +93,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
     expect(threeBtn.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("toggles Reader between Flat Reader and 3D Page-Flip with graceful FlatReader fallback", async () => {
+  it("toggles Reader between Quiet Page and 3D Page-Flip with graceful FlatReader fallback", async () => {
     const full: BookWithPages = {
       book: makeBook(),
       pages: [
@@ -138,7 +138,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
     expect(host.querySelector(".reader-cover")).not.toBeNull();
   });
 
-  it("preserves page position when switching between Flat Reader and 3D Page-Flip", async () => {
+  it("preserves page position when switching between Quiet Page and 3D Page-Flip", async () => {
     const full: BookWithPages = {
       book: makeBook(),
       pages: [
@@ -204,7 +204,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
     flushSync();
     expect(count()).toBe("Page 2 of 2");
 
-    modeBtn("Flat Reader").click();
+    modeBtn("Quiet Page").click();
     flushSync();
     expect(count()).toBe("Page 2 of 2");
   });
