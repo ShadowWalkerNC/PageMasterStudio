@@ -8,8 +8,9 @@
     readCoverImage,
   } from "../api";
   import { toastError, toastSuccess } from "../toast.svelte";
-  import { trimLabel, type Book } from "../types";
+  import { trimLabel, type Book, type BookWithPages } from "../types";
   import BookCard from "./BookCard.svelte";
+  import ContentBundleModal from "./ContentBundleModal.svelte";
   import Shelf3D from "./Shelf3D.svelte";
   import SpineShelf from "./SpineShelf.svelte";
 
@@ -19,16 +20,41 @@
     onOpen: (book: Book) => void;
     onEdit: (book: Book) => void;
     onNew: () => void;
+    reduceMotion?: boolean;
+    systemReduced?: boolean;
+    onToggleMotion?: () => void;
   }
 
-  let { viewMode, onViewModeChange, onOpen, onEdit, onNew }: Props = $props();
+  let { viewMode, onViewModeChange, onOpen, onEdit, onNew, reduceMotion=false, systemReduced=false, onToggleMotion }: Props = $props();
+
+  const HIDE_QA_KEY = "pagemaster.hideQaBooks.v1";
+
+  function isSyntheticQaBook(book: Book): boolean {
+    return (
+      !book.is_sample &&
+      book.author.trim().toLowerCase() === "muse" &&
+      /^(muse\s+qa|v\d+\s*qa)\b/i.test(book.title.trim())
+    );
+  }
+
+  function loadHideQaPref(): boolean {
+    try {
+      const raw = localStorage.getItem(HIDE_QA_KEY);
+      if (raw === "false") return false;
+    } catch {
+      // Ignore storage failures and keep default non-destructive filter.
+    }
+    return true;
+  }
 
   let headingEl = $state<HTMLHeadingElement | null>(null);
   let books = $state<Book[] | null>(null);
+  let hideQaBooks = $state(loadHideQaPref());
   let loadError = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let deletingId = $state<string | null>(null);
   let importing = $state(false);
+  let showBundleModal = $state(false);
   let exportingId = $state<string | null>(null);
   let coverUris = $state<Record<string, string | null>>({});
 
@@ -81,12 +107,40 @@
     };
   });
 
+  let hiddenQaCount = $derived(
+    (books ?? []).filter((b) => isSyntheticQaBook(b)).length,
+  );
+  let visibleBooks = $derived(
+    hideQaBooks
+      ? (books ?? []).filter((b) => !isSyntheticQaBook(b))
+      : (books ?? []),
+  );
+  let shelfPage = $state(0);
+  let viewportWidth = $state(1024);
+  let viewportHeight = $state(700);
+  let shelfSize = $derived(viewMode === "list"
+    ? (viewportWidth < 650 ? 1 : viewportWidth < 900 ? 2 : 3)
+    : (viewportWidth < 500 ? 2 : viewportWidth < 760 ? 3 : viewportWidth < 1000 ? 4 : viewMode === "3d" ? 4 : 5));
+  let shelfPages = $derived(Math.max(1,Math.ceil(visibleBooks.length/shelfSize)));
+  let currentShelfPage = $derived(Math.min(shelfPage,shelfPages-1));
+  let displayedBooks = $derived(visibleBooks.slice(currentShelfPage*shelfSize,(currentShelfPage+1)*shelfSize));
+  let useStaticShelf = $derived(viewMode === "3d" && (reduceMotion || viewportWidth < 650 || viewportHeight < 580));
+  function moveShelfPage(delta:number){shelfPage=Math.max(0,Math.min(shelfPages-1,currentShelfPage+delta));}
   let totalWritten = $derived(
-    (books ?? []).reduce((sum, b) => sum + b.written_pages, 0),
+    visibleBooks.reduce((sum, b) => sum + b.written_pages, 0),
   );
   let totalPages = $derived(
-    (books ?? []).reduce((sum, b) => sum + b.page_count, 0),
+    visibleBooks.reduce((sum, b) => sum + b.page_count, 0),
   );
+
+  function toggleHideQaBooks() {
+    hideQaBooks = !hideQaBooks; shelfPage=0;
+    try {
+      localStorage.setItem(HIDE_QA_KEY, hideQaBooks ? "true" : "false");
+    } catch {
+      // Keep choice in memory if storage is unavailable.
+    }
+  }
 
   async function handleDelete(book: Book) {
     deletingId = book.id;
@@ -143,12 +197,21 @@
   }
 </script>
 
+<svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
 <section class="studio-hero" aria-labelledby="library-heading">
   <div>
     <h2 id="library-heading" tabindex="-1" bind:this={headingEl}>Your Library</h2>
     <p class="hero-sub">
       {#if books !== null}
-        {books.length} {books.length === 1 ? "book" : "books"} &middot; {totalWritten} of {totalPages} pages written
+        {visibleBooks.length} {visibleBooks.length === 1 ? "book" : "books"} &middot; {totalWritten} of {totalPages} pages written
+        {#if hiddenQaCount > 0}
+          &middot;
+          <button type="button" class="inline-link-btn" onclick={toggleHideQaBooks}>
+            {hideQaBooks
+              ? `Show ${hiddenQaCount} QA test ${hiddenQaCount === 1 ? "book" : "books"}`
+              : `Hide QA test ${hiddenQaCount === 1 ? "book" : "books"}`}
+          </button>
+        {/if}
       {:else}
         Loading your books&hellip;
       {/if}
@@ -161,7 +224,7 @@
         class="btn btn-secondary"
         class:is-pressed={viewMode === "spine"}
         aria-pressed={viewMode === "spine"}
-        onclick={() => onViewModeChange("spine")}
+        onclick={() => {shelfPage=0;onViewModeChange("spine")}}
       >
         Bookshelf
       </button>
@@ -170,7 +233,8 @@
         class="btn btn-secondary"
         class:is-pressed={viewMode === "3d"}
         aria-pressed={viewMode === "3d"}
-        onclick={() => onViewModeChange("3d")}
+        title="Optional 3D shelf preview"
+        onclick={() => {shelfPage=0;onViewModeChange("3d")}}
       >
         3D Shelf
       </button>
@@ -179,11 +243,24 @@
         class="btn btn-secondary"
         class:is-pressed={viewMode === "list"}
         aria-pressed={viewMode === "list"}
-        onclick={() => onViewModeChange("list")}
+        onclick={() => {shelfPage=0;onViewModeChange("list")}}
       >
         Grid
       </button>
+      {#if onToggleMotion}
+        <button type="button" class="btn btn-secondary" aria-pressed={reduceMotion} disabled={systemReduced} onclick={onToggleMotion}>
+          {systemReduced ? "Motion reduced by system" : reduceMotion ? "Motion reduced" : "Reduce motion"}
+        </button>
+      {/if}
     </div>
+    <button
+      type="button"
+      class="btn btn-secondary"
+      onclick={() => (showBundleModal = true)}
+      disabled={importing}
+    >
+      Import Bundle
+    </button>
     <button
       type="button"
       class="btn btn-secondary"
@@ -195,6 +272,14 @@
     <button type="button" class="btn btn-primary" onclick={onNew}>+ New Book</button>
   </div>
 </section>
+{#if visibleBooks.length > 0}
+  <nav class="shelf-pagination" aria-label="Shelf pages">
+    <button type="button" class="btn btn-secondary" aria-label="Previous shelf page" onclick={()=>moveShelfPage(-1)} disabled={currentShelfPage===0}>Previous</button>
+    <span role="status" aria-live="polite">Shelf {currentShelfPage+1} of {shelfPages} / {visibleBooks.length} books</span>
+    <button type="button" class="btn btn-secondary" aria-label="Next shelf page" onclick={()=>moveShelfPage(1)} disabled={currentShelfPage+1===shelfPages}>Next</button>
+  </nav>
+{/if}
+
 
 {#if actionError}
   <div class="status status-error" role="alert">
@@ -208,15 +293,26 @@
   </div>
 {:else if books === null}
   <p>Loading your shelf&hellip;</p>
-{:else if books.length === 0}
+{:else if visibleBooks.length === 0 && hiddenQaCount === 0}
   <div class="empty-shelf">
     <p><strong>Your shelf is empty.</strong></p>
-    <p>Create your first illustrated picture book. Everything stays private on this computer.</p>
+    <p>Import a real book backup or create a book from your own manuscript. Everything stays private on this computer.</p>
     <p><button type="button" class="btn btn-primary" onclick={onNew}>+ Create Your First Book</button></p>
   </div>
-{:else if viewMode === "spine"}
+{:else if visibleBooks.length === 0}
+  <div class="empty-shelf">
+    <p><strong>Only hidden QA test {hiddenQaCount === 1 ? "book is" : "books are"} in this library.</strong></p>
+    <p>
+      <button type="button" class="btn btn-secondary" onclick={toggleHideQaBooks}>
+        Show {hiddenQaCount} QA test {hiddenQaCount === 1 ? "book" : "books"}
+      </button>
+      <button type="button" class="btn btn-primary" onclick={onNew}>+ Create Your First Book</button>
+    </p>
+  </div>
+{:else if viewMode === "spine" || useStaticShelf}
+  {#if useStaticShelf}<p role="status" class="shelf3d-fallback-note">{reduceMotion ? "Reduced motion is on." : "A compact display is active."} Showing the accessible bookshelf without 3D motion.</p>{/if}
   <SpineShelf
-    {books}
+    books={displayedBooks}
     {coverUris}
     {deletingId}
     {exportingId}
@@ -228,7 +324,7 @@
   />
 {:else if viewMode === "3d"}
   <Shelf3D
-    {books}
+    books={displayedBooks}
     {coverUris}
     {deletingId}
     {exportingId}
@@ -240,7 +336,7 @@
   />
 {:else}
   <ul class="shelf-grid">
-    {#each books as book (book.id)}
+    {#each displayedBooks as book (book.id)}
       <li>
         <BookCard
           {book}
@@ -257,4 +353,17 @@
       </li>
     {/each}
   </ul>
+{/if}
+
+{#if showBundleModal}
+  <ContentBundleModal
+    onImported={(imported: BookWithPages) => {
+      showBundleModal = false;
+      books = [...(books ?? []), imported.book];
+      toastSuccess(`Imported bundle “${imported.book.title}”.`);
+    }}
+    onClose={() => {
+      showBundleModal = false;
+    }}
+  />
 {/if}

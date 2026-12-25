@@ -15,6 +15,11 @@ vi.mock("../api", () => ({
   readCoverImage: vi.fn(),
   readPageImage: vi.fn(),
   readPageAudio: vi.fn(),
+  listNarrationStatus: vi.fn(() => Promise.resolve([])),
+  getReaderState: vi.fn(() => Promise.resolve([])),
+  saveReaderState: vi.fn(() =>
+    Promise.resolve({ page_key: "cover", note_text: "", ink_json: "[]", updated_at: "1" }),
+  ),
   deleteBook: vi.fn(),
   exportPdf: vi.fn(),
   exportEpub: vi.fn(),
@@ -40,6 +45,8 @@ function makeBook(overrides: Partial<Book> = {}): Book {
     cover_color: "#2a5c4f",
     cover_image: null,
     cover_alt: "",
+    dedication: "",
+    credits: "",
     is_sample: false,
     created_at: "100",
     updated_at: "200",
@@ -106,6 +113,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
           layout: "art-top",
           image_file: null,
           image_alt: "",
+          caption: "",
           image_fit: "contain",
           audio_file: null,
         },
@@ -136,6 +144,10 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
     expect(flipBtn.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector(".shelf3d-fallback-note")).not.toBeNull();
     expect(host.querySelector(".reader-cover")).not.toBeNull();
+    const quietButtons = Array.from(host.querySelectorAll("button")).filter(
+      (b) => b.textContent?.trim() === "Quiet Page",
+    );
+    expect(quietButtons.length).toBe(1);
   });
 
   it("preserves page position when switching between Quiet Page and 3D Page-Flip", async () => {
@@ -151,6 +163,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
           layout: "art-top",
           image_file: null,
           image_alt: "",
+          caption: "",
           image_fit: "contain",
           audio_file: null,
         },
@@ -163,6 +176,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
           layout: "text-only",
           image_file: null,
           image_alt: "",
+          caption: "",
           image_fit: "contain",
           audio_file: null,
         },

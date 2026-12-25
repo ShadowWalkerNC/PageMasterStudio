@@ -1,26 +1,39 @@
-//! Lossless `.pagemaster` v2 ZIP archive backup & restore (zero network).
+//! `.pagemaster` v3 ZIP archive backup & restore (zero network).
+//!
+//! Includes book metadata, pages, cover/page images, audio, private reader
+//! notes/ink, and optional sidecar metadata (studio provider config, scene
+//! prompt notes, narration revision metadata, artwork provenance assignments,
+//! and scene reference boards). Excludes the per-library `bundle_import_ledger`.
+//! Still imports older v2 `.pagemaster` archives and legacy v1 `.json`
+//! publications without creating sidecar tables.
 //!
 //! Archive layout:
 //! - `manifest.json` (`Deflated`, max 4 MiB)
 //! - `assets/cover.<ext>` (`Stored`, optional, max 10 MiB)
 //! - `assets/<page_uuid>.<ext>` (`Stored`, optional per page, max 10 MiB)
+//! - `assets/<page_uuid>-audio.<ext>` (`Stored`, optional per page, max 15 MiB)
 //!
 //! Import auto-detects `.pagemaster` ZIP vs legacy v1 `.json` publications and
 //! enforces strict security limits before touching disk or SQLite.
 
+use crate::asset_library::{ASSET_ROLES, LABEL_MAX, META_MAX};
 use crate::db::{
-    ArchiveBookImport, ArchivePageImport, Database, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES,
-    MAX_PAGE_TEXT_BYTES, audio_ext_for_mime, ext_for_mime, is_safe_asset_filename,
+    ArchiveArtworkAssignmentImport, ArchiveBackupSidecar, ArchiveBookImport,
+    ArchiveNarrationMetaImport, ArchivePageImport, ArchiveReaderStateImport,
+    ArchiveSceneReferenceImport, Database, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_PAGE_TEXT_BYTES,
+    SCENE_REFERENCE_ROLES, audio_ext_for_mime, ext_for_mime, is_safe_asset_filename,
     validate_audio_bytes, validate_image_bytes, write_file_atomic,
 };
 use crate::models::{
-    AGE_BANDS, AUTHOR_MAX_CHARS, BookWithPages, PAGE_COUNT_MAX, PAGE_COUNT_MIN, TITLE_MAX_CHARS,
-    validate_cover_alt, validate_cover_color, validate_formatting, validate_image_fit,
-    validate_layout, validate_trim,
+    AGE_BANDS, AUTHOR_MAX_CHARS, BookWithPages, MAX_READER_INK_BYTES, PAGE_COUNT_MAX,
+    PAGE_COUNT_MIN, READER_NOTE_MAX_CHARS, TITLE_MAX_CHARS, validate_caption, validate_cover_alt,
+    validate_cover_color, validate_credits, validate_dedication, validate_formatting,
+    validate_image_fit, validate_layout, validate_trim,
 };
 use crate::publication::{
     self, MAX_PACKAGE_BYTES, MAX_TIMESTAMP_LEN, blank, contains_markup, valid_identifier,
 };
+use crate::studio::{self, IllustrationSettings, SaveIllustrationSettingsInput, ScenePromptNote};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -30,9 +43,101 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub(crate) const ARCHIVE_FORMAT_ID: &str = "pagemaster-archive";
-pub(crate) const ARCHIVE_FORMAT_VERSION: u8 = 2;
+pub(crate) const ARCHIVE_FORMAT_VERSION: u8 = 3;
+pub(crate) const ARCHIVE_LEGACY_ZIP_VERSION: u8 = 2;
 pub(crate) const MAX_ARCHIVE_BYTES: usize = 150 * 1024 * 1024;
 pub(crate) const MAX_ZIP_ENTRIES: usize = 196;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArchiveNarrationMeta {
+    page_id: String,
+    text_sha256: String,
+    source_kind: String,
+    #[serde(default)]
+    voice_name: String,
+    #[serde(default)]
+    speech_rate: i32,
+    #[serde(default)]
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArchiveArtworkAssignment {
+    target_key: String,
+    sha256: String,
+    label: String,
+    role: String,
+    #[serde(default)]
+    source_note: String,
+    provenance: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArchiveSceneReference {
+    target_key: String,
+    role: String,
+    asset_id: String,
+    sha256: String,
+    label: String,
+    #[serde(default)]
+    source_note: String,
+    provenance: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ArchiveSidecar {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    studio_config: Option<IllustrationSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scene_prompts: Vec<ScenePromptNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    narration_meta: Vec<ArchiveNarrationMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    artwork_assignments: Vec<ArchiveArtworkAssignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scene_references: Vec<ArchiveSceneReference>,
+}
+
+fn is_lower_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_sidecar_label(label: &str, what: &str) -> Result<(), String> {
+    if label.trim().is_empty()
+        || label.chars().count() > LABEL_MAX
+        || label.contains('/')
+        || label.contains('\\')
+        || label.contains('\0')
+    {
+        return Err(format!("Backup {what} has an invalid label."));
+    }
+    Ok(())
+}
+
+fn validate_scene_target_key(target_key: &str, seen_page_ids: &HashSet<&str>, what: &str) -> Result<(), String> {
+    if target_key == "cover:" {
+        return Ok(());
+    }
+    if let Some(pid) = target_key.strip_prefix("page:") {
+        if seen_page_ids.contains(pid) {
+            return Ok(());
+        }
+    }
+    Err(format!("Backup {what} references an unknown target: {target_key}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArchiveReaderState {
+    page_key: String,
+    #[serde(default)]
+    note_text: String,
+    #[serde(default = "default_ink_json")]
+    ink_json: String,
+}
+
+fn default_ink_json() -> String {
+    "[]".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ArchiveManifest {
@@ -40,6 +145,10 @@ struct ArchiveManifest {
     version: u8,
     book: ArchiveBookMeta,
     pages: Vec<ArchivePageMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reader_state: Vec<ArchiveReaderState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidecar: Option<ArchiveSidecar>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +161,10 @@ struct ArchiveBookMeta {
     cover_color: String,
     cover_image: Option<String>,
     cover_alt: String,
+    #[serde(default)]
+    dedication: String,
+    #[serde(default)]
+    credits: String,
     created_at: String,
     updated_at: String,
 }
@@ -69,6 +182,8 @@ struct ArchivePageMeta {
     layout: String,
     image: Option<String>,
     image_alt: String,
+    #[serde(default)]
+    caption: String,
     #[serde(default = "default_image_fit")]
     image_fit: String,
     #[serde(default)]
@@ -156,10 +271,68 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
             layout: page.layout.clone(),
             image: page_image_rel,
             image_alt: page.image_alt.clone(),
+            caption: page.caption.clone(),
             image_fit: page.image_fit.clone(),
             audio: page_audio_rel,
         });
     }
+
+    let reader_state = db
+        .list_reader_state(&book.id)?
+        .into_iter()
+        .map(|s| ArchiveReaderState {
+            page_key: s.page_key,
+            note_text: s.note_text,
+            ink_json: s.ink_json,
+        })
+        .collect();
+
+    let raw_sidecar = db.read_archive_backup_sidecar(&book.id)?;
+    let sidecar = if raw_sidecar.is_empty() {
+        None
+    } else {
+        Some(ArchiveSidecar {
+            studio_config: raw_sidecar.studio_config,
+            scene_prompts: raw_sidecar.scene_prompts,
+            narration_meta: raw_sidecar
+                .narration_meta
+                .into_iter()
+                .map(|m| ArchiveNarrationMeta {
+                    page_id: m.page_id,
+                    text_sha256: m.text_sha256,
+                    source_kind: m.source_kind,
+                    voice_name: m.voice_name,
+                    speech_rate: m.speech_rate,
+                    created_at: m.created_at,
+                })
+                .collect(),
+            artwork_assignments: raw_sidecar
+                .artwork_assignments
+                .into_iter()
+                .map(|a| ArchiveArtworkAssignment {
+                    target_key: a.target_key,
+                    sha256: a.sha256,
+                    label: a.label,
+                    role: a.role,
+                    source_note: a.source_note,
+                    provenance: a.provenance,
+                })
+                .collect(),
+            scene_references: raw_sidecar
+                .scene_references
+                .into_iter()
+                .map(|r| ArchiveSceneReference {
+                    target_key: r.target_key,
+                    role: r.role,
+                    asset_id: r.asset_id,
+                    sha256: r.sha256,
+                    label: r.label,
+                    source_note: r.source_note,
+                    provenance: r.provenance,
+                })
+                .collect(),
+        })
+    };
 
     let manifest = ArchiveManifest {
         format: ARCHIVE_FORMAT_ID.to_string(),
@@ -173,10 +346,14 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
             cover_color: book.cover_color.clone(),
             cover_image: cover_image_rel,
             cover_alt: book.cover_alt.clone(),
+            dedication: book.dedication.clone(),
+            credits: book.credits.clone(),
             created_at: book.created_at.clone(),
             updated_at: book.updated_at.clone(),
         },
         pages: page_metas,
+        reader_state,
+        sidecar,
     };
 
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)
@@ -449,13 +626,20 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
             }
             manifest_bytes = Some(buf);
         } else if is_safe_archive_asset_path(&name) {
+            let is_audio = name.contains("-audio.");
+            let entry_limit = if is_audio {
+                MAX_AUDIO_BYTES
+            } else {
+                MAX_IMAGE_BYTES
+            };
             let mut buf = Vec::new();
             entry
-                .take(MAX_IMAGE_BYTES + 1)
+                .take(entry_limit + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Could not read backup asset {name}: {e}"))?;
-            if buf.len() as u64 > MAX_IMAGE_BYTES {
-                return Err(format!("Backup asset {name} exceeds the 10 MiB limit."));
+            if buf.len() as u64 > entry_limit {
+                let mb = if is_audio { 15 } else { 10 };
+                return Err(format!("Backup asset {name} exceeds the {mb} MiB limit."));
             }
             cumulative_decompressed += buf.len() as u64;
             if cumulative_decompressed > MAX_ARCHIVE_BYTES as u64 {
@@ -478,11 +662,15 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
     if manifest.format != ARCHIVE_FORMAT_ID {
         return Err("This file is not a Pagemaster archive backup.".into());
     }
-    if manifest.version != ARCHIVE_FORMAT_VERSION {
+    if manifest.version != ARCHIVE_FORMAT_VERSION && manifest.version != ARCHIVE_LEGACY_ZIP_VERSION
+    {
         return Err(format!(
             "Unsupported Pagemaster archive version: {}.",
             manifest.version
         ));
+    }
+    if manifest.version == ARCHIVE_LEGACY_ZIP_VERSION && manifest.sidecar.is_some() {
+        return Err("Legacy archive version 2 cannot contain sidecar metadata.".into());
     }
     if !valid_identifier(&manifest.book.id) {
         return Err("Backup manifest has an invalid book ID.".into());
@@ -506,6 +694,8 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
     validate_trim(&manifest.book.trim)?;
     let normalized_color = validate_cover_color(&manifest.book.cover_color)?;
     validate_cover_alt(&manifest.book.cover_alt)?;
+    validate_dedication(&manifest.book.dedication)?;
+    validate_credits(&manifest.book.credits)?;
 
     let page_count = i64::try_from(manifest.pages.len()).unwrap_or(i64::MAX);
     if !(PAGE_COUNT_MIN..=PAGE_COUNT_MAX).contains(&page_count) {
@@ -554,6 +744,7 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         }
         validate_formatting(&page.text_align, &page.font_size, &page.image_alt)
             .map_err(|e| format!("Page {number}: {e}"))?;
+        validate_caption(&page.caption).map_err(|e| format!("Page {number}: {e}"))?;
         validate_layout(&page.layout).map_err(|e| format!("Page {number}: {e}"))?;
         validate_image_fit(&page.image_fit).map_err(|e| format!("Page {number}: {e}"))?;
 
@@ -600,6 +791,7 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
             font_size: page.font_size.clone(),
             layout: page.layout.clone(),
             image_alt: page.image_alt.clone(),
+            caption: page.caption.clone(),
             image_fit: page.image_fit.clone(),
             image: page_image_data,
             audio: page_audio_data,
@@ -614,6 +806,235 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         }
     }
 
+    let mut imported_reader_state = Vec::with_capacity(manifest.reader_state.len());
+    for rs in manifest.reader_state {
+        if rs.page_key != "cover" && !seen_page_ids.contains(rs.page_key.as_str()) {
+            continue;
+        }
+        if rs.note_text.chars().count() > READER_NOTE_MAX_CHARS {
+            return Err("Backup private reader note exceeds the 4000-character limit.".into());
+        }
+        if rs.ink_json.len() > MAX_READER_INK_BYTES {
+            return Err("Backup private reader ink exceeds the 256 KiB per-page limit.".into());
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&rs.ink_json)
+            .map_err(|_| "Backup private reader ink must be valid JSON.".to_string())?;
+        if !parsed.is_array() {
+            return Err("Backup private reader ink must be a JSON array.".into());
+        }
+        imported_reader_state.push(ArchiveReaderStateImport {
+            page_key: rs.page_key,
+            note_text: rs.note_text,
+            ink_json: rs.ink_json,
+        });
+    }
+
+    let imported_sidecar = if let Some(sc) = manifest.sidecar {
+        let page_by_id: HashMap<&str, &ArchivePageImport> = imported_pages
+            .iter()
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+
+        let studio_config = if let Some(cfg) = sc.studio_config {
+            if cfg.updated_at.len() > MAX_TIMESTAMP_LEN {
+                return Err("Backup studio config timestamp is too long.".into());
+            }
+            let check = SaveIllustrationSettingsInput {
+                id: manifest.book.id.clone(),
+                enabled: cfg.enabled,
+                provider: cfg.provider.clone(),
+                model: cfg.model.clone(),
+                character_sheet: cfg.character_sheet.clone(),
+                default_rights: cfg.default_rights.clone(),
+                content_notice: cfg.content_notice.clone(),
+            };
+            studio::validate_illustration_settings(&check)?;
+            Some(cfg)
+        } else {
+            None
+        };
+
+        let mut seen_prompt_targets: HashSet<String> = HashSet::new();
+        let mut scene_prompts = Vec::with_capacity(sc.scene_prompts.len());
+        for sp in sc.scene_prompts {
+            validate_scene_target_key(&sp.target_key, &seen_page_ids, "scene prompt")?;
+            if !seen_prompt_targets.insert(sp.target_key.clone()) {
+                return Err(format!(
+                    "Backup contains duplicate scene prompt target: {}",
+                    sp.target_key
+                ));
+            }
+            if sp.updated_at.len() > MAX_TIMESTAMP_LEN {
+                return Err("Backup scene prompt timestamp is too long.".into());
+            }
+            studio::validate_scene_prompt(&sp.prompt_text)?;
+            if !sp.prompt_text.trim().is_empty() {
+                scene_prompts.push(sp);
+            }
+        }
+
+        let mut seen_narration_pages: HashSet<String> = HashSet::new();
+        let mut narration_meta = Vec::with_capacity(sc.narration_meta.len());
+        for nm in sc.narration_meta {
+            let Some(page) = page_by_id.get(nm.page_id.as_str()) else {
+                return Err(format!(
+                    "Backup narration metadata references unknown page: {}",
+                    nm.page_id
+                ));
+            };
+            if page.audio.is_none() {
+                return Err(format!(
+                    "Backup narration metadata references missing audio asset for page: {}",
+                    nm.page_id
+                ));
+            }
+            if !seen_narration_pages.insert(nm.page_id.clone()) {
+                return Err(format!(
+                    "Backup contains duplicate narration metadata for page: {}",
+                    nm.page_id
+                ));
+            }
+            if !is_lower_hex_sha256(&nm.text_sha256) {
+                return Err("Backup narration metadata has an invalid text hash.".into());
+            }
+            let sk = nm.source_kind.trim();
+            if sk.is_empty() || sk.len() > 64 || contains_markup(sk) {
+                return Err("Backup narration metadata has an invalid source kind.".into());
+            }
+            if nm.voice_name.chars().count() > 120 || contains_markup(&nm.voice_name) {
+                return Err("Backup narration metadata has an invalid voice name.".into());
+            }
+            if !(-10..=10).contains(&nm.speech_rate) {
+                return Err("Backup narration metadata has an invalid speech rate.".into());
+            }
+            if nm.created_at.len() > MAX_TIMESTAMP_LEN {
+                return Err("Backup narration metadata timestamp is too long.".into());
+            }
+            narration_meta.push(ArchiveNarrationMetaImport {
+                page_id: nm.page_id,
+                text_sha256: nm.text_sha256,
+                source_kind: sk.to_string(),
+                voice_name: nm.voice_name,
+                speech_rate: nm.speech_rate,
+                created_at: nm.created_at,
+            });
+        }
+
+        let mut seen_artwork_targets: HashSet<String> = HashSet::new();
+        let mut artwork_assignments = Vec::with_capacity(sc.artwork_assignments.len());
+        for aa in sc.artwork_assignments {
+            if !seen_artwork_targets.insert(aa.target_key.clone()) {
+                return Err(format!(
+                    "Backup contains duplicate artwork provenance target: {}",
+                    aa.target_key
+                ));
+            }
+            let raw_bytes: &[u8] = if aa.target_key == "cover" {
+                let Some((_, ref bytes)) = cover_image_data else {
+                    return Err(
+                        "Backup artwork provenance references a missing cover image.".into(),
+                    );
+                };
+                bytes.as_slice()
+            } else if let Some(page) = page_by_id.get(aa.target_key.as_str()) {
+                let Some((_, ref bytes)) = page.image else {
+                    return Err(format!(
+                        "Backup artwork provenance references a missing image for page: {}",
+                        aa.target_key
+                    ));
+                };
+                bytes.as_slice()
+            } else {
+                return Err(format!(
+                    "Backup artwork provenance references unknown target: {}",
+                    aa.target_key
+                ));
+            };
+            if !is_lower_hex_sha256(&aa.sha256) {
+                return Err("Backup artwork provenance has an invalid SHA-256 hash.".into());
+            }
+            if studio::sha256_hex(raw_bytes) != aa.sha256 {
+                return Err(format!(
+                    "Backup artwork provenance hash mismatch for target: {}",
+                    aa.target_key
+                ));
+            }
+            if aa.provenance != "unverified/private" {
+                return Err("Backup artwork provenance status is invalid.".into());
+            }
+            if !ASSET_ROLES.contains(&aa.role.as_str()) {
+                return Err(format!(
+                    "Backup artwork provenance has an invalid role: {}",
+                    aa.role
+                ));
+            }
+            validate_sidecar_label(&aa.label, "artwork provenance")?;
+            if aa.source_note.len() > META_MAX {
+                return Err("Backup artwork provenance source note is too long.".into());
+            }
+            artwork_assignments.push(ArchiveArtworkAssignmentImport {
+                target_key: aa.target_key,
+                sha256: aa.sha256,
+                label: aa.label,
+                role: aa.role,
+                source_note: aa.source_note,
+                provenance: aa.provenance,
+            });
+        }
+
+        let mut seen_refs: HashSet<(String, String)> = HashSet::new();
+        let mut scene_references = Vec::with_capacity(sc.scene_references.len());
+        for sr in sc.scene_references {
+            validate_scene_target_key(&sr.target_key, &seen_page_ids, "scene reference")?;
+            if !SCENE_REFERENCE_ROLES.contains(&sr.role.as_str()) {
+                return Err(format!(
+                    "Backup scene reference has an invalid role: {}",
+                    sr.role
+                ));
+            }
+            if !seen_refs.insert((sr.target_key.clone(), sr.role.clone())) {
+                return Err(format!(
+                    "Backup contains duplicate scene reference slot: {} / {}",
+                    sr.target_key, sr.role
+                ));
+            }
+            if !is_lower_hex_sha256(&sr.sha256) || sr.asset_id != format!("ast_{}", sr.sha256) {
+                return Err("Backup scene reference identity is invalid.".into());
+            }
+            if sr.provenance != "unverified/private" {
+                return Err("Backup scene reference provenance status is invalid.".into());
+            }
+            validate_sidecar_label(&sr.label, "scene reference")?;
+            if sr.source_note.len() > META_MAX {
+                return Err("Backup scene reference source note is too long.".into());
+            }
+            scene_references.push(ArchiveSceneReferenceImport {
+                target_key: sr.target_key,
+                role: sr.role,
+                asset_id: sr.asset_id,
+                sha256: sr.sha256,
+                label: sr.label,
+                source_note: sr.source_note,
+                provenance: sr.provenance,
+            });
+        }
+
+        let built = ArchiveBackupSidecar {
+            studio_config,
+            scene_prompts,
+            narration_meta,
+            artwork_assignments,
+            scene_references,
+        };
+        if built.is_empty() {
+            None
+        } else {
+            Some(built)
+        }
+    } else {
+        None
+    };
+
     let import = ArchiveBookImport {
         id: manifest.book.id,
         title: manifest.book.title,
@@ -622,13 +1043,16 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         trim: manifest.book.trim,
         cover_color: normalized_color,
         cover_alt: manifest.book.cover_alt,
+        dedication: manifest.book.dedication,
+        credits: manifest.book.credits,
         created_at: manifest.book.created_at,
         updated_at: manifest.book.updated_at,
         cover_image: cover_image_data,
         pages: imported_pages,
+        reader_state: imported_reader_state,
     };
 
-    db.import_archive_book(&import)
+    db.import_archive_book_with_backup_sidecar(&import, imported_sidecar.as_ref())
 }
 
 #[cfg(test)]
@@ -687,6 +1111,8 @@ mod tests {
                 cover_color: "#2a5c4f".into(),
                 cover_image: cover_image.map(str::to_string),
                 cover_alt: "Cover art".into(),
+                dedication: String::new(),
+                credits: String::new(),
                 created_at: "100".into(),
                 updated_at: "200".into(),
             },
@@ -699,6 +1125,7 @@ mod tests {
                     layout: "art-top".into(),
                     image: p1_image.map(str::to_string),
                     image_alt: "Art 1".into(),
+                    caption: String::new(),
                     image_fit: "contain".into(),
                     audio: None,
                 },
@@ -710,6 +1137,7 @@ mod tests {
                     layout: "side-by-side".into(),
                     image: None,
                     image_alt: "".into(),
+                    caption: String::new(),
                     image_fit: "contain".into(),
                     audio: None,
                 },
@@ -721,6 +1149,7 @@ mod tests {
                     layout: "full-bleed".into(),
                     image: None,
                     image_alt: "".into(),
+                    caption: String::new(),
                     image_fit: "contain".into(),
                     audio: None,
                 },
@@ -732,10 +1161,13 @@ mod tests {
                     layout: "text-only".into(),
                     image: None,
                     image_alt: "".into(),
+                    caption: String::new(),
                     image_fit: "contain".into(),
                     audio: None,
                 },
             ],
+            reader_state: Vec::new(),
+            sidecar: None,
         };
         serde_json::to_vec(&m).unwrap()
     }
@@ -763,6 +1195,8 @@ mod tests {
             trim: TRIM_TRADE_6X9.into(),
             cover_color: "#334b76".into(),
             cover_alt: "A fox holding a glowing lantern".into(),
+            dedication: "".into(),
+            credits: "".into(),
         })
         .unwrap();
 
@@ -797,6 +1231,7 @@ mod tests {
                 font_size: if i == 2 { "lg" } else { "md" }.into(),
                 layout: PAGE_LAYOUTS[i].into(),
                 image_alt: format!("Alt {}", i + 1),
+                caption: "".into(),
                 image_fit: if i == 1 { "cover" } else { "contain" }.into(),
             })
             .unwrap();
@@ -1077,5 +1512,479 @@ mod tests {
 
         let err2 = import_backup_from_bytes(&db, &multidisk_z64).unwrap_err();
         assert!(err2.contains("Multi-disk"), "unexpected error: {err2}");
+    }
+
+    #[test]
+    fn round_trips_catalog_age_bands_and_rejects_en_dash_in_backup_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&db::db_path(dir.path())).unwrap();
+
+        for band in ["7-9", "Adult"] {
+            let created = db
+                .create_book(&NewBookInput {
+                    title: format!("Age {band}"),
+                    author: "Jordan".into(),
+                    age_band: band.into(),
+                    page_count: 4,
+                    trim: TRIM_SQUARE_8X8.into(),
+                })
+                .unwrap();
+            for page in &created.pages {
+                db.save_page_text(
+                    &created.book.id,
+                    &page.id,
+                    &page.text,
+                    &format!("Page {} fixture text.", page.position),
+                )
+                .unwrap();
+            }
+            let zip_bytes = encode_backup(&db, &db.get_book(&created.book.id).unwrap()).unwrap();
+            let imported = import_backup_from_bytes(&db, &zip_bytes).unwrap();
+            assert_eq!(imported.book.age_band, band);
+        }
+
+        let bad_manifest = serde_json::json!({
+            "format": "pagemaster-archive",
+            "version": 2,
+            "book": {
+                "id": "bad-age-book",
+                "title": "Bad Age",
+                "author": "Jordan",
+                "age_band": "7\u{2013}9",
+                "trim": "square-8x8",
+                "cover_color": "#8c3f1d",
+                "cover_image": null,
+                "cover_alt": "",
+                "created_at": "1",
+                "updated_at": "1"
+            },
+            "pages": [
+                { "id": "p1", "text": "One", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null },
+                { "id": "p2", "text": "Two", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null },
+                { "id": "p3", "text": "Three", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null },
+                { "id": "p4", "text": "Four", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null }
+            ]
+        });
+        let bad_zip = build_custom_zip(vec![(
+            "manifest.json",
+            serde_json::to_vec(&bad_manifest).unwrap(),
+        )]);
+        let err = import_backup_from_bytes(&db, &bad_zip).unwrap_err();
+        assert!(err.contains("Age band"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn imports_old_v2_archive_and_round_trips_v4_metadata_and_reader_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&db::db_path(dir.path())).unwrap();
+
+        // 1. Old v2 archive without dedication/credits/caption/reader_state imports cleanly (old-to-new).
+        let old_manifest = serde_json::json!({
+            "format": "pagemaster-archive",
+            "version": 2,
+            "book": {
+                "id": "old-v2-book",
+                "title": "Legacy Archive",
+                "author": "Jordan",
+                "age_band": "7-9",
+                "trim": "square-8x8",
+                "cover_color": "#8c3f1d",
+                "cover_image": null,
+                "cover_alt": "",
+                "created_at": "1",
+                "updated_at": "1"
+            },
+            "pages": [
+                { "id": "old-p1", "text": "One.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "Alt only", "image_fit": "contain" },
+                { "id": "old-p2", "text": "Two.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" },
+                { "id": "old-p3", "text": "Three.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" },
+                { "id": "old-p4", "text": "Four.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" }
+            ]
+        });
+        let old_zip = build_custom_zip(vec![(
+            "manifest.json",
+            serde_json::to_vec(&old_manifest).unwrap(),
+        )]);
+        let imported_old = import_backup_from_bytes(&db, &old_zip).unwrap();
+        assert_eq!(imported_old.book.age_band, "7-9");
+        assert_eq!(imported_old.book.dedication, "");
+        assert_eq!(imported_old.book.credits, "");
+        assert_eq!(imported_old.pages[0].caption, "");
+        assert_eq!(imported_old.pages[0].image_alt, "Alt only");
+
+        // 2. Round-trip dedication/credits/caption + reader_state including collision-safe UUID remap.
+        let bid = imported_old.book.id.clone();
+        db.update_book(&UpdateBookInput {
+            id: bid.clone(),
+            title: "Legacy Archive".into(),
+            author: "Jordan".into(),
+            age_band: "7-9".into(),
+            trim: TRIM_SQUARE_8X8.into(),
+            cover_color: "#8c3f1d".into(),
+            cover_alt: "".into(),
+            dedication: "For Hannah".into(),
+            credits: "Art by Jordan".into(),
+        })
+        .unwrap();
+        db.save_page(&SavePageInput {
+            id: bid.clone(),
+            page_id: imported_old.pages[0].id.clone(),
+            original_text: imported_old.pages[0].text.clone(),
+            text: "One.".into(),
+            text_align: "left".into(),
+            font_size: "md".into(),
+            layout: "art-top".into(),
+            image_alt: "Alt only".into(),
+            caption: "Morning lantern".into(),
+            image_fit: "contain".into(),
+        })
+        .unwrap();
+        db.save_reader_state(&bid, "cover", "Cover note", "[]").unwrap();
+        db.save_reader_state(
+            &bid,
+            &imported_old.pages[0].id,
+            "Page 1 note",
+            r#"[{"points":[{"x":0.2,"y":0.3}]}]"#,
+        )
+        .unwrap();
+
+        let zip_bytes = encode_backup(&db, &db.get_book(&bid).unwrap()).unwrap();
+        // Re-import WITHOUT deleting original -> forces UUID collision remapping.
+        let copy = import_backup_from_bytes(&db, &zip_bytes).unwrap();
+        assert_ne!(copy.book.id, bid);
+        assert_eq!(copy.book.dedication, "For Hannah");
+        assert_eq!(copy.book.credits, "Art by Jordan");
+        assert_eq!(copy.pages[0].caption, "Morning lantern");
+        let copy_states = db.list_reader_state(&copy.book.id).unwrap();
+        assert_eq!(copy_states.len(), 2);
+        assert!(copy_states.iter().any(|s| s.page_key == "cover" && s.note_text == "Cover note"));
+        assert!(copy_states.iter().any(|s| s.page_key == copy.pages[0].id && s.note_text == "Page 1 note"));
+    }
+
+    #[test]
+    fn round_trips_full_sidecar_studio_prompts_narration_provenance_and_references_including_collision_remap() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let created = db
+            .create_book(&NewBookInput {
+                title: "Sidecar Roundtrip".into(),
+                author: "Jordan".into(),
+                age_band: "7-9".into(),
+                page_count: 4,
+                trim: TRIM_SQUARE_8X8.into(),
+            })
+            .unwrap();
+        let bid = created.book.id.clone();
+        let p1_id = created.pages[0].id.clone();
+        let p1_text = "Morning lantern by the garden wall.".to_string();
+        for (i, p) in created.pages.iter().enumerate() {
+            let text = if i == 0 {
+                p1_text.clone()
+            } else {
+                format!("Fixture story page {}.", p.position)
+            };
+            db.save_page_text(&bid, &p.id, &p.text, &text).unwrap();
+        }
+
+        let cover_bytes = tiny_png([12, 80, 140, 255]);
+        let cover_hash = studio::sha256_hex(&cover_bytes);
+        let cover_rec = crate::asset_library::AssetRecord {
+            id: format!("ast_{cover_hash}"),
+            sha256: cover_hash.clone(),
+            role: "cover".into(),
+            label: "Cover Fixture".into(),
+            metadata: "Private fixture cover".into(),
+            provenance: "unverified/private".into(),
+            bytes_len: cover_bytes.len(),
+        };
+        let cover_target = db.review_artwork_target(&bid, None).unwrap();
+        db.assign_review_artwork(&cover_target, true, &cover_rec, &cover_bytes)
+            .unwrap();
+
+        let p1_bytes = tiny_png([90, 40, 170, 255]);
+        let p1_hash = studio::sha256_hex(&p1_bytes);
+        let p1_rec = crate::asset_library::AssetRecord {
+            id: format!("ast_{p1_hash}"),
+            sha256: p1_hash.clone(),
+            role: "page".into(),
+            label: "Page 1 Fixture".into(),
+            metadata: "Private fixture page art".into(),
+            provenance: "unverified/private".into(),
+            bytes_len: p1_bytes.len(),
+        };
+        let p1_target = db.review_artwork_target(&bid, Some(&p1_id)).unwrap();
+        db.assign_review_artwork(&p1_target, true, &p1_rec, &p1_bytes)
+            .unwrap();
+
+        let ref_bytes = tiny_png([200, 160, 30, 255]);
+        let ref_hash = studio::sha256_hex(&ref_bytes);
+        let ref_rec = crate::asset_library::AssetRecord {
+            id: format!("ast_{ref_hash}"),
+            sha256: ref_hash.clone(),
+            role: "character".into(),
+            label: "Lantern Keeper".into(),
+            metadata: "Character sheet ref".into(),
+            provenance: "unverified/private".into(),
+            bytes_len: ref_bytes.len(),
+        };
+        let board = db.review_scene_reference_board(&bid, Some(&p1_id)).unwrap();
+        db.save_review_scene_reference(&board, &ref_rec, &ref_bytes, false)
+            .unwrap();
+
+        db.save_studio_config(&SaveIllustrationSettingsInput {
+            id: bid.clone(),
+            enabled: false,
+            provider: "disabled".into(),
+            model: "local-draft".into(),
+            character_sheet: "Warm coat, brass lantern".into(),
+            default_rights: "unverified-private".into(),
+            content_notice: "Private draft fixture".into(),
+        })
+        .unwrap();
+        db.save_scene_prompt(&bid, None, "Quiet garden cover scene").unwrap();
+        db.save_scene_prompt(&bid, Some(&p1_id), "Lantern glowing on wet brick")
+            .unwrap();
+
+        let audio_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00data\x00\x00\x00\x00".to_vec();
+        db.attach_page_audio_bytes_cas(
+            &bid,
+            &p1_id,
+            &audio_bytes,
+            &studio::sha256_hex(p1_text.as_bytes()),
+            None,
+            Some(crate::db::NarrationMetaWrite {
+                source_kind: "recorded",
+                voice_name: "Fixture Voice",
+                speech_rate: 1,
+            }),
+        )
+        .unwrap();
+
+        let zip_bytes = encode_backup(&db, &db.get_book(&bid).unwrap()).unwrap();
+        let manifest_json = {
+            let mut archive = ZipArchive::new(Cursor::new(&zip_bytes)).unwrap();
+            let mut f = archive.by_name("manifest.json").unwrap();
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            s
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&manifest_json).unwrap();
+        assert_eq!(parsed["version"], 3);
+        assert!(parsed["sidecar"].is_object());
+
+        // Import without deleting original to exercise full UUID + filename remapping.
+        let copy = import_backup_from_bytes(&db, &zip_bytes).unwrap();
+        assert_ne!(copy.book.id, bid);
+        assert_ne!(copy.pages[0].id, p1_id);
+
+        let cfg = db.get_studio_config(&copy.book.id).unwrap();
+        assert_eq!(cfg.model, "local-draft");
+        assert_eq!(cfg.character_sheet, "Warm coat, brass lantern");
+        assert_eq!(cfg.content_notice, "Private draft fixture");
+
+        let prompts = db.list_scene_prompts(&copy.book.id).unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts.iter().any(|p| p.target_key == "cover:" && p.prompt_text == "Quiet garden cover scene"));
+        assert!(prompts.iter().any(|p| p.target_key == format!("page:{}", copy.pages[0].id) && p.prompt_text == "Lantern glowing on wet brick"));
+
+        let narration = db.list_page_narration_status(&copy.book.id).unwrap();
+        let p1_narr = narration.iter().find(|n| n.page_id == copy.pages[0].id).unwrap();
+        assert!(p1_narr.has_audio);
+        assert_eq!(p1_narr.freshness, "current");
+        assert_eq!(p1_narr.source_kind, "recorded");
+        assert_eq!(p1_narr.voice_name, "Fixture Voice");
+        assert_eq!(p1_narr.speech_rate, 1);
+
+        let copy_cover_target = db.review_artwork_target(&copy.book.id, None).unwrap();
+        assert_eq!(copy_cover_target.assignment.unwrap().sha256, cover_hash);
+        let copy_p1_target = db
+            .review_artwork_target(&copy.book.id, Some(&copy.pages[0].id))
+            .unwrap();
+        let copy_p1_assign = copy_p1_target.assignment.unwrap();
+        assert_eq!(copy_p1_assign.sha256, p1_hash);
+        assert_eq!(copy_p1_assign.label, "Page 1 Fixture");
+
+        let copy_board = db
+            .review_scene_reference_board(&copy.book.id, Some(&copy.pages[0].id))
+            .unwrap();
+        assert_eq!(copy_board.slots.len(), 1);
+        assert_eq!(copy_board.slots[0].asset_id, format!("ast_{ref_hash}"));
+        assert_eq!(copy_board.slots[0].role, "character");
+    }
+
+    #[test]
+    fn imports_older_v2_archive_without_sidecar_and_without_creating_sidecar_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let v2_manifest = serde_json::json!({
+            "format": "pagemaster-archive",
+            "version": 2,
+            "book": {
+                "id": "v2-no-sidecar",
+                "title": "Legacy V2",
+                "author": "Jordan",
+                "age_band": "4-7",
+                "trim": "square-8x8",
+                "cover_color": "#2a5c4f",
+                "cover_image": null,
+                "cover_alt": "",
+                "created_at": "1",
+                "updated_at": "1"
+            },
+            "pages": [
+                { "id": "v2p1", "text": "One.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" },
+                { "id": "v2p2", "text": "Two.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" },
+                { "id": "v2p3", "text": "Three.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" },
+                { "id": "v2p4", "text": "Four.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain" }
+            ]
+        });
+        let v2_zip = build_custom_zip(vec![(
+            "manifest.json",
+            serde_json::to_vec(&v2_manifest).unwrap(),
+        )]);
+        let imported = import_backup_from_bytes(&db, &v2_zip).unwrap();
+        assert_eq!(imported.book.id, "v2-no-sidecar");
+
+        let conn = db.lock().unwrap();
+        for tbl in [
+            "book_studio_config",
+            "page_scene_prompts",
+            "page_narration_meta",
+            "review_artwork_assignments",
+            "review_scene_references",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    [tbl],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!exists, "v2 import unexpectedly created sidecar table {tbl}");
+        }
+    }
+
+    #[test]
+    fn rejects_backup_with_invalid_sidecar_references_and_missing_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let png = tiny_png([30, 60, 90, 255]);
+        let wrong_hash = "0".repeat(64);
+        let base_pages = serde_json::json!([
+            { "id": "p1", "text": "One.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null },
+            { "id": "p2", "text": "Two.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null },
+            { "id": "p3", "text": "Three.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null },
+            { "id": "p4", "text": "Four.", "text_align": "left", "font_size": "md", "layout": "art-top", "image": null, "image_alt": "", "image_fit": "contain", "audio": null }
+        ]);
+        let make_zip = |id: &str, version: u8, sidecar: serde_json::Value, extra: Vec<(&str, Vec<u8>)>| {
+            let m = serde_json::json!({
+                "format": "pagemaster-archive",
+                "version": version,
+                "book": {
+                    "id": id,
+                    "title": "Bad Sidecar",
+                    "author": "Jordan",
+                    "age_band": "4-7",
+                    "trim": "square-8x8",
+                    "cover_color": "#2a5c4f",
+                    "cover_image": if extra.is_empty() { serde_json::Value::Null } else { serde_json::json!("assets/cover.png") },
+                    "cover_alt": "",
+                    "created_at": "1",
+                    "updated_at": "1"
+                },
+                "pages": base_pages,
+                "sidecar": sidecar
+            });
+            let mut entries = vec![("manifest.json", serde_json::to_vec(&m).unwrap())];
+            entries.extend(extra);
+            build_custom_zip(entries)
+        };
+
+        // 1. Legacy v2 with sidecar rejected.
+        assert!(import_backup_from_bytes(
+            &db,
+            &make_zip("bad-v2-sc", 2, serde_json::json!({}), vec![])
+        )
+        .is_err());
+
+        // 2. Narration metadata referencing missing audio asset rejected.
+        let z_missing_audio = make_zip(
+            "bad-narr",
+            3,
+            serde_json::json!({
+                "narration_meta": [{
+                    "page_id": "p1",
+                    "text_sha256": wrong_hash,
+                    "source_kind": "recorded",
+                    "voice_name": "Voice",
+                    "speech_rate": 0,
+                    "created_at": "1"
+                }]
+            }),
+            vec![],
+        );
+        assert!(import_backup_from_bytes(&db, &z_missing_audio)
+            .unwrap_err()
+            .contains("missing audio"));
+
+        // 3. Scene prompt referencing unknown page rejected.
+        let z_bad_prompt = make_zip(
+            "bad-prompt",
+            3,
+            serde_json::json!({
+                "scene_prompts": [{
+                    "target_key": "page:ghost-page",
+                    "prompt_text": "Lost note",
+                    "updated_at": "1"
+                }]
+            }),
+            vec![],
+        );
+        assert!(import_backup_from_bytes(&db, &z_bad_prompt)
+            .unwrap_err()
+            .contains("unknown target"));
+
+        // 4. Artwork provenance hash mismatch against actual cover bytes rejected.
+        let z_bad_hash = make_zip(
+            "bad-hash",
+            3,
+            serde_json::json!({
+                "artwork_assignments": [{
+                    "target_key": "cover",
+                    "sha256": wrong_hash,
+                    "label": "Cover",
+                    "role": "cover",
+                    "source_note": "",
+                    "provenance": "unverified/private"
+                }]
+            }),
+            vec![("assets/cover.png", png)],
+        );
+        assert!(import_backup_from_bytes(&db, &z_bad_hash)
+            .unwrap_err()
+            .contains("hash mismatch"));
+
+        // 5. Scene reference with mismatched asset_id rejected.
+        let z_bad_ref = make_zip(
+            "bad-ref",
+            3,
+            serde_json::json!({
+                "scene_references": [{
+                    "target_key": "page:p1",
+                    "role": "character",
+                    "asset_id": format!("ast_{}", "1".repeat(64)),
+                    "sha256": wrong_hash,
+                    "label": "Bad Ref",
+                    "source_note": "",
+                    "provenance": "unverified/private"
+                }]
+            }),
+            vec![],
+        );
+        assert!(import_backup_from_bytes(&db, &z_bad_ref)
+            .unwrap_err()
+            .contains("identity is invalid"));
+
+        assert_eq!(db.list_books().unwrap().len(), 1); // Only sample book
     }
 }

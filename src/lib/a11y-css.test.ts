@@ -49,4 +49,64 @@ describe("must-fix slice 1 stylesheet contract", () => {
   it("floats the 3D page-turn hint without intercepting input", () => {
     expect(css).toMatch(/\.reader3d-hint\s*\{[^}]*pointer-events:\s*none/s);
   });
+
+  it("keeps general full-bleed art edge-to-edge and Quiet Page uncropped, with accurate covers and heading focus", () => {
+    // The general full-bleed style remains available outside the accessible
+    // Quiet Page reading view. Anchor the selector to avoid matching its override.
+    expect(css).toMatch(
+      /^\.reader-layout-full-bleed\.has-art\s+\.reader-art\s*\{[^}]*position:\s*absolute/sm,
+    );
+    expect(css).toMatch(
+      /^\.reader-layout-full-bleed\.has-art\s+\.reader-art img\s*\{[^}]*object-fit:\s*cover/sm,
+    );
+    // Quiet Page must keep all original art, prose, and captions visible.
+    expect(css).toMatch(
+      /^\.quiet-sheet\.reader-layout-full-bleed\.has-art\s*\{[^}]*overflow:\s*visible/sm,
+    );
+    expect(css).toMatch(
+      /^\.quiet-sheet\.reader-layout-full-bleed\.has-art\s+\.reader-art\s*\{[^}]*position:\s*static/sm,
+    );
+    expect(css).toMatch(
+      /^\.quiet-sheet\.reader-layout-full-bleed\.has-art\s+\.reader-art img\s*\{[^}]*object-fit:\s*contain/sm,
+    );
+    expect(css).toMatch(
+      /^\.quiet-sheet\.reader-layout-full-bleed\.has-art\s+\.reader-art figcaption\s*\{[^}]*display:\s*block/sm,
+    );
+    expect(css).toMatch(/\.book-card-cover\s*\{[^}]*aspect-ratio:\s*var\(--trim-aspect/s);
+    expect(css).toMatch(/\.cover-preview-card\s*\{[^}]*aspect-ratio:\s*var\(--trim-aspect/s);
+    expect(css).toMatch(/h2\[tabindex="-1"\]:focus\s*\{[^}]*outline:\s*none/s);
+  });
+
+  it("separates alt text and visible caption fields in art-top without overlapping grid cells", () => {
+    expect(css).not.toMatch(/\.builder-spread\.layout-art-top\s+\.alt-field\s*\{[^}]*grid-row:\s*2/s);
+    expect(css).toMatch(
+      /\.builder-spread\.layout-art-top\s+\.art-meta-fields\s*\{[^}]*grid-column:\s*2;\s*grid-row:\s*2/s,
+    );
+    expect(css).toMatch(
+      /\.art-meta-fields\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(12rem,\s*1fr\)\)/s,
+    );
+    expect(css).toMatch(/@media\s*\(max-width:\s*40rem\)\s*\{[\s\S]*\.art-meta-fields[\s\S]*grid-template-columns:\s*1fr/);
+  });
+});
+
+// Compact Builder physically clipped Save when a minimum-size editor exceeded
+// its flex allocation. CSS contract (not browser geometry): only editable
+// content may shrink and scroll; the action footer is an independent row.
+it("reserves the compact builder Save row and bounds only the editor",()=>{
+  const compact=css.slice(css.lastIndexOf("@media (max-height:760px)"));
+  expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.editor-body\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
+  expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.wysiwyg-editor\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s);
+  expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.editor-footer\s*\{[^}]*flex-shrink:\s*0/s);
+  expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.editor-footer \.btn\s*\{[^}]*min-height:\s*32px/s);
+});
+
+// Live QA at 1103x651 caught the Side-by-Side artwork toolbar Remove button
+// clipping behind the adjacent editor pane when controls exceeded one row.
+it("wraps artwork toolbar actions inside their spread pane without clipping", () => {
+  expect(css).toMatch(/\.spread-pane\s*\{[^}]*min-width:\s*0/s);
+  expect(css).toMatch(/\.pane-header\s*\{[^}]*flex-wrap:\s*wrap[^}]*min-width:\s*0/s);
+  expect(css).toMatch(/\.pane-actions\s*\{[^}]*flex-wrap:\s*wrap[^}]*min-width:\s*0[^}]*max-width:\s*100%/s);
+  const compact = css.slice(css.lastIndexOf("@media (max-height:760px)"));
+  expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.pane-header\s*\{[^}]*gap:\s*\.25rem \.4rem/s);
+  expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.pane-actions\s*\{[^}]*gap:\s*\.25rem/s);
 });

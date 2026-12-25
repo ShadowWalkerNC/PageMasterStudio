@@ -12,7 +12,7 @@
     SHELF_ROT_SECONDS,
     SHELF_SHIFT_SECONDS,
   } from "../shelfMotion";
-  import { trimLabel, type Book } from "../types";
+  import { ageBandLabel, trimAspectRatio, trimLabel, type Book } from "../types";
   import { isWebGLAvailable, prefersReducedMotion } from "../webgl";
   import SpineShelf from "./SpineShelf.svelte";
 
@@ -161,18 +161,10 @@
     ctx.fillRect(0, 0, 512, 680);
 
     if (img) {
-      const scale = Math.max(512 / img.width, 680 / img.height);
+      const scale = Math.min(512 / img.width, 680 / img.height);
       const dw = img.width * scale;
       const dh = img.height * scale;
       ctx.drawImage(img, (512 - dw) / 2, (680 - dh) / 2, dw, dh);
-      // Subtle title band at bottom for readability
-      ctx.fillStyle = "rgba(24,18,12,0.58)";
-      ctx.fillRect(0, 520, 512, 160);
-      ctx.fillStyle = "#fffdf8";
-      ctx.textAlign = "center";
-      ctx.font = "bold 40px Georgia, serif";
-      const lines = wrapLines(ctx, book.title, 440, 2);
-      lines.forEach((line, idx) => ctx.fillText(line, 256, 580 + idx * 46));
     } else {
       ctx.fillStyle = "rgba(0,0,0,0.16)";
       ctx.fillRect(0, 0, 34, 680);
@@ -188,7 +180,7 @@
       lines.forEach((line, idx) => ctx.fillText(line, 270, startY + idx * 64));
       ctx.font = "600 32px system-ui, sans-serif";
       ctx.fillStyle = "rgba(255,253,248,0.88)";
-      ctx.fillText(`by ${book.author}`, 270, 500);
+      ctx.fillText(book.cover_image ? "Cover unavailable" : "No cover artwork", 270, 500);
     }
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -387,7 +379,7 @@
     function onDoubleClick(e: MouseEvent) {
       const id = hitBookId(e.clientX, e.clientY);
       const found = currentBooks.find((b) => b.id === id);
-      if (found) onOpen(found);
+      if (found && deletingId !== found.id) onOpen(found);
     }
 
     renderer.domElement.addEventListener("pointermove", onPointerMove);
@@ -497,6 +489,8 @@
           class="btn btn-secondary btn-compact"
           class:is-pressed={selectedBook?.id === book.id}
           aria-pressed={selectedBook?.id === book.id}
+          disabled={deletingId === book.id}
+          onkeydown={(event)=>{if(event.key==="Enter"){event.preventDefault();if(!event.repeat&&deletingId!==book.id)onOpen(book);}}}
           onclick={() => {
             selectedId = book.id;
             confirmingDeleteId = null;
@@ -522,14 +516,14 @@
       <div class="spine-details-main">
         <div
           class="spine-cover-thumb"
-          style={`--cover-color: ${book.cover_color || "#8c3f1d"}`}
+          style={`--cover-color: ${book.cover_color || "#8c3f1d"}; --trim-aspect: ${trimAspectRatio(book.trim)}`}
         >
           {#if selectedCoverUri}
             <img src={selectedCoverUri} alt={book.cover_alt || `${book.title} cover`} />
           {:else}
-            <span class="cover-cloth-mini" aria-hidden="true">
+            <span class="cover-cloth-mini">
               <span class="cover-cloth-mini-band"></span>
-              <span class="cover-cloth-mini-title">{book.title}</span>
+              <span class="cover-cloth-mini-title">{book.cover_image ? "Cover unavailable" : "No cover artwork"}</span>
             </span>
           {/if}
         </div>
@@ -540,13 +534,13 @@
             {#if book.is_sample}
               <span class="badge">Sample &middot; Read-only</span>
             {:else if percent === 100}
-              <span class="badge badge-done">Ready to export</span>
+              <span class="badge badge-done">Complete</span>
             {:else}
               <span class="badge badge-draft">In progress</span>
             {/if}
           </div>
           <p class="byline">
-            by {book.author} &middot; Ages {book.age_band} &middot; {book.page_count} pages &middot;
+            by {book.author} &middot; {ageBandLabel(book.age_band)} &middot; {book.page_count} pages &middot;
             <span class="nowrap">{trimLabel(book.trim)}</span>
           </p>
           <div class="book-progress-row">

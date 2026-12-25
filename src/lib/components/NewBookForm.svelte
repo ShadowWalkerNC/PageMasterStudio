@@ -3,8 +3,9 @@
   import { toastError, toastSuccess } from "../toast.svelte";
   import {
     AGE_BANDS,
-    FIXED_TRIM_ID,
-    PAGE_COUNT_DEFAULT,
+    DEFAULT_AGE_BAND,
+    ageBandLabel,
+    ageBandPreset,
     PAGE_COUNT_MAX,
     PAGE_COUNT_MIN,
     TRIM_OPTIONS,
@@ -23,12 +24,42 @@
   let headingEl = $state<HTMLHeadingElement | null>(null);
   let title = $state("");
   let author = $state("");
-  let age_band = $state<string>(AGE_BANDS[1]);
-  let page_count = $state(PAGE_COUNT_DEFAULT);
-  let trim = $state<string>(FIXED_TRIM_ID);
+  let age_band = $state<string>(DEFAULT_AGE_BAND);
+  let page_count = $state(ageBandPreset(DEFAULT_AGE_BAND).pageCount);
+  let trim = $state<string>(ageBandPreset(DEFAULT_AGE_BAND).trim);
+  let trimTouched = $state(false);
+  let pagesTouched = $state(false);
+  let activePreset = $derived(ageBandPreset(age_band));
   let errors = $state<BookInputErrors>({});
   let submitError = $state<string | null>(null);
   let saving = $state(false);
+
+  function layoutLabel(layout: string): string {
+    switch (layout) {
+      case "side-by-side":
+        return "Side-by-Side";
+      case "text-only":
+        return "Text-Only";
+      case "full-bleed":
+        return "Full-Bleed";
+      default:
+        return "Art Top";
+    }
+  }
+
+  function handleAgeChange(event: Event) {
+    const nextBand = (event.currentTarget as HTMLSelectElement).value;
+    age_band = nextBand;
+    const preset = ageBandPreset(nextBand);
+    if (!trimTouched) {
+      trim = preset.trim;
+      if (errors.trim) errors = { ...errors, trim: undefined };
+    }
+    if (!pagesTouched) {
+      page_count = preset.pageCount;
+      if (errors.page_count) errors = { ...errors, page_count: undefined };
+    }
+  }
 
   $effect(() => {
     headingEl?.focus();
@@ -120,13 +151,17 @@
       id="book-age"
       name="age_band"
       bind:value={age_band}
+      onchange={handleAgeChange}
       aria-invalid={errors.age_band ? "true" : undefined}
-      aria-describedby={errors.age_band ? "book-age-error" : undefined}
+      aria-describedby={errors.age_band ? "book-age-error" : "book-age-preset"}
     >
       {#each AGE_BANDS as band (band)}
-        <option value={band}>Ages {band}</option>
+        <option value={band}>{ageBandLabel(band)}</option>
       {/each}
     </select>
+    <p class="hint" id="book-age-preset" role="status">
+      Preset: {activePreset.kindLabel} &middot; starts pages as {layoutLabel(activePreset.defaultLayout)}, {activePreset.defaultFontSize.toUpperCase()} text.
+    </p>
     {#if errors.age_band}
       <p class="error" id="book-age-error" role="alert">{errors.age_band}</p>
     {/if}
@@ -143,6 +178,7 @@
       step="1"
       bind:value={page_count}
       oninput={() => {
+        pagesTouched = true;
         if (errors.page_count) errors = { ...errors, page_count: undefined };
       }}
       aria-invalid={errors.page_count ? "true" : undefined}
@@ -163,6 +199,7 @@
       name="trim"
       bind:value={trim}
       onchange={() => {
+        trimTouched = true;
         if (errors.trim) errors = { ...errors, trim: undefined };
       }}
       aria-invalid={errors.trim ? "true" : undefined}

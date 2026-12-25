@@ -67,6 +67,7 @@
       class="btn btn-secondary btn-compact"
       class:is-pressed={readerMode === "3d"}
       aria-pressed={readerMode === "3d"}
+      title="Optional 3D page-flip preview"
       onclick={() => (readerMode = "3d")}
     >
       3D Page-Flip
