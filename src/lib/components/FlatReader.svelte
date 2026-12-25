@@ -50,6 +50,7 @@
     collectPageWords,
     countSentences,
     countWords,
+    parseNarrationTimings,
     splitRunPreservingSpaces,
     type RunPart,
   } from "../wordNarration";
@@ -163,6 +164,8 @@
   let imageUri = $state<string | null>(null);
   let audioEl = $state<HTMLAudioElement | null>(null);
   let autoAdvance = $state(false);
+  let followAlong = $state(true);
+  let playbackSpeed = $state(1.0);
   let pendingAutoPlay = false;
   let audioSrcShadow: string | null = null;
   let onAudioEndedHook: (() => void) | null = null;
@@ -178,6 +181,7 @@
     freshness: "none",
     freshnessNotice: null,
     activeWordIndex: null,
+    timingMode: null,
     errorMessage: null,
   });
 
@@ -483,13 +487,16 @@
     const targetId = page.id;
     const audioFile = page.audio_file;
     untrack(() => {
-      const freshness = currentFreshness;
+      const statusRow = narrationStatusMap[targetId];
+      const freshness = statusRow?.freshness ?? "none";
+      const timings = parseNarrationTimings(statusRow?.timings_json);
       void narrationCtrl
         .loadPage({
           pageId: targetId,
           words,
           audioFile,
           freshness,
+          timings,
         })
         .then(async () => {
           const snap = narrationCtrl.getSnapshot();
@@ -502,6 +509,33 @@
           }
         });
     });
+  });
+
+  // Sync Follow-Along word highlighting smoothly while recorded/Kokoro audio plays.
+  $effect(() => {
+    const active = followAlong && narration.status === "playing-recorded";
+    const el = audioEl;
+    if (!active || !el) return;
+    let rafId = 0;
+    const tickSync = () => {
+      if (!followAlong || narrationCtrl.getSnapshot().status !== "playing-recorded") return;
+      narrationCtrl.syncRecordedPlaybackTime(el.currentTime, el.duration);
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(tickSync);
+      }
+    };
+    tickSync();
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  });
+
+  $effect(() => {
+    if (audioEl) {
+      audioEl.playbackRate = playbackSpeed;
+    }
   });
 
   // Load durable private reader ink/notes from SQLite once per opened book.
@@ -592,7 +626,16 @@
   function handleWordClick(wordIndex: number) {
     if (annotating) return;
     pendingAutoPlay = false;
+    if (followAlong && narration.audioUri && audioEl && currentFreshness !== "stale") {
+      void narrationCtrl.seekToWord(wordIndex, audioEl.duration);
+      return;
+    }
     narrationCtrl.speakFromWord(wordIndex);
+  }
+
+  function handleAudioTimeUpdate() {
+    if (!followAlong || !audioEl) return;
+    narrationCtrl.syncRecordedPlaybackTime(audioEl.currentTime, audioEl.duration);
   }
 
   function redrawInk() {
@@ -1159,8 +1202,32 @@
         aria-label={`Narration for page ${index}`}
         onplay={handleNativeAudioPlay}
         onpause={handleNativeAudioPause}
+        ontimeupdate={handleAudioTimeUpdate}
         onended={handleAudioEnded}
       ></audio>
+      <button
+        type="button"
+        class="btn btn-secondary btn-compact"
+        class:is-pressed={followAlong}
+        aria-pressed={followAlong}
+        onclick={() => (followAlong = !followAlong)}
+      >
+        Follow-along
+      </button>
+      <select
+        class="layout-select reader-speed-select"
+        aria-label="Playback speed"
+        bind:value={playbackSpeed}
+      >
+        <option value={0.85}>0.85&times;</option>
+        <option value={1}>1.0&times;</option>
+        <option value={1.15}>1.15&times;</option>
+      </select>
+      {#if followAlong && narration.timingMode}
+        <span class="narration-sync-badge" role="status">
+          {narration.timingMode === "estimated" ? "Estimated sync" : "Synced"}
+        </span>
+      {/if}
       <button
         type="button"
         class="btn btn-secondary btn-compact"

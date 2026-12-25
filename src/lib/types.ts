@@ -126,6 +126,7 @@ export interface PageNarrationStatus {
   speech_rate: number;
   is_stale: boolean;
   freshness: "none" | "current" | "stale" | "unverified";
+  timings_json?: string;
 }
 
 export interface SceneReference {

@@ -1283,3 +1283,78 @@ it("displays local Kokoro neural voices with friendly labels and falls back clea
   expect(select2.value).toBe("Microsoft David Desktop");
   expect(select2.options[0].textContent?.trim()).toBe("David");
 });
+
+it("narrates the entire book in order, skips current pages when enabled, and supports Cancel", async () => {
+  const pages = makePages(3);
+  pages[0].audio_file = "existing-p1.wav";
+  mockedApi.listOfflineVoices.mockResolvedValue([
+    {
+      name: "kokoro:af_heart",
+      culture: "en-US",
+      gender: "Female",
+      engine: "kokoro-local",
+      label: "Kokoro · Heart (Warm Female)",
+    },
+  ]);
+  mockedApi.listNarrationStatus.mockResolvedValue([
+    {
+      page_id: "page-1",
+      position: 1,
+      has_audio: true,
+      source_kind: "kokoro-offline-tts",
+      voice_name: "kokoro:af_heart",
+      speech_rate: 0,
+      is_stale: false,
+      freshness: "current",
+    },
+  ]);
+  mockedApi.readPageAudio.mockResolvedValue("data:audio/wav;base64,UklGRg==");
+
+  let resolveP2!: (page: Page) => void;
+  mockedApi.generatePageTts
+    .mockImplementationOnce(
+      () =>
+        new Promise<Page>((resolve) => {
+          resolveP2 = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({ ...pages[2], audio_file: "p3.wav" });
+
+  const { host } = await mountStoryboard({ book: makeBook({ page_count: 3, written_pages: 3 }), pages });
+  host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
+  flushSync();
+  const panel = host.querySelector("#builder-panel-narration")!;
+  await vi.waitFor(() => {
+    flushSync();
+    expect(panel.textContent).toContain("Narrate Entire Book");
+  });
+
+  Array.from(panel.querySelectorAll("button"))
+    .find((b) => b.textContent?.trim() === "Narrate Entire Book")!
+    .click();
+  flushSync();
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(panel.textContent).toContain("Cancel Batch");
+  });
+  // Cancel mid-run after page 2 resolves: page 1 was skipped, page 3 must NOT start.
+  Array.from(panel.querySelectorAll("button"))
+    .find((b) => b.textContent?.trim() === "Cancel Batch")!
+    .click();
+  flushSync();
+  resolveP2({ ...pages[1], audio_file: "p2.wav" });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(panel.textContent).toContain("Cancelled");
+    expect(panel.textContent).toContain("Narrated 1 page (1 skipped, 0 errors).");
+  });
+  expect(mockedApi.generatePageTts).toHaveBeenCalledTimes(1);
+  expect(mockedApi.generatePageTts).toHaveBeenCalledWith(
+    "book-1",
+    "page-2",
+    "kokoro:af_heart",
+    0,
+  );
+});

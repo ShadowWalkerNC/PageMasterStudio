@@ -283,6 +283,22 @@ fn list_kokoro_voices(runtime: &KokoroRuntime) -> Result<Vec<OfflineVoice>, Stri
     Ok(voices)
 }
 
+pub const MAX_TIMINGS_JSON_BYTES: usize = 64 * 1024;
+
+#[cfg(windows)]
+fn read_validated_timings_json(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_TIMINGS_JSON_BYTES {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if !parsed.is_object() || !parsed.get("cues").is_some_and(|v| v.is_array()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 #[cfg(windows)]
 fn synthesize_kokoro_with_runtime(
     runtime: &KokoroRuntime,
@@ -291,7 +307,7 @@ fn synthesize_kokoro_with_runtime(
     rate: i32,
     out_path: &Path,
     scratch_dir: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let voice_id = validate_kokoro_voice_id(voice_name)?;
     let spoken = story_to_spoken_text(raw_text);
     if spoken.trim().is_empty() {
@@ -302,13 +318,16 @@ fn synthesize_kokoro_with_runtime(
         Some(dir) => dir.to_path_buf(),
         None => std::env::temp_dir(),
     };
-    let text_file = temp_base.join(format!("pagemaster-kokoro-{}.txt", uuid::Uuid::new_v4()));
+    let nonce = uuid::Uuid::new_v4();
+    let text_file = temp_base.join(format!("pagemaster-kokoro-{nonce}.txt"));
+    let timings_file = temp_base.join(format!("pagemaster-kokoro-{nonce}.timings.json"));
     fs::write(&text_file, spoken.as_bytes())
         .map_err(|e| format!("Could not prepare temporary narration text: {e}"))?;
 
     let output = hidden_kokoro_command(runtime)
         .env("PAGEMASTER_TTS_TEXT_FILE", &text_file)
         .env("PAGEMASTER_TTS_OUT_FILE", out_path)
+        .env("PAGEMASTER_TTS_TIMINGS_FILE", &timings_file)
         .env("PAGEMASTER_TTS_VOICE", voice_id)
         .env("PAGEMASTER_TTS_SPEED", format!("{speed:.2}"))
         .output();
@@ -318,6 +337,7 @@ fn synthesize_kokoro_with_runtime(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let _ = fs::remove_file(out_path);
+        let _ = fs::remove_file(&timings_file);
         return Err(format!("Local Kokoro narration failed: {}", stderr.trim()));
     }
 
@@ -325,9 +345,12 @@ fn synthesize_kokoro_with_runtime(
         fs::read(out_path).map_err(|e| format!("Could not read generated audio file: {e}"))?;
     if let Err(e) = validate_audio_bytes(&wav_bytes) {
         let _ = fs::remove_file(out_path);
+        let _ = fs::remove_file(&timings_file);
         return Err(e);
     }
-    Ok(())
+    let timings_json = read_validated_timings_json(&timings_file);
+    let _ = fs::remove_file(&timings_file);
+    Ok(timings_json)
 }
 
 /// Convert canonical story text (`# Heading`, `**bold**`, `*italic*`) into clean
@@ -526,6 +549,7 @@ pub fn synthesize_to_wav(
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn synthesize_to_wav_in_dir(
     raw_text: &str,
     voice_name: Option<&str>,
@@ -533,6 +557,18 @@ pub fn synthesize_to_wav_in_dir(
     out_path: &Path,
     scratch_dir: Option<&Path>,
 ) -> Result<(), String> {
+    synthesize_to_wav_with_timings_in_dir(raw_text, voice_name, rate, out_path, scratch_dir)
+        .map(|_| ())
+}
+
+#[cfg(windows)]
+pub fn synthesize_to_wav_with_timings_in_dir(
+    raw_text: &str,
+    voice_name: Option<&str>,
+    rate: i32,
+    out_path: &Path,
+    scratch_dir: Option<&Path>,
+) -> Result<Option<String>, String> {
     if let Some(voice) = voice_name.filter(|v| is_kokoro_voice(Some(v))) {
         let rt = resolve_kokoro_runtime()?.ok_or_else(|| {
             "Local Kokoro neural narration is not installed on this computer. Install the local model or choose a Windows system voice."
@@ -579,7 +615,19 @@ pub fn synthesize_to_wav_in_dir(
         let _ = fs::remove_file(out_path);
         return Err(e);
     }
-    Ok(())
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn synthesize_to_wav_with_timings_in_dir(
+    _raw_text: &str,
+    _voice_name: Option<&str>,
+    _rate: i32,
+    _out_path: &Path,
+    _scratch_dir: Option<&Path>,
+) -> Result<Option<String>, String> {
+    Err("Offline built-in voice synthesis is only available on Windows.".into())
 }
 
 #[cfg(not(windows))]

@@ -2990,7 +2990,12 @@ h2[tabindex="-1"]:focus {
 .quiet-reader-shell .reader-cover-title{font-size:clamp(1rem,2.3vw,1.8rem);margin:.1rem 0}
 .quiet-reader-shell .reader-cover-author,.quiet-reader-shell .reader-cover-age,.quiet-reader-shell .reader-cover-dedication{margin:.1rem 0}
 .quiet-reader-shell .quiet-notes{position:absolute;inset:3.2rem .5rem .5rem auto;max-width:min(28rem,95%);max-height:none;overflow:auto;z-index:10;margin:0}
-.quiet-reader-shell .reader-audio-bar{margin:0;padding:.2rem}
+.quiet-reader-shell .reader-audio-bar{margin:0;padding:.2rem;flex-wrap:wrap;gap:.3rem}
+.reader-speed-select{min-height:32px;padding:.15rem .35rem;font-size:.82rem}
+.narration-sync-badge{font-size:.75rem;font-weight:700;padding:.15rem .45rem;border-radius:999px;background:var(--cream);border:1px solid var(--border);color:var(--ink-soft)}
+.batch-skip-label{display:inline-flex;align-items:center;gap:.3rem;font-size:.82rem;color:var(--ink-soft)}
+.batch-narration-progress{display:flex;align-items:center;gap:.5rem;font-size:.85rem;margin-top:.3rem}
+.batch-narration-progress progress{flex:1;max-width:16rem;height:.6rem}
 
 /* v4 physical QA: reclaim reading height and bound art against measured flow,
    not viewport height. Page/source identifiers and editing layout stay unchanged. */
@@ -3009,6 +3014,19 @@ h2[tabindex="-1"]:focus {
 @media(min-width:850px){.quiet-sheet.screen-page.wrap-art .quiet-plate{float:left;width:42%;margin:0 .9rem .3rem 0!important}}
 /* Compact editing workspace; layout selection remains the actual print setting. */
 @media (max-height:760px){
+ .is-library .app-main{padding:.3rem .65rem}
+ .is-library .library-links{gap:.25rem;margin-bottom:.15rem}
+ .is-library .library-links .btn{min-height:32px;padding:.18rem .5rem;font-size:.82rem}
+ .is-library .studio-hero{margin-bottom:.18rem;padding-bottom:.18rem;gap:.25rem .5rem;flex-wrap:wrap;align-items:center}
+ .is-library .studio-hero h2{font-size:1.12rem;line-height:1.15}
+ .is-library .hero-sub{font-size:.76rem;margin-top:.05rem}
+ .is-library .hero-actions{gap:.2rem;flex-wrap:wrap;align-items:center}
+ .is-library .view-toggle{gap:.18rem}
+ .is-library .hero-actions .btn,.is-library .shelf-pagination .btn{min-height:32px;padding:.18rem .48rem;font-size:.8rem}
+ .is-library .shelf-pagination{margin:.12rem 0;gap:.3rem;font-size:.82rem}
+ .is-library .shelf-interaction-hint{margin:0 0 .12rem;font-size:.72rem}
+ .is-library .spine-shelf{padding:.35rem .5rem 0}
+ .is-library .book-spine{height:clamp(6.25rem,22vh,9.25rem)}
  .is-builder .builder-shell{gap:.25rem}
  .is-builder .builder-topbar{padding:.3rem .5rem;gap:.25rem}
  .is-builder .builder-topbar .btn,.is-builder .builder-tool-tabs .builder-tab-btn,.is-builder .builder-dock .btn{min-height:32px;padding:.25rem .45rem}

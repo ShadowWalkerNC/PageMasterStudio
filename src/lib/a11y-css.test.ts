@@ -110,3 +110,10 @@ it("wraps artwork toolbar actions inside their spread pane without clipping", ()
   expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.pane-header\s*\{[^}]*gap:\s*\.25rem \.4rem/s);
   expect(compact).toMatch(/\.is-builder \.builder-tabpanel \.pane-actions\s*\{[^}]*gap:\s*\.25rem/s);
 });
+
+it("compacts the library shelf header on short desktop viewports so covers sit above the fold", () => {
+  const compact = css.slice(css.lastIndexOf("@media (max-height:760px)"));
+  expect(compact).toMatch(/\.is-library \.library-links \.btn\s*\{[^}]*min-height:\s*32px/s);
+  expect(compact).toMatch(/\.is-library \.hero-actions \.btn,\s*\.is-library \.shelf-pagination \.btn\s*\{[^}]*min-height:\s*32px/s);
+  expect(compact).toMatch(/\.is-library \.studio-hero\s*\{[^}]*flex-wrap:\s*wrap/s);
+});

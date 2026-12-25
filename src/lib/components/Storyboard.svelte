@@ -1065,6 +1065,99 @@
     }
   }
 
+  // Whole-book voice-over state (reuses generatePageTts per page with live progress & cancel).
+  let batchNarrationActive = $state(false);
+  let batchSkipCurrent = $state(true);
+  let batchCancelRequested = false;
+  let batchProgress = $state<{ current: number; total: number; pagePos: number } | null>(null);
+  let batchSummary = $state<string | null>(null);
+
+  function cancelBatchNarration() {
+    if (batchNarrationActive) {
+      batchCancelRequested = true;
+    }
+  }
+
+  async function handleNarrateEntireBook() {
+    if (!loaded || busy || audioBusy || isRecording || isSample || batchNarrationActive) return;
+    if (isDirty) {
+      toastError("Save or discard unsaved page edits before narrating the entire book.");
+      return;
+    }
+    const targetBookId = loaded.book.id;
+    const orderedPages = [...loaded.pages].sort((a, b) => a.position - b.position);
+    const total = orderedPages.length;
+    if (total === 0) return;
+
+    batchNarrationActive = true;
+    batchCancelRequested = false;
+    batchSummary = null;
+    audioBusy = true;
+    let generated = 0;
+    let skipped = 0;
+    let errors = 0;
+    let cancelled = false;
+
+    try {
+      for (let i = 0; i < orderedPages.length; i += 1) {
+        if (batchCancelRequested) {
+          cancelled = true;
+          break;
+        }
+        const page = orderedPages[i];
+        batchProgress = { current: i + 1, total, pagePos: page.position };
+        if (!page.text.trim()) {
+          skipped += 1;
+          continue;
+        }
+        if (
+          batchSkipCurrent &&
+          page.audio_file &&
+          narrationStatuses.find((s) => s.page_id === page.id)?.freshness === "current"
+        ) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          const updated = await generatePageTts(
+            targetBookId,
+            page.id,
+            selectedVoice || null,
+            voiceRate,
+          );
+          generated += 1;
+          if (loaded && loaded.book.id === targetBookId) {
+            loaded = {
+              ...loaded,
+              pages: loaded.pages.map((p) => (p.id === updated.id ? updated : p)),
+            };
+          }
+          if (selectedPageId === updated.id && loaded?.book.id === targetBookId) {
+            const nextUri = await readPageAudio(targetBookId, updated.id);
+            if (selectedPageId === updated.id && loaded?.book.id === targetBookId) {
+              audioUri = nextUri;
+            }
+          }
+        } catch {
+          errors += 1;
+        }
+      }
+      void refreshNarrationStatuses(targetBookId);
+      const prefix = cancelled ? "Cancelled — " : "";
+      batchSummary = `${prefix}Narrated ${generated} ${generated === 1 ? "page" : "pages"} (${skipped} skipped, ${errors} ${errors === 1 ? "error" : "errors"}).`;
+      if (errors > 0) {
+        toastError(batchSummary);
+      } else {
+        toastSuccess(batchSummary);
+      }
+    } finally {
+      batchNarrationActive = false;
+      batchCancelRequested = false;
+      batchProgress = null;
+      audioBusy = false;
+    }
+  }
+
   async function handleAddPage() {
     if (!loaded || busy || isSample || pageCount >= PAGE_COUNT_MAX) return;
     guardNavigation(async () => {
@@ -2256,8 +2349,32 @@
             onclick={handleGenerateVoice}
             disabled={busy || audioBusy || isRecording}
           >
-            {audioBusy ? "Generating…" : "Generate Voice"}
+            {audioBusy && !batchNarrationActive ? "Generating…" : "Generate Voice"}
           </button>
+          {#if !isSample}
+            {#if batchNarrationActive}
+              <button
+                type="button"
+                class="btn btn-danger btn-compact"
+                onclick={cancelBatchNarration}
+              >
+                Cancel Batch
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn btn-primary btn-compact"
+                onclick={handleNarrateEntireBook}
+                disabled={busy || audioBusy || isRecording}
+              >
+                Narrate Entire Book
+              </button>
+              <label class="batch-skip-label">
+                <input type="checkbox" bind:checked={batchSkipCurrent} disabled={busy || audioBusy} />
+                Skip current pages
+              </label>
+            {/if}
+          {/if}
         {:else if !isRecording}
           {#if voiceDiscovery === "loading"}
             <span class="narration-hint" role="status">Checking offline system voices… Record and Import Audio remain available.</span>
@@ -2284,6 +2401,14 @@
           <span class="narration-hint">WAV, MP3, OGG, M4A, or WebM &middot; stays local</span>
         {/if}
       </div>
+      {#if batchProgress}
+        <div class="batch-narration-progress" role="status" aria-live="polite">
+          <progress max={batchProgress.total} value={batchProgress.current}></progress>
+          <span>Narrating page {batchProgress.pagePos} ({batchProgress.current} of {batchProgress.total})&hellip;</span>
+        </div>
+      {:else if batchSummary}
+        <p class="narration-hint" role="status">{batchSummary}</p>
+      {/if}
       {#if currentNarrationStatus?.freshness === "unverified"}
         <p class="narration-stale-alert" role="alert">
           Narration status is unverified (missing or mismatched narration metadata — provenance is not confirmed current).

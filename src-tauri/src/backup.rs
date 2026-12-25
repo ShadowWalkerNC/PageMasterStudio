@@ -59,6 +59,8 @@ struct ArchiveNarrationMeta {
     speech_rate: i32,
     #[serde(default)]
     created_at: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    timings_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,6 +306,7 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
                     voice_name: m.voice_name,
                     speech_rate: m.speech_rate,
                     created_at: m.created_at,
+                    timings_json: m.timings_json,
                 })
                 .collect(),
             artwork_assignments: raw_sidecar
@@ -910,6 +913,17 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
             if nm.created_at.len() > MAX_TIMESTAMP_LEN {
                 return Err("Backup narration metadata timestamp is too long.".into());
             }
+            let timings_trimmed = nm.timings_json.trim();
+            if !timings_trimmed.is_empty() {
+                if timings_trimmed.len() > crate::tts::MAX_TIMINGS_JSON_BYTES {
+                    return Err("Backup narration timings exceed the 64 KiB limit.".into());
+                }
+                let parsed: serde_json::Value = serde_json::from_str(timings_trimmed)
+                    .map_err(|_| "Backup narration timings must be valid JSON.".to_string())?;
+                if !parsed.is_object() || !parsed.get("cues").is_some_and(|v| v.is_array()) {
+                    return Err("Backup narration timings JSON is invalid.".into());
+                }
+            }
             narration_meta.push(ArchiveNarrationMetaImport {
                 page_id: nm.page_id,
                 text_sha256: nm.text_sha256,
@@ -917,6 +931,7 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
                 voice_name: nm.voice_name,
                 speech_rate: nm.speech_rate,
                 created_at: nm.created_at,
+                timings_json: timings_trimmed.to_string(),
             });
         }
 
@@ -1756,6 +1771,7 @@ mod tests {
                 source_kind: "recorded",
                 voice_name: "Fixture Voice",
                 speech_rate: 1,
+                timings_json: r#"{"mode":"sentence-aligned","durationMs":1200,"cues":[{"i":0,"s":0,"e":400}]}"#,
             }),
         )
         .unwrap();
@@ -1794,6 +1810,7 @@ mod tests {
         assert_eq!(p1_narr.source_kind, "recorded");
         assert_eq!(p1_narr.voice_name, "Fixture Voice");
         assert_eq!(p1_narr.speech_rate, 1);
+        assert!(p1_narr.timings_json.contains("sentence-aligned"));
 
         let copy_cover_target = db.review_artwork_target(&copy.book.id, None).unwrap();
         assert_eq!(copy_cover_target.assignment.unwrap().sha256, cover_hash);

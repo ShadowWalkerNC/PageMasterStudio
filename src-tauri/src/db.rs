@@ -232,6 +232,7 @@ pub(crate) struct ArchiveNarrationMetaImport {
     pub voice_name: String,
     pub speech_rate: i32,
     pub created_at: String,
+    pub timings_json: String,
 }
 
 #[derive(Debug, Clone)]
@@ -399,6 +400,7 @@ pub struct NarrationMetaWrite<'a> {
     pub source_kind: &'a str,
     pub voice_name: &'a str,
     pub speech_rate: i32,
+    pub timings_json: &'a str,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -411,6 +413,8 @@ pub struct PageNarrationStatus {
     pub speech_rate: i32,
     pub is_stale: bool,
     pub freshness: String,
+    #[serde(default)]
+    pub timings_json: String,
 }
 
 fn studio_sidecar_schema(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
@@ -444,6 +448,7 @@ fn studio_sidecar_schema(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
             voice_name TEXT NOT NULL DEFAULT '',
             speech_rate INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
+            timings_json TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (book_id, page_uuid)
          );
          CREATE TRIGGER IF NOT EXISTS narration_meta_page_removed AFTER DELETE ON pages BEGIN
@@ -457,7 +462,16 @@ fn studio_sidecar_schema(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
             imported_at TEXT NOT NULL
          );",
     )
-    .map_err(|e| format!("Could not initialize studio metadata storage: {e}"))
+    .map_err(|e| format!("Could not initialize studio metadata storage: {e}"))?;
+    let narr_cols = table_columns(tx, "page_narration_meta")?;
+    if !narr_cols.contains("timings_json") {
+        tx.execute(
+            "ALTER TABLE page_narration_meta ADD COLUMN timings_json TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| format!("Could not upgrade page_narration_meta.timings_json: {e}"))?;
+    }
+    Ok(())
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool, String> {
@@ -1355,6 +1369,7 @@ impl Database {
                 source_kind: "imported",
                 voice_name: "",
                 speech_rate: 0,
+                            timings_json: "",
             })
         } else {
             None
@@ -1388,6 +1403,7 @@ impl Database {
                 source_kind: "recorded",
                 voice_name: "",
                 speech_rate: 0,
+                            timings_json: "",
             })
         } else {
             None
@@ -1533,15 +1549,16 @@ impl Database {
         if let Some(meta) = narration_meta {
             if let Err(e) = studio_sidecar_schema(&tx).and_then(|()| {
                 tx.execute(
-                    "INSERT INTO page_narration_meta (book_id, page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO page_narration_meta (book_id, page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate, created_at, timings_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT(book_id, page_uuid) DO UPDATE SET
                        audio_file = excluded.audio_file,
                        text_sha256 = excluded.text_sha256,
                        source_kind = excluded.source_kind,
                        voice_name = excluded.voice_name,
                        speech_rate = excluded.speech_rate,
-                       created_at = excluded.created_at",
+                       created_at = excluded.created_at,
+                       timings_json = excluded.timings_json",
                     params![
                         book_id,
                         page_id,
@@ -1550,7 +1567,8 @@ impl Database {
                         meta.source_kind,
                         meta.voice_name.trim(),
                         meta.speech_rate,
-                        now
+                        now,
+                        meta.timings_json
                     ],
                 )
                 .map_err(|e| format!("Could not record narration metadata: {e}"))?;
@@ -1900,14 +1918,17 @@ impl Database {
         let conn = self.lock()?;
         let _ = Self::fetch_book(&conn, book_id)?;
         let has_meta = table_exists(&conn, "page_narration_meta")?;
-        let mut meta_map: std::collections::HashMap<String, (String, String, String, String, i32)> =
+        let mut meta_map: std::collections::HashMap<String, (String, String, String, String, i32, String)> =
             std::collections::HashMap::new();
         if has_meta {
+            let has_timings = table_columns(&conn, "page_narration_meta")?.contains("timings_json");
+            let sql = if has_timings {
+                "SELECT page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate, timings_json FROM page_narration_meta WHERE book_id = ?1"
+            } else {
+                "SELECT page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate, '' FROM page_narration_meta WHERE book_id = ?1"
+            };
             let mut mstmt = conn
-                .prepare(
-                    "SELECT page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate
-                     FROM page_narration_meta WHERE book_id = ?1",
-                )
+                .prepare(sql)
                 .map_err(|e| format!("Could not read narration metadata: {e}"))?;
             let rows = mstmt
                 .query_map(params![book_id], |r| {
@@ -1918,13 +1939,14 @@ impl Database {
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, i32>(5)?,
+                        r.get::<_, String>(6)?,
                     ))
                 })
                 .map_err(|e| format!("Could not read narration metadata: {e}"))?;
             for row in rows {
-                let (pid, af, hash, sk, vn, sr) =
+                let (pid, af, hash, sk, vn, sr, tj) =
                     row.map_err(|e| format!("Could not decode narration metadata: {e}"))?;
-                meta_map.insert(pid, (af, hash, sk, vn, sr));
+                meta_map.insert(pid, (af, hash, sk, vn, sr, tj));
             }
         }
         let mut stmt = conn
@@ -1948,7 +1970,7 @@ impl Database {
             let (pid, position, text, audio_file) =
                 row.map_err(|e| format!("Could not decode page narration row: {e}"))?;
             let has_audio = audio_file.is_some();
-            if let (Some(af), Some((maf, stored_hash, source_kind, voice_name, speech_rate))) =
+            if let (Some(af), Some((maf, stored_hash, source_kind, voice_name, speech_rate, timings_json))) =
                 (&audio_file, meta_map.get(&pid))
             {
                 if maf != af {
@@ -1961,6 +1983,7 @@ impl Database {
                         speech_rate: 0,
                         is_stale: false,
                         freshness: "unverified".into(),
+                        timings_json: String::new(),
                     });
                 } else {
                     let cur_hash = crate::studio::sha256_hex(text.as_bytes());
@@ -1974,6 +1997,7 @@ impl Database {
                         speech_rate: *speech_rate,
                         is_stale,
                         freshness: if is_stale { "stale".into() } else { "current".into() },
+                        timings_json: if is_stale { String::new() } else { timings_json.clone() },
                     });
                 }
             } else {
@@ -1986,6 +2010,7 @@ impl Database {
                     speech_rate: 0,
                     is_stale: false,
                     freshness: if has_audio { "unverified".into() } else { "none".into() },
+                    timings_json: String::new(),
                 });
             }
         }
@@ -2647,16 +2672,14 @@ impl Database {
         }
 
         if table_exists(&conn, "page_narration_meta")? {
+            let has_timings = table_columns(&conn, "page_narration_meta")?.contains("timings_json");
+            let sql = if has_timings {
+                "SELECT m.page_uuid, m.text_sha256, m.source_kind, m.voice_name, m.speech_rate, m.created_at, m.timings_json FROM page_narration_meta m INNER JOIN pages p ON p.book_id = m.book_id AND p.page_uuid = m.page_uuid WHERE m.book_id = ?1 AND p.audio_file IS NOT NULL AND m.audio_file = p.audio_file ORDER BY p.position ASC"
+            } else {
+                "SELECT m.page_uuid, m.text_sha256, m.source_kind, m.voice_name, m.speech_rate, m.created_at, '' FROM page_narration_meta m INNER JOIN pages p ON p.book_id = m.book_id AND p.page_uuid = m.page_uuid WHERE m.book_id = ?1 AND p.audio_file IS NOT NULL AND m.audio_file = p.audio_file ORDER BY p.position ASC"
+            };
             let mut stmt = conn
-                .prepare(
-                    "SELECT m.page_uuid, m.text_sha256, m.source_kind, m.voice_name, m.speech_rate, m.created_at
-                     FROM page_narration_meta m
-                     INNER JOIN pages p ON p.book_id = m.book_id AND p.page_uuid = m.page_uuid
-                     WHERE m.book_id = ?1
-                       AND p.audio_file IS NOT NULL
-                       AND m.audio_file = p.audio_file
-                     ORDER BY p.position ASC",
-                )
+                .prepare(sql)
                 .map_err(|e| format!("Could not read narration metadata for backup: {e}"))?;
             out.narration_meta = stmt
                 .query_map(params![book_id], |r| {
@@ -2667,6 +2690,7 @@ impl Database {
                         voice_name: r.get(3)?,
                         speech_rate: r.get(4)?,
                         created_at: r.get(5)?,
+                        timings_json: r.get(6)?,
                     })
                 })
                 .map_err(|e| format!("Could not read narration metadata for backup: {e}"))?
@@ -3089,8 +3113,8 @@ impl Database {
                     nm.created_at.as_str()
                 };
                 if let Err(e) = tx.execute(
-                    "INSERT INTO page_narration_meta (book_id, page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO page_narration_meta (book_id, page_uuid, audio_file, text_sha256, source_kind, voice_name, speech_rate, created_at, timings_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         assigned_book_id,
                         new_pid,
@@ -3100,6 +3124,7 @@ impl Database {
                         nm.voice_name.trim(),
                         nm.speech_rate,
                         created_at,
+                        nm.timings_json,
                     ],
                 ) {
                     cleanup_written(&written_files);
@@ -4484,7 +4509,8 @@ mod tests {
                     source_kind: "windows-offline-tts",
                     voice_name: "VoiceA",
                     speech_rate: 1,
-                }),
+                                timings_json: "",
+            }),
             )
             .expect("valid initial CAS commit");
         let old_af = initial.audio_file.clone().unwrap();
@@ -4509,7 +4535,8 @@ mod tests {
                     source_kind: "windows-offline-tts",
                     voice_name: "VoiceB",
                     speech_rate: 2,
-                }),
+                                timings_json: "",
+            }),
             )
             .unwrap_err();
         assert!(err_edit.contains("text changed"));
@@ -4533,7 +4560,8 @@ mod tests {
                     source_kind: "windows-offline-tts",
                     voice_name: "VoiceC",
                     speech_rate: 0,
-                }),
+                                timings_json: "",
+            }),
             )
             .unwrap_err();
         assert!(err_rep.contains("replaced"));
@@ -4564,7 +4592,8 @@ mod tests {
                     source_kind: "windows-offline-tts",
                     voice_name: "VoiceFail",
                     speech_rate: 3,
-                }),
+                                timings_json: "",
+            }),
             )
             .unwrap_err();
         assert!(err_rb.contains("simulated meta failure"), "unexpected error: {err_rb}");
@@ -4591,7 +4620,8 @@ mod tests {
                     source_kind: "windows-offline-tts",
                     voice_name: "VoiceD",
                     speech_rate: 0,
-                }),
+                                timings_json: "",
+            }),
             )
             .unwrap_err();
         assert!(err_del.contains("not found"));

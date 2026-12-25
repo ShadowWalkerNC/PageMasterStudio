@@ -1330,17 +1330,20 @@ async fn generate_page_tts(
         let temp_base = scratch_dir.clone().unwrap_or_else(std::env::temp_dir);
         let temp_wav = temp_base.join(format!("pagemaster-tts-out-{}.wav", uuid::Uuid::new_v4()));
         let rate_val = rate.unwrap_or(0);
-        let synth_res = tts::synthesize_to_wav_in_dir(
+        let synth_res = tts::synthesize_to_wav_with_timings_in_dir(
             &expected_text,
             voice.as_deref(),
             rate_val,
             &temp_wav,
             scratch_dir.as_deref(),
         );
-        if let Err(e) = synth_res {
-            let _ = std::fs::remove_file(&temp_wav);
-            return Err(e);
-        }
+        let timings_json = match synth_res {
+            Ok(t) => t.unwrap_or_default(),
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp_wav);
+                return Err(e);
+            }
+        };
         if dirty_flag.load(Ordering::SeqCst) {
             let _ = std::fs::remove_file(&temp_wav);
             return Err(
@@ -1357,6 +1360,7 @@ async fn generate_page_tts(
                 },
                 voice_name: voice.as_deref().unwrap_or(""),
                 speech_rate: rate_val,
+                timings_json: &timings_json,
             })
         } else {
             None

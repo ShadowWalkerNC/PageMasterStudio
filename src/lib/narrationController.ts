@@ -8,8 +8,12 @@
  * - Preserves `PageNarrationStatus.freshness` (`current | stale | unverified | none`) verbatim.
  */
 import {
+  buildEstimatedWordTimings,
   buildSpokenWindow,
   resolveWordIndexAtCharOffset,
+  resolveWordIndexAtTimeMs,
+  type NarrationTimingMode,
+  type NarrationTimings,
   type SpokenWindow,
 } from "./wordNarration";
 
@@ -55,6 +59,7 @@ export interface LoadNarrationPageInput {
   words: string[];
   audioFile: string | null;
   freshness: NarrationFreshness;
+  timings?: NarrationTimings | null;
 }
 
 export interface NarrationSnapshot {
@@ -66,6 +71,7 @@ export interface NarrationSnapshot {
   freshness: NarrationFreshness;
   freshnessNotice: string | null;
   activeWordIndex: number | null;
+  timingMode: NarrationTimingMode | null;
   errorMessage: string | null;
 }
 
@@ -101,6 +107,8 @@ export function createNarrationController(deps: NarrationControllerDeps) {
   let utteranceGeneration = 0;
   let currentWords: string[] = [];
   let activeWindow: SpokenWindow | null = null;
+  let storedTimings: NarrationTimings | null = null;
+  let estimatedTimings: NarrationTimings | null = null;
 
   let snapshot: NarrationSnapshot = {
     status: "idle-not-generated",
@@ -111,6 +119,7 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     freshness: "none",
     freshnessNotice: null,
     activeWordIndex: null,
+    timingMode: null,
     errorMessage: null,
   };
 
@@ -148,6 +157,9 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     stopSpeechInternal();
     stopRecordedInternal();
     currentWords = [...input.words];
+    storedTimings =
+      input.freshness === "stale" ? null : (input.timings ?? null);
+    estimatedTimings = null;
 
     const audioFormat = detectAudioFormat(input.audioFile);
     const freshnessNotice = freshnessNoticeFor(input.freshness);
@@ -163,6 +175,7 @@ export function createNarrationController(deps: NarrationControllerDeps) {
         freshness: input.freshness,
         freshnessNotice,
         activeWordIndex: null,
+        timingMode: null,
         errorMessage: null,
       });
       return;
@@ -177,6 +190,7 @@ export function createNarrationController(deps: NarrationControllerDeps) {
       freshness: input.freshness,
       freshnessNotice,
       activeWordIndex: null,
+      timingMode: storedTimings ? storedTimings.mode : null,
       errorMessage: null,
     });
 
@@ -332,6 +346,55 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     });
   }
 
+  function resolveActiveTimings(durationSec: number): NarrationTimings | null {
+    if (snapshot.freshness === "stale") return null;
+    if (storedTimings) return storedTimings;
+    if (!Number.isFinite(durationSec) || durationSec <= 0 || currentWords.length === 0) {
+      return null;
+    }
+    const durMs = Math.round(durationSec * 1000);
+    if (!estimatedTimings || Math.abs(estimatedTimings.durationMs - durMs) > 150) {
+      estimatedTimings = buildEstimatedWordTimings(currentWords, durMs);
+    }
+    return estimatedTimings;
+  }
+
+  function syncRecordedPlaybackTime(currentTimeSec: number, durationSec: number): void {
+    if (snapshot.status !== "playing-recorded") return;
+    if (!Number.isFinite(currentTimeSec) || currentTimeSec < 0) return;
+    const timings = resolveActiveTimings(durationSec);
+    if (!timings) {
+      if (snapshot.activeWordIndex !== null || snapshot.timingMode !== null) {
+        emit({ activeWordIndex: null, timingMode: null });
+      }
+      return;
+    }
+    const resolved = resolveWordIndexAtTimeMs(timings.cues, currentTimeSec * 1000);
+    if (resolved !== snapshot.activeWordIndex || timings.mode !== snapshot.timingMode) {
+      emit({ activeWordIndex: resolved, timingMode: timings.mode });
+    }
+  }
+
+  async function seekToWord(wordIndex: number, durationSec: number): Promise<void> {
+    if (!snapshot.audioUri) {
+      speakFromWord(wordIndex);
+      return;
+    }
+    const timings = resolveActiveTimings(durationSec);
+    if (!timings) {
+      speakFromWord(wordIndex);
+      return;
+    }
+    const cue = timings.cues.find((c) => c.i === wordIndex) ?? timings.cues[0];
+    if (!cue) return;
+    stopSpeechInternal();
+    deps.audio.currentTime = Math.max(0, cue.s / 1000);
+    await playRecorded();
+    if (snapshot.status === "playing-recorded") {
+      emit({ activeWordIndex: cue.i, timingMode: timings.mode });
+    }
+  }
+
   function getSnapshot(): NarrationSnapshot {
     return snapshot;
   }
@@ -341,6 +404,8 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     playRecorded,
     pauseRecorded,
     speakFromWord,
+    syncRecordedPlaybackTime,
+    seekToWord,
     stopAll,
     getSnapshot,
   };

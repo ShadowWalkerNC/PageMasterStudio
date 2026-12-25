@@ -255,4 +255,70 @@ describe("narrationController", () => {
     expect(ctrl.getSnapshot().status).toBe("idle-not-generated");
     expect(ctrl.getSnapshot().activeWordIndex).toBeNull();
   });
+
+  it("syncs Follow-Along word highlights to Kokoro timings, supports click-to-seek, and suppresses stale audio", async () => {
+    const audio = createFakeAudio();
+    const speech = createFakeSpeech();
+    const ctrl = createNarrationController({
+      audio,
+      speech,
+      loadAudio: async () => "data:audio/wav;base64,UklGRg==",
+    });
+
+    await ctrl.loadPage({
+      pageId: "p1",
+      words: ["Quiet", "brass", "lantern", "glowed."],
+      audioFile: "p1.wav",
+      freshness: "current",
+      timings: {
+        mode: "sentence-aligned",
+        durationMs: 2000,
+        cues: [
+          { i: 0, s: 0, e: 400 },
+          { i: 1, s: 400, e: 900 },
+          { i: 2, s: 900, e: 1400 },
+          { i: 3, s: 1400, e: 2000 },
+        ],
+      },
+    });
+    await ctrl.playRecorded();
+    ctrl.syncRecordedPlaybackTime(0.6, 2.0);
+    expect(ctrl.getSnapshot().activeWordIndex).toBe(1);
+    expect(ctrl.getSnapshot().timingMode).toBe("sentence-aligned");
+
+    // Click-to-seek jumps audio playback directly to the selected word start time.
+    await ctrl.seekToWord(2, 2.0);
+    expect(audio.currentTime).toBeCloseTo(0.9, 3);
+    expect(ctrl.getSnapshot().activeWordIndex).toBe(2);
+
+    // Estimated fallback when no stored timings exist.
+    await ctrl.loadPage({
+      pageId: "p2",
+      words: ["One", "two", "three", "four"],
+      audioFile: "p2.wav",
+      freshness: "current",
+      timings: null,
+    });
+    await ctrl.playRecorded();
+    ctrl.syncRecordedPlaybackTime(1.1, 2.0);
+    expect(ctrl.getSnapshot().timingMode).toBe("estimated");
+    expect(ctrl.getSnapshot().activeWordIndex).not.toBeNull();
+
+    // Stale audio must NEVER highlight words against changed text.
+    await ctrl.loadPage({
+      pageId: "p3",
+      words: ["Changed", "page", "text"],
+      audioFile: "p3.wav",
+      freshness: "stale",
+      timings: {
+        mode: "sentence-aligned",
+        durationMs: 1200,
+        cues: [{ i: 0, s: 0, e: 400 }],
+      },
+    });
+    await ctrl.playRecorded();
+    ctrl.syncRecordedPlaybackTime(0.1, 1.2);
+    expect(ctrl.getSnapshot().activeWordIndex).toBeNull();
+    expect(ctrl.getSnapshot().timingMode).toBeNull();
+  });
 });
