@@ -24,9 +24,9 @@ See [README.md](README.md) for the current feature set and build instructions.
 
 ## Multi-Platform Roadmap (Stages 2–4)
 
-- **Stage 2 — v2.1 Android App (`/android-cli` + Tauri 2 Android):** Reuse shared Rust SQLite + `.pagemaster` + PDF/EPUB + Svelte + Three.js codebase via `npx tauri android init`; manage SDK/NDK/emulator/QA with Google `android` CLI; platform-gated audio recording/import (`tts.rs` already `#[cfg(windows)]`-gated).
+- **Stage 2 — v2.1 Android App (`/android-cli` + Tauri 2 Android):** Reuse shared Rust SQLite + `.pagemaster` + PDF/EPUB + Svelte + Three.js codebase via `npx tauri android init`; manage SDK/NDK/emulator/QA with Google `android` CLI; platform-gated audio recording/import (`tts.rs` already `#[cfg(windows)]`-gated). *(Requires reclaiming ~15 GiB disk space for Android SDK/NDK before building.)*
 - **Stage 3 — v2.2 iOS Wrapper (`/xtool` on WSL2):** Thin SwiftPM SwiftUI `WKWebView` app built via `xtool` bundling the exact static Svelte `dist/` + Three.js 3D shelf/reader with a Swift local `.pagemaster` file/ZIP bridge (requires Apple Developer auth + Darwin SDK).
-- **Stage 4 — v3.0 Separate User Web Server:** Standalone Rust **Axum** (or Cloudflare Workers) service outside the offline client serving the web reader + strictly opt-in `.pagemaster` publish/library API (zero automatic cloud transfers, no child photos/likeness uploads).
+- **Stage 4 — Standalone User Web Server & Multi-Device PWA (`server/`, SHIPPED):** Pure Node.js stdlib local/LAN server (`npm run server` / `npm run server:lan`) serving `.pagemaster` v2/v3 archives with HTTP `206` Range audio streaming, opt-in LAN PIN auth, private-notes stripping, and an installable responsive Follow-Along PWA for iPhone, iPad, Android, Chromebook, Mac, and desktop browsers.
 
 ## Additional Polish & Deferred Milestones
 

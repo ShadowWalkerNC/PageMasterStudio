@@ -4,6 +4,22 @@ Branch: **`feat/greatbooks-reader` (reconciled locally from verified v4.3 Beta s
 Gate: one reviewed PR per slice; never merge without Nate.
 License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`; notices in `THIRD_PARTY_NOTICES.md`).
 
+## v4.4 Full Desktop + Standalone Multi-Device Web Server & PWA (2026-12-25)
+
+**Status:** Both **Milestone A** (Compact Shelf header above fold, sentence-aligned Kokoro timing cues persisted in SQLite & `.pagemaster` v3, Follow-Along `<audio>` word highlighting + click-to-seek + speed selector, and 1-click **Narrate Entire Book** batch voice-over with Skip-current & Cancel) and **Milestone B** (Standalone zero-dependency Node.js stdlib local/LAN web server + installable responsive Follow-Along PWA under `server/`) are built, tested, and verified live. Desktop app keeps `permissions: []` and zero network crates.
+
+### Verification Evidence
+- **Kokoro sentence-aligned timings (`kokoro_synth.py`, SHA-256 `8119393F7FD7067A0F01FCB3B68C894DC52941E3FD863114DE7E93CF2E8184CA`):** 2-sentence smoke test `wav_ms=3081`, `dur_ms=3081`, `cues=8` (exact 180 ms inter-sentence pause).
+- **Desktop Frontend (`npm test`):** **`24/24` files, `163/163` tests passed**; **`npm run check`: `0 errors, 0 warnings`**.
+- **Desktop Backend (`cargo test --offline --locked --jobs 2`):** **`123 passed; 0 failed; 1 ignored`** (`16.03s`).
+- **Isolated v4.4 Review EXE:** `C:\Users\white\Portfolio-QA\PageMaster-v4-4-Full-Review-20261226\pagemaster-v4-4-full.exe` (`26,015,232` B, SHA-256 **`8E50A1D641BE6A605D870D878B4F75C3A35DB4336226313B16F169349C9E21AD`**); launcher SHA-256 `6E02DED10C97AB4FE92B95A35344FC9A60A29B1CFCD9BB74864F2416904A3CDC`.
+- **Live `1103×651` Screenshot:** `live-v44-shelf.png` (`73,255` B, SHA-256 `54D7AB094F0EB95CA2A364780261B772D1BE55AB96C76B6318244A02BCC75EAD`) confirms `"Lantern Garden QA"` cover, title, author, and `4/4` badge visible above the fold.
+- **Standalone Web Server & PWA (`npm run test:server`):** **`2/2 passed` (`542 ms`)** + live loopback smoke check (`206 Partial Content`, `bytes 0-1023/136236`, `b'RIFF'`, `PRIVATE_QA_NOTE` stripped, PIN auth `401`/`200`, uploads `403` when disabled).
+- **Safety:** Real `%APPDATA%\com.pagemaster.studio\pagemaster.db` untouched (`40,960` B, `mtime=1798157007.689`); prior EXEs (`10B11A4C...`, `1070A8BA...`) untouched; `C:` free **`11.72 GiB`**.
+- **Held until next slice:** Milestone C native Android/iOS wrappers (APK via `/android-cli`, iOS via `/xtool` + Apple Developer auth).
+
+---
+
 ## v4.3 Beta Verified Milestone (2026-12-25)
 
 **Status:** All approved v1.0 Beta completion phases built, tested, and launch-verified in an isolated sibling profile (`%APPDATA%\com.pagemaster.studio\pagemaster.db` verified byte-for-byte untouched). Zero cloud narration calls, zero API keys, zero merge to `main`, zero push.

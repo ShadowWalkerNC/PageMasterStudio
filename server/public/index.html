@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#8c3f1d" />
+    <title>PageMaster Studio Reader</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">PM</span>
+        <div>
+          <h1>PageMaster Reader</h1>
+          <p class="brand-sub">Local &amp; Private Family Bookshelf</p>
+        </div>
+      </div>
+      <div class="topbar-actions" id="topbar-actions"></div>
+    </header>
+    <main id="main" tabindex="-1">
+      <p class="loading-msg" role="status">Loading your bookshelf&hellip;</p>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

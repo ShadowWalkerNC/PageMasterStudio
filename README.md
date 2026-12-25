@@ -54,7 +54,24 @@ PageMaster never auto-downloads models or sends story text to cloud speech servi
 
 1. Create a local venv and install `kokoro-onnx` + `soundfile` into `%LOCALAPPDATA%\PageMasterStudio\models\kokoro\venv`.
 2. Place Apache-2.0 `kokoro-v1.0.int8.onnx` (or `kokoro-v1.0.onnx`), `voices-v1.0.bin`, and `kokoro_synth.py` in `%LOCALAPPDATA%\PageMasterStudio\models\kokoro\` (or point `PAGEMASTER_KOKORO_DIR` to an explicit absolute local folder).
-3. Restart PageMaster — Kokoro voices appear automatically in Storyboard → Narration, and PageMaster falls back cleanly to Windows SAPI / Record / Import Audio if the model folder is absent.
+3. Restart PageMaster — Kokoro voices appear automatically in Storyboard → Narration (including **Narrate Entire Book** batch voice-over and **sentence-aligned Follow-Along word highlighting** with click-to-seek), and PageMaster falls back cleanly to Windows SAPI / Record / Import Audio if the model folder is absent.
+
+### Standalone Local / LAN Web Server & Multi-Device PWA
+
+Serve exported `.pagemaster` v2/v3 books to **iPhone, iPad, Android, Chromebook, Mac, and desktop browsers** without touching the offline desktop app or adding cloud accounts:
+
+```powershell
+# Loopback only (default: http://127.0.0.1:4177)
+npm run server -- --library C:\path\to\books
+
+# Home Wi-Fi LAN with auto-generated 6-digit PIN & HTTP 206 audio seeking
+npm run server:lan -- --library C:\path\to\books
+
+# Test the web server
+npm run test:server
+```
+
+- Pure Node.js stdlib (zero npm dependencies), private reader notes stripped by default, opt-in `--allow-upload` (read-only by default), touch-swipe Follow-Along reader with `0.85×`/`1.0×`/`1.15×` playback speed, Auto-turn pages, Light/Sepia/Dark themes, and **Save Offline** PWA caching.
 
 ## License
 

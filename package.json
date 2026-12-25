@@ -10,6 +10,9 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
+    "test:server": "node --test server/pagemaster-server.test.mjs",
+    "server": "node server/pagemaster-server.mjs",
+    "server:lan": "node server/pagemaster-server.mjs --lan",
     "tauri": "tauri"
   },
   "dependencies": {
