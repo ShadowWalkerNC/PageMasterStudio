@@ -95,7 +95,7 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
     });
 
     const threeBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "3D Shelf",
+      (b) => b.textContent?.trim() === "3D",
     )!;
     expect(threeBtn.getAttribute("aria-pressed")).toBe("true");
   });
@@ -131,19 +131,28 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
 
     await vi.waitFor(() => {
       flushSync();
-      expect(host.querySelector(".reader-mode-bar")).not.toBeNull();
+      expect(host.querySelector(".reader-topbar")).not.toBeNull();
       expect(host.querySelector(".reader-cover")).not.toBeNull();
     });
 
-    const flipBtn = Array.from(host.querySelectorAll(".reader-mode-bar button")).find(
+    const toolsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-topbar button")).find(
+      (b) => b.textContent?.includes("Tools"),
+    )!;
+    toolsBtn.click();
+    flushSync();
+    const flipBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("#reader-tools-menu button")).find(
       (b) => b.textContent?.trim() === "3D Page-Flip",
-    ) as HTMLButtonElement;
+    )!;
     flipBtn.click();
     flushSync();
 
-    expect(flipBtn.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector(".shelf3d-fallback-note")).not.toBeNull();
     expect(host.querySelector(".reader-cover")).not.toBeNull();
+    const toolsAfter = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-topbar button")).find(
+      (b) => b.textContent?.includes("Tools"),
+    )!;
+    toolsAfter.click();
+    flushSync();
     const quietButtons = Array.from(host.querySelectorAll("button")).filter(
       (b) => b.textContent?.trim() === "Quiet Page",
     );
@@ -199,27 +208,35 @@ describe("Three.js 3D Shelf & Reader fallbacks", () => {
 
     const count = () => host.querySelector(".reader-count")?.textContent?.trim();
     const nextBtn = () =>
-      host.querySelectorAll(".reader-nav button")[1] as HTMLButtonElement;
-    const modeBtn = (label: string) =>
-      Array.from(host.querySelectorAll(".reader-mode-bar button")).find(
+      host.querySelectorAll(".reader-nav button")[2] as HTMLButtonElement;
+    const switchMode = (label: string) => {
+      const toolsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-topbar button")).find(
+        (b) => b.textContent?.includes("Tools"),
+      );
+      if (toolsBtn) {
+        toolsBtn.click();
+        flushSync();
+      }
+      const btn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
         (b) => b.textContent?.trim() === label,
-      ) as HTMLButtonElement;
+      )!;
+      btn.click();
+      flushSync();
+    };
 
     nextBtn().click();
     flushSync();
     expect(count()).toBe("Page 1 of 2");
 
     // 3D falls back to FlatReader in jsdom, but position must survive the switch.
-    modeBtn("3D Page-Flip").click();
-    flushSync();
+    switchMode("3D Page-Flip");
     expect(count()).toBe("Page 1 of 2");
 
     nextBtn().click();
     flushSync();
     expect(count()).toBe("Page 2 of 2");
 
-    modeBtn("Quiet Page").click();
-    flushSync();
+    switchMode("Quiet Page");
     expect(count()).toBe("Page 2 of 2");
   });
 });

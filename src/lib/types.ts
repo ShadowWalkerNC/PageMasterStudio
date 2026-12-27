@@ -381,3 +381,53 @@ export interface BundleInspectionReport {
   can_commit: boolean;
   pages: BundlePageSummary[];
 }
+
+export interface EpubFidelityChecklist {
+  has_cover: boolean;
+  toc_entries: number;
+  chapters: number;
+  headings: number;
+  bold_runs: number;
+  italic_runs: number;
+  inline_images: number;
+  captions: number;
+  footnotes: number;
+  page_breaks: number;
+  fixed_layout: boolean;
+}
+
+export interface EpubPreviewPage {
+  position: number;
+  chapter_title: string | null;
+  original_excerpt: string;
+  pagemaster_text: string;
+  layout: string;
+  wrap_hint: boolean;
+  caption: string;
+  image_alt: string;
+  image_thumbnail_data_uri: string | null;
+  has_footnotes: boolean;
+}
+
+export interface EpubFidelityReport {
+  import_token: string;
+  archive_sha256: string;
+  title: string;
+  author: string;
+  language: string | null;
+  rights_statement: string | null;
+  trim: string;
+  age_band: string;
+  is_fixed_layout: boolean;
+  checklist: EpubFidelityChecklist;
+  warnings: string[];
+  pages: EpubPreviewPage[];
+  can_commit: boolean;
+}
+
+export interface EpubCommitOverrides {
+  title?: string | null;
+  author?: string | null;
+  age_band?: string | null;
+  trim?: string | null;
+}

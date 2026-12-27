@@ -5,6 +5,7 @@ import {
   collectPageWords,
   countSentences,
   countWords,
+  parseNarrationTimings,
   resolveWordIndexAtCharOffset,
   splitRunPreservingSpaces,
   spokenTextFrom,
@@ -65,5 +66,49 @@ describe("wordNarration", () => {
     expect(resolveWordIndexAtCharOffset(mid, 0)).toBe(3); // global index 3
     expect(resolveWordIndexAtCharOffset(mid, mid.text.indexOf("mossy"))).toBe(6);
     expect(resolveWordIndexAtCharOffset(mid, 999)).toBeNull();
+  });
+
+  it("parseNarrationTimings accepts only valid exact timings and rejects guessed or unavailable payloads", () => {
+    const valid = JSON.stringify({
+      version: 1,
+      mode: "exact",
+      durationMs: 1000,
+      cues: [
+        { i: 0, word: "Red", sourceStart: 0, sourceEnd: 3, s: 100, e: 400 },
+        { i: 1, word: "fish", sourceStart: 4, sourceEnd: 8, s: 450, e: 950 },
+      ],
+    });
+    expect(parseNarrationTimings(valid)?.mode).toBe("exact");
+    expect(parseNarrationTimings(valid)?.cues).toHaveLength(2);
+
+    for (const mode of ["estimated", "sentence-aligned", "unavailable", "kokoro"]) {
+      expect(
+        parseNarrationTimings(
+          JSON.stringify({ mode, durationMs: 1000, cues: [{ i: 0, s: 0, e: 200 }] }),
+        ),
+      ).toBeNull();
+    }
+    // Non-monotonic or out-of-bounds rejected
+    expect(
+      parseNarrationTimings(
+        JSON.stringify({
+          mode: "exact",
+          durationMs: 500,
+          cues: [
+            { i: 0, s: 100, e: 300 },
+            { i: 1, s: 250, e: 450 },
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseNarrationTimings(
+        JSON.stringify({
+          mode: "exact",
+          durationMs: 400,
+          cues: [{ i: 0, s: 100, e: 900 }],
+        }),
+      ),
+    ).toBeNull();
   });
 });

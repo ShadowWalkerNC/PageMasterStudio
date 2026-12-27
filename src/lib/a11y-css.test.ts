@@ -117,3 +117,150 @@ it("compacts the library shelf header on short desktop viewports so covers sit a
   expect(compact).toMatch(/\.is-library \.hero-actions \.btn,\s*\.is-library \.shelf-pagination \.btn\s*\{[^}]*min-height:\s*32px/s);
   expect(compact).toMatch(/\.is-library \.studio-hero\s*\{[^}]*flex-wrap:\s*wrap/s);
 });
+
+describe("P0 horizontal overflow prevention, cover fidelity, and target sizes", () => {
+  const longformSrc = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "components", "LongformReader.svelte"),
+    "utf8",
+  );
+
+  it("eliminates horizontal multi-column paging in FlatReader and LongformReader", () => {
+    expect(css).not.toMatch(/column-width\s*:/);
+    expect(longformSrc).not.toMatch(/column-width\s*:/);
+    expect(css).toMatch(
+      /\.quiet-sheet\.screen-page\s+\.screen-flow\s*\{[^}]*overflow-y:\s*auto[^}]*overflow-x:\s*hidden/s,
+    );
+    expect(css).toMatch(
+      /\.quiet-sheet\.screen-page\s+\.quiet-sheet-body\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%/s,
+    );
+    expect(longformSrc).toMatch(
+      /\.lf-screen-flow\s*\{[^}]*overflow-y:\s*auto;\s*overflow-x:\s*hidden/s,
+    );
+    expect(longformSrc).toMatch(
+      /\.longform:not\(\.is-landing\)\s+\.lf-toolbar\s+\.btn\s*\{[^}]*min-height:\s*48px/s,
+    );
+  });
+
+  it("bounds Storyboard grids, art frames, editors, page-strip, 3D canvas, and bundle modals", () => {
+    expect(css).toMatch(/\.builder-spread\s*\{[^}]*grid-template-columns:\s*minmax\(0,/s);
+    expect(css).toMatch(/\.spread-pane\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.wysiwyg-editor\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.preview-surface\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.page-strip\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%/s);
+    expect(css).toMatch(/\.art-frame img\s*\{[^}]*max-width:\s*100%[^}]*max-height:\s*100%[^}]*object-fit:\s*contain/s);
+    expect(css).toMatch(/\.shelf3d-stage,\s*\.reader3d-stage\s*\{[^}]*box-sizing:\s*border-box[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.shelf3d-canvas,\s*\.reader3d-canvas\s*\{[^}]*box-sizing:\s*border-box[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.bundle-modal\s*\{[^}]*box-sizing:\s*border-box[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.bundle-thumb\s*\{[^}]*box-sizing:\s*border-box[^}]*max-width:\s*100%[^}]*overflow-x:\s*hidden/s);
+  });
+
+  it("keeps cover preview uncropped and shelf search input >= 48px outside compact height", () => {
+    expect(css).toMatch(/\.cover-preview-card img\s*\{[^}]*object-fit:\s*contain/s);
+    const nonCompact = css.slice(0, css.lastIndexOf("@media (max-height:760px)"));
+    expect(nonCompact).toMatch(/\.shelf-search-input\s*\{[^}]*min-height:\s*48px/s);
+  });
+});
+
+describe("Milestone M1b PageMaster Studio branding, two-page open-book spread, and text wrapping", () => {
+  const rootDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const longformSrc = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "components", "LongformReader.svelte"),
+    "utf8",
+  );
+
+  it("uses PageMaster Studio branding safely while preserving AppData identifier and crate names", () => {
+    const indexHtml = readFileSync(join(rootDir, "index.html"), "utf8");
+    const appSvelte = readFileSync(join(rootDir, "src", "App.svelte"), "utf8");
+    const tauriConf = readFileSync(join(rootDir, "src-tauri", "tauri.conf.json"), "utf8");
+    const cargoToml = readFileSync(join(rootDir, "src-tauri", "Cargo.toml"), "utf8");
+    const pkgJson = readFileSync(join(rootDir, "package.json"), "utf8");
+
+    expect(indexHtml).toContain("<title>PageMaster Studio</title>");
+    expect(appSvelte).toContain('aria-label="PageMaster Studio home"');
+    expect(appSvelte).toContain('<span class="brand-title">PageMaster Studio</span>');
+    expect(tauriConf).toContain('"productName": "PageMaster Studio"');
+    expect(tauriConf).toContain('"title": "PageMaster Studio"');
+    expect(tauriConf).toContain('"identifier": "com.pagemaster.studio"');
+    expect(cargoToml).toContain('name = "pagemaster"');
+    expect(cargoToml).toContain('name = "pagemaster_lib"');
+    expect(cargoToml).toContain("PageMaster Studio");
+    expect(pkgJson).toContain("PageMaster Studio");
+  });
+
+  it("enforces two-page open-book spread, shape-outside wrapping, and zero horizontal overflow", () => {
+    expect(css).toMatch(/\.quiet-open-book\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\)/s);
+    expect(css).toMatch(/\.quiet-open-book\s*\{[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(/\.quiet-companion-sheet\s*\{[^}]*display:\s*none/s);
+    expect(css).toMatch(
+      /\.quiet-sheet\.screen-page\.wrap-art:not\(\.reader-layout-full-bleed\)\s+\.quiet-plate\s*\{[^}]*float:\s*left[^}]*shape-outside:\s*margin-box/s,
+    );
+    expect(css).toMatch(/\.quiet-sheet-body::after\s*\{[^}]*clear:\s*both/s);
+    expect(longformSrc).toMatch(/\.lf-flow-content\s*\{[^}]*max-width:\s*min\(68ch,\s*100%\)[^}]*margin-inline:\s*auto[^}]*overflow-x:\s*hidden/s);
+  });
+});
+
+describe("Gen 3 modular stylesheets, builder live spread preview, and modal wiring", () => {
+  const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+  it("wires all 4 modular stylesheets in main.ts after app.css", () => {
+    const mainTs = readFileSync(join(srcDir, "main.ts"), "utf8");
+    const appIdx = mainTs.indexOf("./app.css");
+    const shelfIdx = mainTs.indexOf("./styles/shelf.css");
+    const readerIdx = mainTs.indexOf("./styles/reader.css");
+    const themesIdx = mainTs.indexOf("./styles/reader-themes.css");
+    const animIdx = mainTs.indexOf("./styles/animations.css");
+
+    expect(appIdx).toBeGreaterThanOrEqual(0);
+    expect(shelfIdx).toBeGreaterThan(appIdx);
+    expect(readerIdx).toBeGreaterThan(appIdx);
+    expect(themesIdx).toBeGreaterThan(appIdx);
+    expect(animIdx).toBeGreaterThan(appIdx);
+  });
+
+  it("enforces builder overflow containment, layout thumbnails, and reader-matched live spread preview", () => {
+    const readerThemesCss = readFileSync(
+      join(srcDir, "styles", "reader-themes.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.builder-workspace\s*\{[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(
+      /\.builder-workspace\.has-live-preview\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/s,
+    );
+    expect(css).toMatch(/\.is-builder \.pane-actions \.btn\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%/s);
+    expect(css).toMatch(/\.layout-thumb-strip\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s);
+    expect(css).toMatch(/\.spread-live-preview\s*\{[^}]*min-height:\s*0[^}]*overflow-x:\s*hidden/s);
+    expect(css).toMatch(
+      /\.spread-preview-sheet\.reader-layout-side-by-side\.has-art\s+\.spread-preview-plate\s*\{[^}]*float:\s*left[^}]*shape-outside:\s*margin-box/s,
+    );
+    expect(css).toMatch(/\.toast-undo-region\s*\{/);
+    expect(readerThemesCss).toMatch(
+      /\.quiet-desk\s+\.quiet-sheet\.reader-layout-full-bleed\.has-art\s+\.reader-text-block\s*\{[^}]*border-color:\s*var\(--reader-chrome-border\)/s,
+    );
+  });
+
+  it("keeps GuidedIntakeModal free of duplicate Close/Cancel header controls and wires App.svelte modals", () => {
+    const intake = readFileSync(
+      join(srcDir, "lib", "components", "GuidedIntakeModal.svelte"),
+      "utf8",
+    );
+    expect(intake).not.toMatch(/aria-label="Close import dialog"/);
+
+    const appSvelte = readFileSync(join(srcDir, "App.svelte"), "utf8");
+    expect(appSvelte).toContain("EpubImportModal");
+    expect(appSvelte).toContain("PdfPreflightModal");
+    expect(appSvelte).toContain("undoEpubImport");
+    expect(appSvelte).toContain("Undo Import");
+  });
+
+  it("enforces full-bleed shared spread backdrop, overlay contrast tokens, and upright bookcase shelves in modular stylesheets", () => {
+    const readerCss = readFileSync(join(srcDir, "styles", "reader.css"), "utf8");
+    const readerThemesCss = readFileSync(join(srcDir, "styles", "reader-themes.css"), "utf8");
+    const shelfCss = readFileSync(join(srcDir, "styles", "shelf.css"), "utf8");
+
+    expect(readerCss).toContain(".spread-shared-backdrop");
+    expect(readerCss).toContain(".is-picture-full-bleed");
+    expect(readerThemesCss).toContain("--reader-overlay-bg:");
+    expect(shelfCss).toContain(".bookcase-shelf-header");
+    expect(shelfCss).toMatch(/\.bookcase-frame\s+\.book-spine\s*\{[^}]*aspect-ratio:\s*var\(--trim-aspect/s);
+  });
+});

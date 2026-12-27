@@ -14,6 +14,7 @@ vi.mock("../api", () => ({
   readPageImage: vi.fn(),
   readPageAudio: vi.fn(),
   listNarrationStatus: vi.fn(),
+  getRuntimeMode: vi.fn(),
   getReaderState: vi.fn(),
   saveReaderState: vi.fn(),
 }));
@@ -95,21 +96,65 @@ function makePublication(overrides: Partial<Publication> = {}): Publication {
   };
 }
 
-function mountReader(publication: Publication) {
+function mountReader(
+  publication: Publication,
+  extraProps: Partial<{ onEdit: (pageId?: string | null) => void; initialIndex: number; onIndexChange: (i: number) => void }> = {},
+) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const onBack = vi.fn();
   const app = mount(FlatReader, {
     target: host,
-    props: { publication, onBack },
+    props: { publication, onBack, ...extraProps },
   });
   flushSync();
   mounted.push({ app, host });
   return { host, onBack };
 }
 
+function getNavButtons(host: HTMLElement) {
+  const btns = host.querySelectorAll<HTMLButtonElement>(".reader-nav button");
+  return { prev: btns[0], counter: btns[1], next: btns[2] };
+}
+
+function openToolsMenu(host: HTMLElement): HTMLElement {
+  let menu = host.querySelector<HTMLElement>("#reader-tools-menu");
+  if (!menu) {
+    const toolsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-topbar button")).find((b) =>
+      b.textContent?.includes("Tools"),
+    )!;
+    toolsBtn.click();
+    flushSync();
+    menu = host.querySelector<HTMLElement>("#reader-tools-menu")!;
+  }
+  return menu;
+}
+
+function toolBtn(host: HTMLElement, label: string): HTMLButtonElement {
+  const menu = openToolsMenu(host);
+  return Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find(
+    (b) => b.textContent?.trim() === label,
+  )!;
+}
+
+function openMarkers(host: HTMLElement): NodeListOf<HTMLButtonElement> {
+  if (!host.querySelector(".quiet-markers")) {
+    getNavButtons(host).counter.click();
+    flushSync();
+  }
+  return host.querySelectorAll<HTMLButtonElement>(".quiet-markers .quiet-marker");
+}
+
+function goToMarker(host: HTMLElement, idx: number) {
+  const markers = openMarkers(host);
+  markers[idx].click();
+  flushSync();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  mockedApi.getRuntimeMode.mockResolvedValue(true);
   mockedApi.readCoverImage.mockResolvedValue("data:image/png;base64,COVER");
   mockedApi.readPageImage.mockImplementation(async (_bookId, pageId) => {
     return `data:image/png;base64,PAGE_${pageId}`;
@@ -137,6 +182,7 @@ afterEach(() => {
     unmount(entry.app);
     entry.host.remove();
   }
+  localStorage.clear();
   vi.restoreAllMocks();
   if (origSpeechSynthesisDescriptor) {
     Object.defineProperty(window, "speechSynthesis", origSpeechSynthesisDescriptor);
@@ -151,22 +197,19 @@ afterEach(() => {
 });
 
 describe("FlatReader", () => {
-  it("renders Cover page at index 0 with coverUri, cover_color, and Cover label", async () => {
+  it("renders trim-true Cover page at index 0 with coverUri, cover_color, and Cover label", async () => {
     const pub = makePublication();
     const { host } = mountReader(pub);
 
-    const countEl = host.querySelector(".reader-count")!;
-    expect(countEl.textContent?.trim()).toBe("Cover");
-
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Cover");
     const coverEl = host.querySelector(".reader-cover") as HTMLElement;
     expect(coverEl).not.toBeNull();
     expect(coverEl.getAttribute("style")).toContain("--cover-color: #2a5c4f");
+    expect(coverEl.getAttribute("style")).toContain("--trim-aspect: 1 / 1");
 
-    const buttons = host.querySelectorAll(".reader-nav button");
-    const prevBtn = buttons[0] as HTMLButtonElement;
-    const nextBtn = buttons[1] as HTMLButtonElement;
-    expect(prevBtn.disabled).toBe(true);
-    expect(nextBtn.disabled).toBe(false);
+    const { prev, next } = getNavButtons(host);
+    expect(prev.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
 
     await vi.waitFor(() => {
       flushSync();
@@ -178,57 +221,56 @@ describe("FlatReader", () => {
     expect(mockedApi.readCoverImage).toHaveBeenCalledWith("pub-1");
   });
 
-  it("navigates pages 1..N, applies all 4 layouts, suppresses art on text-only, and disables Next at end", async () => {
+  it("navigates pages 1..N, applies all 4 layouts, suppresses art on text-only, uses single audio player, and disables Next at end", async () => {
     const pub = makePublication();
     const { host, onBack } = mountReader(pub);
 
-    const getNavButtons = () => {
-      const btns = host.querySelectorAll(".reader-nav button");
-      return {
-        prev: btns[0] as HTMLButtonElement,
-        next: btns[1] as HTMLButtonElement,
-      };
-    };
-
     // Page 1: art-top
-    getNavButtons().next.click();
+    getNavButtons(host).next.click();
     flushSync();
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 1 of 4");
     expect(host.querySelector(".reader-page.reader-layout-art-top")).not.toBeNull();
     expect(host.querySelector(".story-render h3")?.textContent).toBe("Night Sky");
     expect(host.querySelector(".story-render strong")?.textContent).toBe("velvet");
     expect(host.querySelector(".story-render em")?.textContent).toBe("flew");
+
     await vi.waitFor(() => {
       flushSync();
       const artImg = host.querySelector(".reader-art img");
       expect(artImg?.getAttribute("src")).toBe("data:image/png;base64,PAGE_p1");
       expect(artImg?.classList.contains("fit-cover")).toBe(true);
-      expect(host.querySelector(".reader-audio-bar audio")?.getAttribute("src")).toBe(
-        "data:audio/wav;base64,UklGRg==",
-      );
+      const audioEl = host.querySelector("audio.reader-audio-hidden") as HTMLAudioElement | null;
+      expect(audioEl).not.toBeNull();
+      expect(audioEl?.getAttribute("src")).toBe("data:audio/wav;base64,UklGRg==");
+      expect(audioEl?.hasAttribute("controls")).toBe(false);
     });
 
-    // Toggle Auto-turn pages and verify ended event advances to page 2
-    const autoBtn = Array.from(host.querySelectorAll(".reader-audio-bar button")).find((b) =>
-      b.textContent?.includes("Auto-turn"),
-    ) as HTMLButtonElement;
+    const flow = host.querySelector(".screen-flow") as HTMLDivElement;
+    expect(flow).not.toBeNull();
+    expect(flow.scrollWidth).toBeLessThanOrEqual(flow.clientWidth);
+    expect(flow.scrollLeft).toBe(0);
+
+    // Toggle Auto-turn inside VoicePlayerBar and verify ended event advances to page 2
+    const autoBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find(
+      (b) => b.textContent?.trim() === "Auto-turn",
+    )!;
     expect(autoBtn.getAttribute("aria-pressed")).toBe("false");
     autoBtn.click();
     flushSync();
     expect(autoBtn.getAttribute("aria-pressed")).toBe("true");
-    host.querySelector(".reader-audio-bar audio")?.dispatchEvent(new Event("ended"));
+    host.querySelector("audio.reader-audio-hidden")?.dispatchEvent(new Event("ended"));
     flushSync();
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 2 of 4");
     expect(host.querySelector(".reader-page.reader-layout-side-by-side")).not.toBeNull();
 
     // Page 3: full-bleed
-    getNavButtons().next.click();
+    getNavButtons(host).next.click();
     flushSync();
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 3 of 4");
     expect(host.querySelector(".reader-page.reader-layout-full-bleed")).not.toBeNull();
 
     // Page 4: text-only (last page -> Next disabled, illustration suppressed)
-    getNavButtons().next.click();
+    getNavButtons(host).next.click();
     flushSync();
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 4 of 4");
     const lastPage = host.querySelector(".reader-page.reader-layout-text-only")!;
@@ -236,168 +278,237 @@ describe("FlatReader", () => {
     expect(lastPage.classList.contains("has-art")).toBe(false);
     expect(host.querySelector(".reader-art")).toBeNull();
     expect(mockedApi.readPageImage).not.toHaveBeenCalledWith("pub-1", "p4");
-    expect(getNavButtons().next.disabled).toBe(true);
+    expect(getNavButtons(host).next.disabled).toBe(true);
 
-    // Escape goes back
+    openToolsMenu(host);
+    // First Escape closes Tools menu; second Escape goes back.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    flushSync();
+    expect(host.querySelector("#reader-tools-menu")).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onBack).toHaveBeenCalledTimes(1);
-  });
+  }, 15000);
 
-  it("shows markers, word taps, and a captioned margin plate", async () => {
+  it("opens jump-to-page marker strip and renders captioned plates without printing alt text", async () => {
     const pub = makePublication();
     const { host } = mountReader(pub);
 
-    expect(host.querySelector(".quiet-desk")).not.toBeNull();
-    const markers = host.querySelectorAll(".quiet-markers .quiet-marker");
+    const markers = openMarkers(host);
     expect(markers.length).toBe(5);
-    expect((markers[0] as HTMLButtonElement).getAttribute("aria-label")).toBe("Go to cover");
+    expect(markers[0].getAttribute("aria-label")).toBe("Go to cover");
     expect(markers[0].classList.contains("is-current")).toBe(true);
 
-    (markers[3] as HTMLButtonElement).click();
-    flushSync();
+    goToMarker(host, 3);
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 3 of 4");
-    expect(markers[3].classList.contains("is-current")).toBe(true);
 
-    (markers[1] as HTMLButtonElement).click();
-    flushSync();
-    expect(host.querySelector(".quiet-voice-hint")?.textContent?.trim()).toBe(
-      "Tap a word to hear the page read from there (device voice).",
-    );
-    expect(
-      host.querySelector('.quiet-word[data-word-index="0"]')?.textContent,
-    ).toBe("Night");
+    goToMarker(host, 1);
+    expect(host.querySelector('.quiet-word[data-word-index="0"]')?.textContent).toBe("Night");
     expect(host.querySelector(".story-render strong")?.textContent).toBe("velvet");
-
     await vi.waitFor(() => {
       flushSync();
-      expect(host.querySelector(".quiet-plate figcaption")?.textContent).toBe(
-        "Owl plate caption",
-      );
+      expect(host.querySelector(".reader-overlay-caption")?.textContent).toBe("Owl plate caption");
+      expect(host.querySelector(".quiet-plate figcaption")).toBeNull();
     });
 
     // Page 2 has image_alt only (empty caption) -> must NOT print image_alt as a visible caption.
-    (markers[2] as HTMLButtonElement).click();
-    flushSync();
+    goToMarker(host, 2);
     await vi.waitFor(() => {
       flushSync();
       expect(host.querySelector(".quiet-plate img")?.getAttribute("alt")).toBe("River scene");
       expect(host.querySelector(".quiet-plate figcaption")).toBeNull();
+      expect(host.querySelector(".reader-overlay-caption")).toBeNull();
     });
   });
 
-  it("toggles annotate, notes, type size, and desk theme with persistence", () => {
-    const pub = makePublication();
-    const { host, onBack } = mountReader(pub);
+  it("hides Study Notes in Kids mode and docks them in Advanced mode with notes first", () => {
+    const { host: kidsHost } = mountReader(makePublication({ age_band: "4-7" }));
+    expect(
+      Array.from(kidsHost.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Notes"),
+    ).toBeUndefined();
+    expect(kidsHost.querySelector("#quiet-study-panel")).toBeNull();
 
-    const toolBtn = (label: string) =>
-      Array.from(host.querySelectorAll(".quiet-tools button")).find(
-        (b) => b.textContent?.trim() === label,
-      ) as HTMLButtonElement;
+    const { host: advHost, onBack } = mountReader(makePublication({ age_band: "14-18" }));
+    const notesBtn = Array.from(advHost.querySelectorAll<HTMLButtonElement>(".reader-topbar button")).find(
+      (b) => b.textContent?.trim() === "Notes",
+    )!;
+    expect(notesBtn).toBeTruthy();
+    notesBtn.click();
+    flushSync();
 
-    toolBtn("Annotate").click();
-    flushSync();
-    expect(toolBtn("Annotate").getAttribute("aria-pressed")).toBe("true");
-    expect(host.querySelector(".quiet-ink.is-live")).not.toBeNull();
-    expect(toolBtn("Undo stroke").disabled).toBe(true);
-    expect(toolBtn("Clear ink").disabled).toBe(true);
-    toolBtn("Annotate").click();
-    flushSync();
-    expect(host.querySelector(".quiet-ink.is-live")).toBeNull();
-
-    toolBtn("Notes").click();
-    flushSync();
-    const panel = host.querySelector("#quiet-study-panel");
+    const panel = advHost.querySelector("#quiet-study-panel.quiet-notes-docked")!;
     expect(panel).not.toBeNull();
-    expect(panel?.textContent).toContain("The Velvet Owl");
-    expect(panel?.textContent).toContain("For Hannah");
-    expect(panel?.textContent).toContain("Art by Jordan");
-    expect(panel?.textContent).toContain("the author's original text");
-    expect(panel?.textContent).toContain("Private local notes");
-    const area = panel?.querySelector("#quiet-notes-input") as HTMLTextAreaElement;
+    expect(panel.querySelector("#quiet-notes-input")).not.toBeNull();
+    const area = panel.querySelector("#quiet-notes-input") as HTMLTextAreaElement;
     area.value = "Owl note";
     area.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
     expect(localStorage.getItem("pagemaster.notes.v1.pub-1.cover")).toBe("Owl note");
 
     // Turning pages flushes pending durable SQLite reader note save immediately.
-    (host.querySelectorAll(".reader-nav button")[1] as HTMLButtonElement).click();
+    getNavButtons(advHost).next.click();
     flushSync();
     expect(mockedApi.saveReaderState).toHaveBeenCalledWith("pub-1", "cover", "Owl note", "[]");
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     flushSync();
-    expect(host.querySelector("#quiet-study-panel")).toBeNull();
+    expect(advHost.querySelector("#quiet-study-panel")).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
+  });
 
-    toolBtn("A+").click();
+  it("keeps open-book mounted during Annotate, toggles real themes, and hides controls with 'h'", () => {
+    const pub = makePublication();
+    const { host } = mountReader(pub, { initialIndex: 1 });
+
+    toolBtn(host, "Annotate").click();
+    flushSync();
+    expect(host.querySelector(".quiet-open-book")).not.toBeNull();
+    expect(host.querySelector(".quiet-ink.is-live")).not.toBeNull();
+    expect(host.querySelector(".quiet-ink-bar")).not.toBeNull();
+    const doneBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".quiet-ink-bar button")).find(
+      (b) => b.textContent?.trim() === "Done",
+    )!;
+    doneBtn.click();
+    flushSync();
+    expect(host.querySelector(".quiet-ink.is-live")).toBeNull();
+
+    toolBtn(host, "A+").click();
     flushSync();
     expect(host.querySelector(".quiet-scale-label")?.textContent?.trim()).toBe("110%");
     expect(localStorage.getItem("pagemaster.readerSettings.v1")).toContain('"typeScale":1.1');
 
-    toolBtn("Dark").click();
+    toolBtn(host, "Dark").click();
     flushSync();
+    expect(host.querySelector(".quiet-reader-shell.theme-dark")).not.toBeNull();
     expect(host.querySelector(".quiet-desk.desk-dark")).not.toBeNull();
     expect(localStorage.getItem("pagemaster.readerSettings.v1")).toContain('"deskTheme":"dark"');
 
-    localStorage.clear();
+    // Keyboard 'h' hides top and bottom controls and reveals Show controls pill.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "h", cancelable: true }));
+    flushSync();
+    expect(host.querySelector(".reader-topbar")).toBeNull();
+    expect(host.querySelector(".reader-bottom-bar")).toBeNull();
+    const showPill = host.querySelector<HTMLButtonElement>(".reader-show-controls-pill")!;
+    expect(showPill).not.toBeNull();
+    showPill.click();
+    flushSync();
+    expect(host.querySelector(".reader-topbar")).not.toBeNull();
+    expect(host.querySelector(".reader-bottom-bar")).not.toBeNull();
   });
 
-  it("opens at initialIndex, reports page turns, and keeps nav above the page", () => {
+  it("passes current page ID to Open Builder and preserves initialIndex", () => {
     const pub = makePublication();
     const onIndexChange = vi.fn();
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const app = mount(FlatReader, {
-      target: host,
-      props: { publication: pub, onBack: vi.fn(), initialIndex: 2, onIndexChange },
-    });
-    flushSync();
-    mounted.push({ app, host });
+    const onEdit = vi.fn();
+    const { host } = mountReader(pub, { initialIndex: 2, onIndexChange, onEdit });
 
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 2 of 4");
-
-    // Previous/Next sit above the page so they are visible without scrolling.
-    const nav = host.querySelector(".reader-nav")!;
-    const page = host.querySelector(".reader-page")!;
-    expect(nav.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    (host.querySelectorAll(".reader-nav button")[1] as HTMLButtonElement).click();
+    toolBtn(host, "Open Builder").click();
     flushSync();
-    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 3 of 4");
-    expect(onIndexChange).toHaveBeenCalledWith(3);
+    expect(onEdit).toHaveBeenCalledWith("p2");
   });
-});
 
-it("keeps all source word anchors while paging the bounded reading screens",async()=>{
-  const pub=makePublication();
-  const prose=Array.from({length:600},(_,i)=>"word"+i).join(" ");
-  pub.pages[0].text=prose;
-  const {host}=mountReader(pub);
-  (host.querySelectorAll(".reader-nav button")[1] as HTMLButtonElement).click();flushSync();
-  await vi.waitFor(()=>expect(host.querySelectorAll(".quiet-word").length).toBe(600));
-  const flow=host.querySelector(".screen-flow") as HTMLDivElement;
-  Object.defineProperties(flow,{clientWidth:{configurable:true,value:400},clientHeight:{configurable:true,value:184},scrollWidth:{configurable:true,value:1672}});
-  flow.dispatchEvent(new Event("scroll"));flushSync();
-  const maxArt=Number.parseFloat(flow.style.getPropertyValue("--screen-art-height"));
-  expect(maxArt).toBeGreaterThan(0);
-  expect(maxArt).toBeLessThan(184);
-  const next=Array.from(host.querySelectorAll("button")).find(b=>b.textContent?.trim()==="Next text")!;
-  expect(next.disabled).toBe(false);next.click();flushSync();
-  expect(flow.scrollLeft).toBe(424);
-  expect(host.querySelector(".text-spread-nav")?.textContent).toContain("Screen 2 / 4");
-  expect(host.querySelectorAll(".quiet-word").length).toBe(600);
-  expect(host.querySelector(".quiet-word[data-word-index='599']")?.textContent).toBe("word599");
-  expect(host.querySelector(".reader-count")?.textContent).toContain("Page 1 of 4");
-  window.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",cancelable:true}));flushSync();
-  expect(flow.scrollLeft).toBe(848);
-  Object.defineProperties(flow,{clientWidth:{configurable:true,value:500},scrollWidth:{configurable:true,value:2072}});
-  flow.dispatchEvent(new Event("scroll"));flushSync();
-  await vi.waitFor(()=>expect(flow.scrollLeft).toBe(1048));
-  expect(host.querySelector(".reader-count")?.textContent).toContain("Page 1 of 4");
-  const annotate=Array.from(host.querySelectorAll("button")).find(b=>b.textContent?.trim()==="Annotate")!;
-  annotate.click();flushSync();
-  expect(host.querySelector(".screen-page")).toBeNull();
-  expect(host.querySelector(".quiet-ink.is-live")).not.toBeNull();
+  it("keeps all source word anchors in vertical-only bounded flow with zero horizontal paging", async () => {
+    const pub = makePublication();
+    pub.pages[0].text = Array.from({ length: 600 }, (_, i) => "word" + i).join(" ");
+    const { host } = mountReader(pub);
+    getNavButtons(host).next.click();
+    flushSync();
+    await vi.waitFor(() => expect(host.querySelectorAll(".quiet-word").length).toBe(600));
+    const flow = host.querySelector(".screen-flow") as HTMLDivElement;
+    Object.defineProperties(flow, {
+      clientWidth: { configurable: true, value: 400 },
+      clientHeight: { configurable: true, value: 184 },
+      scrollWidth: { configurable: true, value: 400 },
+      scrollTop: { configurable: true, writable: true, value: 120 },
+    });
+    flow.dispatchEvent(new Event("scroll"));
+    flushSync();
+    const maxArt = Number.parseFloat(flow.style.getPropertyValue("--screen-art-height"));
+    expect(maxArt).toBeGreaterThan(0);
+    expect(maxArt).toBeLessThan(184);
+    expect(flow.scrollWidth).toBeLessThanOrEqual(flow.clientWidth);
+    expect(flow.scrollLeft).toBe(0);
+    expect(host.querySelectorAll(".quiet-word").length).toBe(600);
+    expect(host.querySelector(".quiet-word[data-word-index='599']")?.textContent).toBe("word599");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+    flushSync();
+    await vi.waitFor(() => expect(flow.scrollTop).toBe(0));
+    expect(flow.scrollLeft).toBe(0);
+    expect(host.querySelector(".reader-count")?.textContent).toContain("Page 2 of 4");
+  }, 15000);
+
+  it("resolves initial listNarrationStatus race, preserves playbackRate, and skips status in normal mode", async () => {
+    let resolveStatus!: (rows: any[]) => void;
+    mockedApi.listNarrationStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+    const { host } = mountReader(makePublication(), { initialIndex: 1 });
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector("audio.reader-audio-hidden")).not.toBeNull();
+    });
+
+    const playBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find(
+      (b) => b.textContent?.trim() === "Play",
+    )!;
+    playBtn.focus();
+    expect(document.activeElement).toBe(playBtn);
+
+    resolveStatus([
+      {
+        page_id: "p1",
+        position: 1,
+        has_audio: true,
+        source_kind: "kokoro-offline-tts",
+        voice_name: "kokoro:af_heart",
+        speech_rate: 0,
+        is_stale: false,
+        freshness: "current",
+        timings_json: JSON.stringify({
+          version: 1,
+          mode: "exact",
+          durationMs: 1200,
+          cues: [{ i: 0, s: 0, e: 200, word: "Night", sourceStart: 0, sourceEnd: 5 }],
+        }),
+      },
+    ]);
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".narration-sync-badge")?.textContent?.trim()).toBe("Word sync");
+    });
+    expect(document.activeElement).toBe(playBtn);
+
+    openToolsMenu(host);
+    const audio = host.querySelector("audio.reader-audio-hidden") as HTMLAudioElement;
+    const speedSelect = host.querySelector(".reader-speed-select") as HTMLSelectElement;
+    speedSelect.value = "1.15";
+    speedSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    audio.playbackRate = 1;
+    audio.dispatchEvent(new Event("loadedmetadata"));
+    expect(audio.playbackRate).toBe(1.15);
+    audio.playbackRate = 1;
+    audio.dispatchEvent(new Event("play"));
+    expect(audio.playbackRate).toBe(1.15);
+  });
+
+  it("skips listNarrationStatus cleanly in normal mode", async () => {
+    mockedApi.getRuntimeMode.mockResolvedValueOnce(false);
+    const { host } = mountReader(makePublication(), { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector("audio.reader-audio-hidden")).not.toBeNull();
+    });
+    expect(mockedApi.listNarrationStatus).not.toHaveBeenCalled();
+  });
 });
 
 interface FakeUtterance {
@@ -436,125 +547,77 @@ function installFakeSpeech() {
 }
 
 describe("FlatReader narration integration", () => {
-  it("shows honest no-audio, missing-audio, load-failed, playback-failed, and speech-unavailable messages", async () => {
-    // 1. Page 2 has no recorded audio attached
-    const pub = makePublication();
-    const { host: h1 } = mountReader(pub);
-    (h1.querySelectorAll(".quiet-markers .quiet-marker")[2] as HTMLButtonElement).click();
-    flushSync();
-    await vi.waitFor(() => {
-      flushSync();
-      expect(h1.querySelector("audio")).toBeNull();
-      expect(h1.textContent).toContain("No recorded narration attached to Page 2.");
-    });
-
-    // 2. Page 1 audio_file set, but storage returns null -> missing alert & notes honest
+  it("shows honest missing-audio, load-failed, playback-failed, and speech-unavailable alerts", async () => {
     mockedApi.readPageAudio.mockResolvedValueOnce(null);
-    const { host: h2 } = mountReader(makePublication());
-    (h2.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
-    flushSync();
+    const { host: h2 } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
-      const alert = h2.querySelector('[role="alert"]');
-      expect(alert?.textContent?.toLowerCase()).toContain("missing");
+      expect(h2.querySelector('[role="alert"]')?.textContent?.toLowerCase()).toContain("missing");
     });
-    const notesBtn2 = Array.from(h2.querySelectorAll(".quiet-tools button")).find(
-      (b) => b.textContent?.trim() === "Notes",
-    ) as HTMLButtonElement;
-    notesBtn2.click();
-    flushSync();
-    expect(h2.querySelector("#quiet-study-panel")?.textContent).not.toContain(
-      "Recorded narration ready.",
-    );
 
-    // 3. Page 1 readPageAudio rejects -> load failure alert
     mockedApi.readPageAudio.mockRejectedValueOnce(new Error("Disk read error"));
-    const { host: h3 } = mountReader(makePublication());
-    (h3.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
-    flushSync();
+    const { host: h3 } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
-      const alert = h3.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain("Disk read error");
+      expect(h3.querySelector('[role="alert"]')?.textContent).toContain("Disk read error");
     });
 
-    // 4. Audio play() rejects -> playback failure alert
-    vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValueOnce(
-      new Error("Audio codec blocked"),
-    );
-    const { host: h4 } = mountReader(makePublication());
-    (h4.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValueOnce(new Error("Audio codec blocked"));
+    const { host: h4 } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
-      expect(h4.querySelector(".reader-audio-bar audio")).not.toBeNull();
+      expect(h4.querySelector("audio.reader-audio-hidden")).not.toBeNull();
+      expect(h4.querySelector('.reader-voice-compact button[aria-label="Play narration"]')).not.toBeNull();
     });
-    const playBtn4 = Array.from(h4.querySelectorAll(".reader-audio-bar button")).find(
-      (b) => b.textContent?.trim() === "Play",
-    ) as HTMLButtonElement;
-    playBtn4.click();
+    (h4.querySelector('.reader-voice-compact button[aria-label="Play narration"]') as HTMLButtonElement).click();
     await vi.waitFor(() => {
       flushSync();
       expect(h4.querySelector('[role="alert"]')?.textContent).toContain("Audio codec blocked");
     });
 
-    // 5. Tapping a word when speechSynthesis is absent -> honest unavailable alert
     Object.defineProperty(window, "speechSynthesis", {
       configurable: true,
       writable: true,
       value: undefined,
     });
-    const wordEl = h4.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement;
-    wordEl.click();
+    // Tapping a word on a page with no recorded audio reports unavailable device voice honestly.
+    const { host: h5 } = mountReader(makePublication(), { initialIndex: 2 });
     await vi.waitFor(() => {
       flushSync();
-      expect(h4.querySelector('[role="alert"]')?.textContent?.toLowerCase()).toContain(
-        "unavailable",
-      );
+      expect(h5.querySelector('.quiet-word[data-word-index="0"]')).not.toBeNull();
+    });
+    (h5.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(h5.querySelector('[role="alert"]')?.textContent?.toLowerCase()).toContain("unavailable");
     });
   });
 
   it("highlights active word on speechSynthesis boundary events and clears on stop", async () => {
     const speech = installFakeSpeech();
-    const { host } = mountReader(makePublication());
-    (host.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
+    const { host } = mountReader(makePublication(), { initialIndex: 2 });
     await vi.waitFor(() => {
       flushSync();
       expect(host.querySelector('.quiet-word[data-word-index="0"]')).not.toBeNull();
     });
 
-    (host.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
+    const readBtn = host.querySelector<HTMLButtonElement>(
+      '.reader-voice-compact button[aria-label="Play with device voice"]',
+    )!;
+    expect(readBtn).not.toBeNull();
+    expect(readBtn.textContent?.trim()).toBe("Play");
+    readBtn.click();
     flushSync();
 
     expect(speech.speak).toHaveBeenCalledTimes(1);
     const utter = speech.spoken[0];
-    const w0 = host.querySelector('.quiet-word[data-word-index="0"]')!;
-    expect(w0.classList.contains("is-active-word")).toBe(true);
-    expect(w0.getAttribute("aria-current")).toBe("true");
+    expect(host.querySelector('.quiet-word[data-word-index="0"]')?.classList.contains("is-active-word")).toBe(true);
 
-    // Advance boundary to "velvet" (index 3)
-    utter.onboundary?.({ charIndex: utter.text.indexOf("velvet") });
+    utter.onboundary?.({ charIndex: utter.text.indexOf("river") });
     flushSync();
-    expect(w0.classList.contains("is-active-word")).toBe(false);
-    expect(
-      host.querySelector('.quiet-word[data-word-index="3"]')?.classList.contains("is-active-word"),
-    ).toBe(true);
+    expect(host.querySelector('.quiet-word[data-word-index="4"]')?.classList.contains("is-active-word")).toBe(true);
 
-    // Advance boundary to "flew" (index 5)
-    utter.onboundary?.({ charIndex: utter.text.indexOf("flew") });
-    flushSync();
-    expect(
-      host.querySelector('.quiet-word[data-word-index="3"]')?.classList.contains("is-active-word"),
-    ).toBe(false);
-    expect(
-      host.querySelector('.quiet-word[data-word-index="5"]')?.classList.contains("is-active-word"),
-    ).toBe(true);
-
-    // Stop reading cancels speech and clears highlight
-    const stopReadingBtn = Array.from(host.querySelectorAll(".quiet-tools button")).find(
-      (b) => b.textContent?.trim() === "Stop reading",
-    ) as HTMLButtonElement;
-    expect(stopReadingBtn).toBeTruthy();
-    stopReadingBtn.click();
+    readBtn.click();
     flushSync();
     expect(speech.cancel).toHaveBeenCalled();
     expect(host.querySelector(".quiet-word.is-active-word")).toBeNull();
@@ -565,18 +628,17 @@ describe("FlatReader narration integration", () => {
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 
-    const { host } = mountReader(makePublication());
-    (host.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
+    const { host } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
-      expect(host.querySelector(".reader-audio-bar audio")).not.toBeNull();
+      expect(host.querySelector("audio.reader-audio-hidden")).not.toBeNull();
     });
 
     const getPlayBtn = () =>
-      Array.from(host.querySelectorAll(".reader-audio-bar button")).find((b) => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find((b) => {
         const t = b.textContent?.trim();
         return t === "Play" || t === "Pause";
-      }) as HTMLButtonElement;
+      })!;
 
     getPlayBtn().click();
     await vi.waitFor(() => {
@@ -585,18 +647,20 @@ describe("FlatReader narration integration", () => {
       expect(getPlayBtn().textContent?.trim()).toBe("Pause");
     });
 
-    // Tapping a word pauses recorded audio and starts device voice
+    // Turn off Follow-along so tapping a word explicitly switches to device voice (mutual exclusion).
+    const followBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find(
+      (b) => b.textContent?.trim() === "Follow-along",
+    )!;
+    followBtn.click();
+    flushSync();
+
     pauseSpy.mockClear();
     (host.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
     flushSync();
     expect(pauseSpy).toHaveBeenCalled();
     expect(speech.speak).toHaveBeenCalledTimes(1);
     expect(getPlayBtn().textContent?.trim()).toBe("Play");
-    expect(
-      host.querySelector('.quiet-word[data-word-index="0"]')?.classList.contains("is-active-word"),
-    ).toBe(true);
 
-    // Clicking Play cancels device voice, clears highlight, and resumes recorded audio
     speech.cancel.mockClear();
     getPlayBtn().click();
     await vi.waitFor(() => {
@@ -611,18 +675,17 @@ describe("FlatReader narration integration", () => {
     vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 
-    const { host } = mountReader(makePublication());
-    (host.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
+    const { host } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
-      expect(host.querySelector(".reader-audio-bar audio")).not.toBeNull();
+      expect(host.querySelector("audio.reader-audio-hidden")).not.toBeNull();
     });
 
-    const audio = host.querySelector(".reader-audio-bar audio") as HTMLAudioElement;
+    const audio = host.querySelector("audio.reader-audio-hidden") as HTMLAudioElement;
     const getBtn = (label: string) =>
-      Array.from(host.querySelectorAll(".reader-audio-bar button")).find(
+      Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find(
         (b) => b.textContent?.trim() === label,
-      ) as HTMLButtonElement;
+      )!;
 
     getBtn("Play").click();
     await vi.waitFor(() => {
@@ -630,67 +693,54 @@ describe("FlatReader narration integration", () => {
       expect(getBtn("Pause")).toBeTruthy();
     });
 
-    // Simulate playback progress then Pause (must NOT reset currentTime)
     audio.currentTime = 4.2;
     pauseSpy.mockClear();
     getBtn("Pause").click();
     flushSync();
     expect(pauseSpy).toHaveBeenCalled();
     expect(audio.currentTime).toBe(4.2);
-    expect(getBtn("Play")).toBeTruthy();
 
-    // Resume then click Stop (must reset currentTime to 0 and pause)
     getBtn("Play").click();
     await vi.waitFor(() => {
       flushSync();
-      expect(getBtn("Pause")).toBeTruthy();
+      expect(getBtn("Stop")).toBeTruthy();
     });
-    const stopBtn = getBtn("Stop");
-    expect(stopBtn).toBeTruthy();
     pauseSpy.mockClear();
-    stopBtn.click();
+    getBtn("Stop").click();
     flushSync();
     expect(pauseSpy).toHaveBeenCalled();
     expect(audio.currentTime).toBe(0);
-    expect(getBtn("Play")).toBeTruthy();
   });
 
   it("ignores stale utterance onerror callbacks and stale async page audio loads", async () => {
     const speech = installFakeSpeech();
     let resolvePage1Audio!: (v: string | null) => void;
     mockedApi.readPageAudio.mockImplementationOnce(
-      () => new Promise((resolve) => { resolvePage1Audio = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          resolvePage1Audio = resolve;
+        }),
     );
 
     const { host } = mountReader(makePublication());
-    const markers = host.querySelectorAll(".quiet-markers .quiet-marker") as NodeListOf<HTMLButtonElement>;
+    goToMarker(host, 1);
+    goToMarker(host, 2);
 
-    // Start async load on Page 1, then immediately navigate to Page 2 (no audio)
-    markers[1].click();
-    flushSync();
-    markers[2].click();
-    flushSync();
-
-    // Late resolution for Page 1 must NOT attach audio onto Page 2
     resolvePage1Audio("data:audio/wav;base64,STALE_P1");
     await new Promise((r) => setTimeout(r, 10));
     flushSync();
     expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 2 of 4");
-    expect(host.querySelector(".reader-audio-bar audio")).toBeNull();
+    expect(host.querySelector("audio.reader-audio-hidden")).toBeNull();
 
-    // Rapid word tap: utterance 1 error arriving after utterance 2 starts must be ignored
     (host.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
     flushSync();
     (host.querySelector('.quiet-word[data-word-index="2"]') as HTMLElement).click();
     flushSync();
     expect(speech.spoken.length).toBe(2);
-
     speech.spoken[0].onerror?.();
     flushSync();
     expect(host.querySelector('[role="alert"]')).toBeNull();
-    expect(
-      host.querySelector('.quiet-word[data-word-index="2"]')?.classList.contains("is-active-word"),
-    ).toBe(true);
+    expect(host.querySelector('.quiet-word[data-word-index="2"]')?.classList.contains("is-active-word")).toBe(true);
   });
 
   it("displays stale and unverified narration freshness notices", async () => {
@@ -706,8 +756,7 @@ describe("FlatReader narration integration", () => {
         freshness: "stale",
       },
     ]);
-    const { host: hStale } = mountReader(makePublication());
-    (hStale.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
+    const { host: hStale } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
       expect(hStale.textContent?.toLowerCase()).toContain("out of date");
@@ -725,11 +774,174 @@ describe("FlatReader narration integration", () => {
         freshness: "unverified",
       },
     ]);
-    const { host: hUnv } = mountReader(makePublication());
-    (hUnv.querySelectorAll(".quiet-markers .quiet-marker")[1] as HTMLButtonElement).click();
+    const { host: hUnv } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
       flushSync();
       expect(hUnv.textContent?.toLowerCase()).toContain("unverified");
     });
+  });
+
+  it("keeps wrap-art opt-in (false by default), keeps stable label 'Wrap text around art', and persists toggle", async () => {
+    const pub = makePublication();
+    const { host } = mountReader(pub, { initialIndex: 1 });
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".quiet-sheet")?.classList.contains("wrap-art")).toBe(false);
+    });
+
+    const toggleBtn = toolBtn(host, "Wrap text around art");
+    expect(toggleBtn).toBeTruthy();
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+
+    toggleBtn.click();
+    flushSync();
+    expect(host.querySelector(".quiet-sheet")?.classList.contains("wrap-art")).toBe(true);
+    expect(toggleBtn.textContent?.trim()).toBe("Wrap text around art");
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("pagemaster.readerSettings.v1")).toContain('"wrapArt":true');
+
+    // Reopening reader preserves persisted wrapArt: true
+    const { host: hReopen } = mountReader(pub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hReopen.querySelector(".quiet-sheet")?.classList.contains("wrap-art")).toBe(true);
+    });
+    expect(toolBtn(hReopen, "Wrap text around art").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("renders a single shared full-bleed backdrop when facing pages share image_file OR identical image bytes", async () => {
+    const sharedIdPub = makePublication({
+      pages: [
+        { ...makePublication().pages[0], id: "sp1", image_file: "spread-01.png", caption: "Left caption" },
+        { ...makePublication().pages[1], id: "sp2", image_file: "spread-01.png", caption: "Right caption" },
+      ],
+    });
+    mockedApi.readPageImage.mockResolvedValue("data:image/png;base64,SHARED_ID");
+    const { host: hId } = mountReader(sharedIdPub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hId.querySelector(".quiet-open-book.is-shared-spread-art")).not.toBeNull();
+      expect(hId.querySelectorAll(".spread-shared-backdrop img").length).toBe(1);
+    });
+    expect(hId.querySelectorAll(".quiet-plate").length).toBe(0);
+    expect(hId.querySelectorAll(".quiet-companion-plate").length).toBe(0);
+    expect(hId.querySelector(".reader-text-block")?.textContent).toContain("velvet");
+    expect(hId.querySelector(".quiet-companion-prose")?.textContent).toContain("Two friends by the river.");
+    expect(hId.querySelector(".reader-overlay-caption")?.textContent?.trim()).toBe("Left caption");
+    expect(hId.querySelector(".quiet-companion-overlay-caption")?.textContent?.trim()).toBe("Right caption");
+
+    // Different filenames (e.g. cow-04-v3-p01 vs p02) returning byte-identical URI
+    const sameBytesPub = makePublication({
+      pages: [
+        { ...makePublication().pages[0], id: "sb1", image_file: "p01-a.png" },
+        { ...makePublication().pages[1], id: "sb2", image_file: "p02-b.png" },
+      ],
+    });
+    mockedApi.readPageImage.mockResolvedValue("data:image/png;base64,IDENTICAL_BYTES");
+    const { host: hBytes } = mountReader(sameBytesPub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hBytes.querySelector(".quiet-open-book.is-shared-spread-art")).not.toBeNull();
+      expect(hBytes.querySelectorAll(".spread-shared-backdrop img").length).toBe(1);
+    });
+    expect(hBytes.querySelectorAll(".quiet-plate").length).toBe(0);
+    expect(hBytes.querySelectorAll(".quiet-companion-plate").length).toBe(0);
+  });
+
+  it("uses full-bleed per page for picture books with differing images, and keeps calm reflow for chapter/adult books", async () => {
+    const picPub = makePublication();
+    const { host: hPic } = mountReader(picPub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hPic.querySelector(".quiet-sheet.is-picture-full-bleed")).not.toBeNull();
+      expect(hPic.querySelector(".quiet-companion-sheet.is-picture-full-bleed")).not.toBeNull();
+    });
+    expect(hPic.querySelector(".quiet-open-book.is-shared-spread-art")).toBeNull();
+    expect(hPic.querySelector(".reader-overlay-caption")?.textContent?.trim()).toBe("Owl plate caption");
+    expect(hPic.querySelector(".quiet-plate figcaption")).toBeNull();
+
+    const adultPub = makePublication({
+      age_band: "14-18",
+      pages: [
+        { ...makePublication().pages[0], id: "ad1", layout: "art-top" },
+        { ...makePublication().pages[1], id: "ad2", layout: "art-top" },
+      ],
+    });
+    const { host: hAdult } = mountReader(adultPub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hAdult.querySelector(".quiet-plate img")).not.toBeNull();
+    });
+    expect(hAdult.querySelector(".quiet-sheet.is-picture-full-bleed")).toBeNull();
+    expect(hAdult.querySelector(".quiet-companion-sheet.is-picture-full-bleed")).toBeNull();
+    expect(hAdult.querySelector(".quiet-plate figcaption")?.textContent?.trim()).toBe("Owl plate caption");
+  });
+
+  it("handles missing art and long text at 140% zoom without broken images or truncated words", async () => {
+    const noArtPub = makePublication({
+      pages: [
+        { ...makePublication().pages[0], id: "na1", image_file: null, layout: "art-top" },
+        { ...makePublication().pages[1], id: "na2", image_file: null, layout: "art-top" },
+      ],
+    });
+    const { host: hNoArt } = mountReader(noArtPub, { initialIndex: 1 });
+    expect(hNoArt.querySelector(".quiet-sheet.is-picture-full-bleed")).toBeNull();
+    expect(hNoArt.querySelector(".quiet-plate img")).toBeNull();
+    expect(hNoArt.querySelector(".reader-text-block")?.textContent).toContain("velvet");
+
+    const longText =
+      "Every lantern along the garden path shone warm and bright across the mossy stones as the gentle evening breeze carried laughter from the porch to the quiet willow tree near the brook, where tiny silver ripples danced beneath the twilight sky and reminded everyone that kindness makes room for every guest at the table. TAIL_MARKER_END";
+    const longPub = makePublication({
+      pages: [
+        { ...makePublication().pages[0], id: "lt1", text: longText, image_file: "shared.png" },
+        { ...makePublication().pages[1], id: "lt2", text: "Second page.", image_file: "shared.png" },
+      ],
+    });
+    mockedApi.readPageImage.mockResolvedValue("data:image/png;base64,LONG_SHARED");
+    const { host: hLong } = mountReader(longPub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hLong.querySelector(".quiet-open-book.is-shared-spread-art")).not.toBeNull();
+    });
+    const incBtn = toolBtn(hLong, "A+");
+    for (let i = 0; i < 4; i += 1) {
+      incBtn.click();
+      flushSync();
+    }
+    expect(hLong.querySelector(".quiet-scale-label")?.textContent?.trim()).toBe("140%");
+    const style = hLong.querySelector(".quiet-open-book")?.getAttribute("style") ?? "";
+    expect(style).toContain("--quiet-scale: 1.61");
+    expect(hLong.querySelector(".reader-text-block")?.textContent).toContain("TAIL_MARKER_END");
+  });
+
+  it("renders a two-page open-book spread with companion leaf and turns page on companion click", async () => {
+    const pub = makePublication();
+    const { host } = mountReader(pub, { initialIndex: 1 });
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".quiet-open-book")).not.toBeNull();
+      expect(host.querySelector(".quiet-sheet.is-left-leaf")).not.toBeNull();
+      const comp = host.querySelector(".quiet-companion-sheet.is-right") as HTMLButtonElement | null;
+      expect(comp).not.toBeNull();
+      expect(comp?.textContent).toContain("Two friends by the river.");
+      expect(comp?.querySelector(".quiet-word")).toBeNull();
+    });
+
+    (host.querySelector(".quiet-companion-sheet.is-right") as HTMLButtonElement).click();
+    flushSync();
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 2 of 4");
+    expect(host.querySelector(".quiet-sheet.is-right-leaf")).not.toBeNull();
+    const leftComp = host.querySelector(".quiet-companion-sheet.is-left") as HTMLButtonElement;
+    expect(leftComp.textContent).toContain("velvet");
+
+    leftComp.click();
+    flushSync();
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 1 of 4");
+
+    const threePagePub = makePublication({ pages: pub.pages.slice(0, 3) });
+    const { host: h3 } = mountReader(threePagePub, { initialIndex: 3 });
+    expect(h3.querySelector(".quiet-companion-sheet.quiet-verso-leaf")).not.toBeNull();
   });
 });

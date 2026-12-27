@@ -1,15 +1,16 @@
-mod backup;
-mod db;
-mod export_epub;
+pub mod backup;
+pub mod db;
+pub mod ebook_import;
+pub mod export_epub;
+pub mod export_pdf;
 pub mod longform_epub;
 mod longform_preview;
 mod longform_shelf;
-mod export_pdf;
-mod models;
-mod publication;
-mod richtext;
-mod tts;
-mod studio;
+pub mod models;
+pub mod publication;
+pub mod richtext;
+pub mod tts;
+pub mod studio;
 mod asset_library;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -31,6 +32,7 @@ use tauri_plugin_dialog::DialogExt;
 pub const ENV_REVIEW_DATA_DIR: &str = "PAGEMASTER_DATA_DIR";
 pub const ENV_REVIEW_WEBVIEW2_DIR: &str = "PAGEMASTER_WEBVIEW2_DIR";
 const MAX_MANUSCRIPT_BYTES: u64 = 1_048_576; // 1 MiB plain-text manuscript cap
+const MAX_EPUB_IMPORT_BYTES: usize = 72 * 1024 * 1024;
 const MAX_ART_BATCH: usize = 64;
 const MAX_ART_TRAY_ITEMS: usize = 128;
 
@@ -487,6 +489,11 @@ where
         .map_err(|e| format!("Background task failed: {e}"))?
 }
 
+#[tauri::command]
+fn get_runtime_mode(layout: State<'_, RuntimeDataLayout>) -> bool {
+    layout.is_review_mode
+}
+
 fn require_review_mode(layout: &RuntimeDataLayout, feature: &str) -> Result<(), String> {
     if !layout.is_review_mode {
         return Err(format!(
@@ -496,23 +503,72 @@ fn require_review_mode(layout: &RuntimeDataLayout, feature: &str) -> Result<(), 
     Ok(())
 }
 
-fn sanitize_filename(title: &str) -> String {
-    let cleaned: String = title
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('-');
+pub fn sanitize_filename(raw: &str) -> String {
+    let mut slug = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            slug.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_end_matches('-');
     if trimmed.is_empty() {
         "pagemaster-book".to_string()
     } else {
-        trimmed.replace(' ', "-")
+        trimmed.to_string()
     }
+}
+
+/// Export an EPUB 3 file for `source` to `path` (shared by GUI & `pagemaster-cli`).
+pub fn export_book_epub_to_path(
+    db: &Database,
+    source: &BookWithPages,
+    path: &Path,
+) -> Result<(), String> {
+    export_epub::save_epub_to_path(db, source, path)
+}
+
+/// Export a `.pagemaster` ZIP backup for `source` to `path` (shared by GUI & `pagemaster-cli`).
+pub fn export_book_backup_to_path(
+    db: &Database,
+    source: &BookWithPages,
+    path: &Path,
+) -> Result<(), String> {
+    backup::save_backup_to_path(db, source, path)
+}
+
+/// Import a `.pagemaster` ZIP or legacy `.json` backup from `path` into `db`.
+pub fn import_book_backup_from_path(
+    db: &Database,
+    path: &Path,
+) -> Result<BookWithPages, String> {
+    backup::import_backup_from_path(db, path)
+}
+
+/// Import a `.json` publication from `path` into `db`.
+pub fn import_book_publication_from_path(
+    db: &Database,
+    path: &Path,
+) -> Result<BookWithPages, String> {
+    let pub_data = publication::load_from_path(path)?;
+    db.import_publication(&pub_data)
+}
+
+/// Validate that `source` forms a valid publication (non-empty title/author/pages, safe fields).
+pub fn validate_book_publication(source: &BookWithPages) -> Result<(), String> {
+    publication::from_book(source).map(|_| ())
+}
+
+/// Save a `.json` publication for `source` to `path`.
+pub fn export_book_publication_to_path(
+    source: &BookWithPages,
+    path: &Path,
+) -> Result<(), String> {
+    publication::save_to_path(source, path)
 }
 
 #[cfg(test)]
@@ -1294,6 +1350,20 @@ async fn list_offline_voices() -> Result<Vec<tts::OfflineVoice>, String> {
 }
 
 #[tauri::command]
+async fn preview_offline_voice(
+    layout: State<'_, RuntimeDataLayout>,
+    voice: Option<String>,
+    rate: Option<i32>,
+) -> Result<String, String> {
+    let scratch_dir = layout.cache_dir.clone();
+    let rate_val = rate.unwrap_or(0);
+    run_blocking(move || {
+        tts::synthesize_preview_data_uri(voice.as_deref(), rate_val, scratch_dir.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn generate_page_tts(
     state: State<'_, Database>,
     layout: State<'_, RuntimeDataLayout>,
@@ -1329,10 +1399,15 @@ async fn generate_page_tts(
 
         let temp_base = scratch_dir.clone().unwrap_or_else(std::env::temp_dir);
         let temp_wav = temp_base.join(format!("pagemaster-tts-out-{}.wav", uuid::Uuid::new_v4()));
+        let normalized_voice = voice
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(tts::DEFAULT_KOKORO_VOICE);
         let rate_val = rate.unwrap_or(0);
         let synth_res = tts::synthesize_to_wav_with_timings_in_dir(
             &expected_text,
-            voice.as_deref(),
+            Some(normalized_voice),
             rate_val,
             &temp_wav,
             scratch_dir.as_deref(),
@@ -1353,12 +1428,8 @@ async fn generate_page_tts(
         }
         let meta = if is_review_mode {
             Some(db::NarrationMetaWrite {
-                source_kind: if tts::is_kokoro_voice(voice.as_deref()) {
-                    "kokoro-offline-tts"
-                } else {
-                    "windows-offline-tts"
-                },
-                voice_name: voice.as_deref().unwrap_or(""),
+                source_kind: "kokoro-offline-tts",
+                voice_name: normalized_voice,
                 speech_rate: rate_val,
                 timings_json: &timings_json,
             })
@@ -2103,6 +2174,259 @@ async fn discard_content_bundle(
     Ok(())
 }
 
+fn resolved_app_data_dir(
+    app: &tauri::AppHandle,
+    layout: &RuntimeDataLayout,
+) -> Result<PathBuf, String> {
+    match &layout.app_data_dir {
+        Some(dir) => Ok(dir.clone()),
+        None => app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("Could not resolve app data folder: {e}")),
+    }
+}
+
+fn protected_app_data_dirs(identifier: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join(identifier));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(identifier));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let base = PathBuf::from(profile).join("AppData");
+        dirs.push(base.join("Roaming").join(identifier));
+        dirs.push(base.join("Local").join(identifier));
+    }
+    dirs
+}
+
+fn validate_epub_import_source_path(
+    path: &Path,
+    app_data_dir: &Path,
+    identifier: &str,
+) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("Choose an EPUB file to inspect.".into());
+    }
+    validate_local_disk_path_syntax(path, "EPUB file")?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Choose a valid .epub file.".to_string())?;
+    if file_name.eq_ignore_ascii_case(db::DB_FILE_NAME) {
+        return Err("Internal PageMaster database files cannot be imported as EPUBs.".into());
+    }
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+    {
+        return Err("Select an .epub file to inspect for import.".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "EPUB file must reside inside a local folder.".to_string())?;
+    reject_reparse_or_file_chain(parent, "EPUB folder")?;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Could not inspect EPUB file {}: {e}", path.display()))?;
+    if is_reparse_metadata(&meta) || !meta.is_file() {
+        return Err("EPUB import requires a regular local file (no symlinks or reparse points).".into());
+    }
+    if meta.len() == 0 {
+        return Err("The selected EPUB file is empty.".into());
+    }
+    if meta.len() > MAX_EPUB_IMPORT_BYTES as u64 {
+        return Err("EPUB archive exceeds the 72 MiB safety limit.".into());
+    }
+    let canon_file = strip_windows_verbatim(
+        std::fs::canonicalize(path)
+            .map_err(|e| format!("Could not resolve EPUB path {}: {e}", path.display()))?,
+    );
+    let canon_app_data = canonical_deepest_existing(app_data_dir)?;
+    if paths_overlap(&canon_file, &canon_app_data) {
+        return Err("EPUB import cannot read from internal PageMaster application storage.".into());
+    }
+    for protected in protected_app_data_dirs(identifier) {
+        if let Ok(cp) = canonical_deepest_existing(&protected) {
+            if paths_overlap(&canon_file, &cp) {
+                return Err("EPUB import cannot read from protected PageMaster AppData storage.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_epub_import_bytes(
+    file_name: &str,
+    bytes: Option<Vec<u8>>,
+    bytes_base64: Option<String>,
+) -> Result<Vec<u8>, String> {
+    let trimmed_name = file_name.trim();
+    if trimmed_name.is_empty()
+        || trimmed_name.contains('/')
+        || trimmed_name.contains('\\')
+        || !trimmed_name.to_ascii_lowercase().ends_with(".epub")
+    {
+        return Err("Only .epub files can be imported here.".into());
+    }
+    let raw = match (bytes, bytes_base64) {
+        (Some(b), _) => b,
+        (None, Some(b64)) => {
+            let trimmed = b64.trim();
+            let max_b64_len = (MAX_EPUB_IMPORT_BYTES / 3 + 4) * 4;
+            if trimmed.len() > max_b64_len {
+                return Err("EPUB archive exceeds the 72 MiB safety limit.".into());
+            }
+            BASE64
+                .decode(trimmed)
+                .map_err(|_| "Could not decode dropped EPUB bytes.".to_string())?
+        }
+        (None, None) => return Err("No EPUB file bytes were provided.".into()),
+    };
+    if raw.is_empty() {
+        return Err("The selected EPUB file is empty.".into());
+    }
+    if raw.len() > MAX_EPUB_IMPORT_BYTES {
+        return Err("EPUB archive exceeds the 72 MiB safety limit.".into());
+    }
+    Ok(raw)
+}
+
+#[tauri::command]
+async fn pick_and_inspect_epub_for_import(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    layout: State<'_, RuntimeDataLayout>,
+    epub_store: State<'_, ebook_import::EpubStagingStore>,
+) -> Result<Option<ebook_import::EpubFidelityReport>, String> {
+    let files_dir = layout.dialog_files_dir.clone();
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    let identifier = app.config().identifier.clone();
+    let app_for_pick = app.clone();
+    let win_for_pick = window.clone();
+    let selected = run_blocking(move || {
+        Ok(file_dialog(&app_for_pick, &win_for_pick, files_dir.as_deref())
+            .set_title("Choose EPUB eBook to Import")
+            .add_filter("EPUB eBook", &["epub"])
+            .blocking_pick_file())
+    })
+    .await?;
+
+    let Some(file_path) = selected else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Could not open the selected EPUB location: {e}"))?;
+    let store_clone = epub_store.inner().clone();
+    run_blocking(move || {
+        validate_epub_import_source_path(&path, &app_data_dir, &identifier)?;
+        let (report, prepared) = ebook_import::inspect_epub_for_import(&path)?;
+        ebook_import::stage_epub_import(&store_clone, prepared)?;
+        Ok(Some(report))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn inspect_epub_for_import(
+    app: tauri::AppHandle,
+    layout: State<'_, RuntimeDataLayout>,
+    epub_store: State<'_, ebook_import::EpubStagingStore>,
+    path: String,
+) -> Result<ebook_import::EpubFidelityReport, String> {
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    let identifier = app.config().identifier.clone();
+    let store_clone = epub_store.inner().clone();
+    run_blocking(move || {
+        let epub_path = Path::new(path.trim());
+        validate_epub_import_source_path(epub_path, &app_data_dir, &identifier)?;
+        let (report, prepared) = ebook_import::inspect_epub_for_import(epub_path)?;
+        ebook_import::stage_epub_import(&store_clone, prepared)?;
+        Ok(report)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn inspect_epub_bytes_for_import(
+    epub_store: State<'_, ebook_import::EpubStagingStore>,
+    file_name: String,
+    bytes: Option<Vec<u8>>,
+    bytes_base64: Option<String>,
+) -> Result<ebook_import::EpubFidelityReport, String> {
+    let store_clone = epub_store.inner().clone();
+    run_blocking(move || {
+        let raw = decode_epub_import_bytes(&file_name, bytes, bytes_base64)?;
+        let (report, prepared) =
+            ebook_import::inspect_epub_bytes_for_import(&raw, Some(file_name.trim()))?;
+        ebook_import::stage_epub_import(&store_clone, prepared)?;
+        Ok(report)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn commit_epub_import(
+    app: tauri::AppHandle,
+    state: State<'_, Database>,
+    layout: State<'_, RuntimeDataLayout>,
+    epub_store: State<'_, ebook_import::EpubStagingStore>,
+    import_token: Option<String>,
+    token: Option<String>,
+    expected_sha256: String,
+    overrides: Option<ebook_import::EpubCommitOverrides>,
+) -> Result<BookWithPages, String> {
+    let resolved_token = import_token
+        .or(token)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing EPUB import token.".to_string())?;
+    let data_dir = resolved_app_data_dir(&app, &layout)?;
+    let db = state.inner().clone();
+    let store_clone = epub_store.inner().clone();
+    run_blocking(move || {
+        let prepared =
+            ebook_import::take_staged_epub_import(&store_clone, &resolved_token, &expected_sha256)?;
+        ebook_import::commit_epub_import_to_db(
+            &db,
+            &prepared,
+            &expected_sha256,
+            overrides,
+            &data_dir,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+fn discard_epub_import(
+    epub_store: State<'_, ebook_import::EpubStagingStore>,
+    import_token: Option<String>,
+    token: Option<String>,
+) -> Result<(), String> {
+    if let Some(resolved_token) = import_token
+        .or(token)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        ebook_import::discard_staged_epub_import(&epub_store, &resolved_token);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn undo_epub_import(
+    state: State<'_, Database>,
+    book_id: String,
+) -> Result<(), String> {
+    let db = state.inner().clone();
+    run_blocking(move || ebook_import::undo_epub_import_in_db(&db, &book_id)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut context = tauri::generate_context!();
@@ -2139,6 +2463,7 @@ pub fn run() {
         .manage(ArtTray::default())
         .manage(ReviewAssetCatalog::default())
         .manage(studio::BundleStagingStore::default())
+        .manage(ebook_import::EpubStagingStore::default())
         .manage(layout)
         .setup(move |app| {
             let app_data_dir = match &setup_layout.app_data_dir {
@@ -2179,6 +2504,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_runtime_mode,
             open_longform_preview,
             list_longform_library,
             add_longform_library,
@@ -2214,6 +2540,7 @@ pub fn run() {
             remove_page_audio,
             read_page_audio,
             list_offline_voices,
+            preview_offline_voice,
             generate_page_tts,
             get_studio_config,
             save_studio_config,
@@ -2241,7 +2568,13 @@ pub fn run() {
             import_backup,
             pick_and_inspect_content_bundle,
             commit_content_bundle,
-            discard_content_bundle
+            discard_content_bundle,
+            pick_and_inspect_epub_for_import,
+            inspect_epub_for_import,
+            inspect_epub_bytes_for_import,
+            commit_epub_import,
+            discard_epub_import,
+            undo_epub_import
         ])
         .run(context)
         .expect("error while running Pagemaster");
@@ -2460,6 +2793,15 @@ mod review_profile_tests {
             ..Default::default()
         };
         assert!(require_review_mode(&review, "Studio settings").is_ok());
+    }
+
+    #[test]
+    fn sanitize_filename_collapses_hyphens_and_punctuation() {
+        assert_eq!(sanitize_filename("QA: The Quiet Candle"), "QA-The-Quiet-Candle");
+        assert_eq!(sanitize_filename("  A --- B / C?  "), "A-B-C");
+        assert_eq!(sanitize_filename("Book_One"), "Book_One");
+        assert_eq!(sanitize_filename("!!!"), "pagemaster-book");
+        assert_eq!(sanitize_filename(""), "pagemaster-book");
     }
 
     #[test]

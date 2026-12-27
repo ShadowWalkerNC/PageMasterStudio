@@ -3,42 +3,211 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readPagemasterManifest } from "./lib/pagemaster-zip.mjs";
-import { createPageMasterServer } from "./pagemaster-server.mjs";
+import { fileURLToPath } from "node:url";
+import { buildZipBuffer, MAX_ARCHIVE_BYTES, readPagemasterManifest } from "./lib/pagemaster-zip.mjs";
+import { createPageMasterServer, isLoopbackHost, parseArgs } from "./pagemaster-server.mjs";
+import { runUploadCli, validateUploadFilePath } from "./pagemaster-upload.mjs";
+import {
+  buildReaderSlides,
+  canSaveBookOffline,
+  computeSpreadView,
+  hasSharedSpreadIllustration,
+  parseStoryBlocks,
+  purgeAllBookCaches,
+  shouldWrapPageIllustration,
+} from "./public/app.js";
 
-const QA_ARCHIVE =
-  "C:\\Users\\white\\Portfolio-QA\\PageMaster-v4-3-Beta-Profile-20261226\\qa-exports\\lantern-garden-qa.pagemaster";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Minimal valid 1x1 PNG buffers (two distinct byte sequences for fixture testing).
+const PNG_ONE = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const PNG_TWO = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function makeTestWav(samples = 1200, sampleRate = 24000) {
+  const dataSize = samples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8, "ascii");
+  buf.write("fmt ", 12, "ascii");
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36, "ascii");
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < samples; i += 1) {
+    buf.writeInt16LE(Math.round(Math.sin(i / 12) * 8000), 44 + i * 2);
+  }
+  return buf;
+}
+
+function makeSyntheticRichArchive() {
+  const wav = makeTestWav(1200, 24000);
+  const manifest = {
+    format: "pagemaster-archive",
+    version: 3,
+    book: {
+      id: "syn-lantern-garden",
+      title: "Lantern Garden Fixture",
+      author: "Synthetic QA",
+      age_band: "4-7",
+      trim: "square-8x8",
+      cover_color: "#2a5c4f",
+      cover_image: "assets/cover.png",
+      cover_alt: "Minimal synthetic cover",
+      dedication: "For portable automated testing.",
+      credits: "Synthetic in-repo fixture.",
+    },
+    pages: [
+      {
+        id: "p1",
+        text: "A quiet lantern glowed by the garden gate.",
+        layout: "art-top",
+        image: "assets/p1.png",
+        image_alt: "Shared spread left",
+        caption: "Page one caption",
+        image_fit: "cover",
+        audio: "assets/p1-audio.wav",
+      },
+      {
+        id: "p2",
+        text: "Beside the path stood an empty bench.",
+        layout: "art-top",
+        image: "assets/p2.png", // Distinct filename, IDENTICAL bytes to p1.png!
+        image_alt: "Shared spread right",
+        caption: "",
+        image_fit: "cover",
+        audio: null,
+      },
+      {
+        id: "p3",
+        text: "A second scene under the stars.",
+        layout: "art-top",
+        image: "assets/p3.png",
+        image_alt: "Distinct scene",
+        caption: "",
+        image_fit: "contain",
+        audio: null,
+      },
+      {
+        id: "p4",
+        text: "The garden slept peacefully.",
+        layout: "text-only",
+        image: null,
+        image_alt: "",
+        caption: "",
+        image_fit: "contain",
+        audio: null,
+      },
+    ],
+    reader_state: [{ page_id: "p1", note: "PRIVATE_QA_NOTE", ink_json: "{\"strokes\":[[0,0]]}" }],
+    sidecar: {
+      book_studio_config: { prompt: "SECRET_STUDIO_PROMPT" },
+      page_scene_prompts: [{ page_id: "p1", prompt_text: "SECRET_SCENE_PROMPT" }],
+      review_artwork_assignments: [{ asset_id: "priv-1", note: "PRIVATE_ASSIGNMENT" }],
+      review_scene_references: [{ asset_id: "priv-2", note: "PRIVATE_REFERENCE" }],
+      narration_meta: [
+        {
+          page_id: "p1",
+          voice_name: "kokoro:af_heart",
+          text_sha256: "deadbeef",
+          timings_json: JSON.stringify({
+            mode: "exact",
+            cues: [{ i: 0, s: 0, e: 200 }],
+          }),
+        },
+      ],
+    },
+  };
+  return buildZipBuffer([
+    { name: "manifest.json", data: JSON.stringify(manifest) },
+    { name: "assets/cover.png", data: PNG_ONE },
+    { name: "assets/p1.png", data: PNG_ONE },
+    { name: "assets/p2.png", data: PNG_ONE },
+    { name: "assets/p3.png", data: PNG_TWO },
+    { name: "assets/p1-audio.wav", data: wav },
+  ]);
+}
+
+function makeSyntheticArchive(title, author = "Test Author", pageText = "Hello world.") {
+  const manifest = {
+    format: "pagemaster-archive",
+    version: 3,
+    book: {
+      id: `book-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      title,
+      author,
+      age_band: "5-7",
+      trim: "square-8x8",
+      cover_color: "#8c3f1d",
+    },
+    pages: [
+      {
+        id: "p1",
+        text: pageText,
+        layout: "text-only",
+      },
+    ],
+    reader_state: [{ page_id: "p1", note: "PRIVATE_SYNTHETIC_NOTE" }],
+  };
+  return buildZipBuffer([{ name: "manifest.json", data: JSON.stringify(manifest) }]);
+}
+
+async function startTestServer(options) {
+  const server = createPageMasterServer(options);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return { server, base: `http://127.0.0.1:${port}` };
+}
 
 test("rejects malformed or traversal ZIP buffers", () => {
   assert.throws(() => readPagemasterManifest(Buffer.from("not a zip")));
   assert.throws(() => readPagemasterManifest(Buffer.alloc(32)));
 });
 
-test("serves real .pagemaster v3 archive with Range audio, strips private notes, and enforces LAN PIN auth", async () => {
-  assert.ok(fs.existsSync(QA_ARCHIVE), `Missing QA fixture archive: ${QA_ARCHIVE}`);
+test("serves portable synthetic .pagemaster v3 archive with Range audio, strips private notes/sidecars on JSON & download, and enforces LAN PIN auth", async () => {
   const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-srv-test-"));
-  fs.copyFileSync(QA_ARCHIVE, path.join(libDir, "lantern-garden-qa.pagemaster"));
+  fs.writeFileSync(path.join(libDir, "lantern-garden-fixture.pagemaster"), makeSyntheticRichArchive());
 
-  const server = createPageMasterServer({ libraryDir: libDir, pin: "246810", allowUpload: false });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-  const base = `http://127.0.0.1:${port}`;
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: "246810",
+    allowUpload: false,
+  });
 
   try {
     // 1. PWA shell + manifest + service worker served cleanly with strict headers.
     const htmlRes = await fetch(`${base}/`);
     assert.equal(htmlRes.status, 200);
     assert.ok(htmlRes.headers.get("content-security-policy")?.includes("default-src 'self'"));
-    assert.match(await htmlRes.text(), /PageMaster Reader/);
+    const htmlBody = await htmlRes.text();
+    assert.match(htmlBody, /<title>PageMaster Studio<\/title>/);
+    assert.match(htmlBody, /<h1>PageMaster Studio<\/h1>/);
 
     const maniRes = await fetch(`${base}/manifest.webmanifest`);
     assert.equal(maniRes.status, 200);
-    assert.equal((await maniRes.json()).short_name, "PageMaster");
+    const maniJson = await maniRes.json();
+    assert.equal(maniJson.name, "PageMaster Studio");
+    assert.equal(maniJson.short_name, "PageMaster Studio");
 
     const swRes = await fetch(`${base}/sw.js`);
     assert.equal(swRes.status, 200);
 
-    // 2. Unauthenticated API rejected when PIN active.
+    // 2. Unauthenticated health check succeeds while /api/books requires PIN.
+    const healthRes = await fetch(`${base}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.deepEqual(await healthRes.json(), { ok: true });
+
     assert.equal((await fetch(`${base}/api/books`)).status, 401);
     assert.equal(
       (
@@ -51,33 +220,70 @@ test("serves real .pagemaster v3 archive with Range audio, strips private notes,
       401,
     );
 
-    // 3. Correct PIN issues HttpOnly session cookie.
+    // 3. Correct PIN issues HttpOnly session cookie (without Secure over plain HTTP).
     const authRes = await fetch(`${base}/api/auth`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pin: "246810" }),
     });
     assert.equal(authRes.status, 200);
-    const cookie = authRes.headers.get("set-cookie")?.split(";")[0];
+    const rawSetCookie = authRes.headers.get("set-cookie") ?? "";
+    assert.ok(!rawSetCookie.includes("; Secure"));
+    const cookie = rawSetCookie.split(";")[0];
     assert.ok(cookie?.startsWith("pm_session="));
     const headers = { Cookie: cookie };
 
-    // 4. Book list and manifest served cleanly; PRIVATE_QA_NOTE stripped!
+    // 4. Book list and manifest served cleanly; PRIVATE_QA_NOTE and studio sidecars stripped!
     const listRes = await fetch(`${base}/api/books`, { headers });
     assert.equal(listRes.status, 200);
     const listData = await listRes.json();
     assert.equal(listData.books.length, 1);
-    assert.equal(listData.books[0].title, "Lantern Garden QA");
+    assert.equal(listData.books[0].title, "Lantern Garden Fixture");
     assert.equal(listData.books[0].has_audio, true);
 
     const bookRes = await fetch(`${base}/api/books/${listData.books[0].slug}`, { headers });
     assert.equal(bookRes.status, 200);
     const rawBookText = await bookRes.text();
-    assert.ok(!rawBookText.includes("PRIVATE_QA_NOTE"), "private reader note leaked!");
+    for (const secret of [
+      "PRIVATE_QA_NOTE",
+      "SECRET_STUDIO_PROMPT",
+      "SECRET_SCENE_PROMPT",
+      "PRIVATE_ASSIGNMENT",
+      "PRIVATE_REFERENCE",
+    ]) {
+      assert.ok(!rawBookText.includes(secret), `Private field leaked in JSON: ${secret}`);
+    }
     const bookData = JSON.parse(rawBookText);
     assert.equal(bookData.version, 3);
     assert.equal(bookData.pages.length, 4);
     assert.ok(bookData.pages[0].audio_url);
+    assert.equal(bookData.pages[0].image_sha256, bookData.pages[1].image_sha256);
+    assert.notEqual(bookData.pages[0].image_sha256, bookData.pages[2].image_sha256);
+
+    // 4b. Downloaded archive MUST be sanitized publication-only ZIP (no private data!).
+    const dlRes = await fetch(`${base}/api/books/${listData.books[0].slug}/download`, { headers });
+    assert.equal(dlRes.status, 200);
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    const dlStr = dlBuf.toString("latin1");
+    for (const secret of [
+      "PRIVATE_QA_NOTE",
+      "SECRET_STUDIO_PROMPT",
+      "SECRET_SCENE_PROMPT",
+      "PRIVATE_ASSIGNMENT",
+      "PRIVATE_REFERENCE",
+      "reader_state",
+      "book_studio_config",
+      "page_scene_prompts",
+      "review_artwork_assignments",
+      "review_scene_references",
+    ]) {
+      assert.ok(!dlStr.includes(secret), `Private field leaked in downloaded ZIP: ${secret}`);
+    }
+    const reparsed = readPagemasterManifest(dlBuf, { includePrivateNotes: true });
+    assert.equal(reparsed.book.title, "Lantern Garden Fixture");
+    assert.equal(reparsed.pages.length, 4);
+    assert.equal(reparsed.reader_state, undefined);
+    assert.deepEqual(reparsed.pages[0].timings?.cues, [{ i: 0, s: 0, e: 200 }]);
 
     // 5. Audio asset supports HTTP 206 Partial Content (Range header for iOS Safari seeking).
     const rangeRes = await fetch(`${base}${bookData.pages[0].audio_url}`, {
@@ -91,15 +297,714 @@ test("serves real .pagemaster v3 archive with Range audio, strips private notes,
     assert.equal(chunk.subarray(0, 4).toString("ascii"), "RIFF");
     assert.equal(chunk.subarray(8, 12).toString("ascii"), "WAVE");
 
-    // 6. Uploads blocked when disabled.
+    // 6. Uploads & delete blocked when allowUpload is false.
     const upRes = await fetch(`${base}/api/upload`, {
       method: "POST",
       headers,
       body: Buffer.from("nope"),
     });
     assert.equal(upRes.status, 403);
+
+    const delRes = await fetch(`${base}/api/books/${listData.books[0].slug}`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delRes.status, 403);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(libDir, { recursive: true, force: true });
   }
+});
+
+test("parseArgs supports Railway and env var config and fails closed without PIN on Railway", () => {
+  const defaults = parseArgs([], {});
+  assert.equal(defaults.port, 4177);
+  assert.equal(defaults.host, "127.0.0.1");
+  assert.equal(defaults.pin, null);
+  assert.equal(defaults.allowUpload, false);
+  assert.equal(defaults.trustProxy, false);
+  assert.equal(defaults.sessionSecret, null);
+
+  assert.throws(
+    () => parseArgs([], { RAILWAY_ENVIRONMENT: "production" }),
+    /RAILWAY_ENVIRONMENT.*PAGEMASTER_PIN/,
+  );
+  assert.throws(
+    () => parseArgs([], { RAILWAY_ENVIRONMENT: "production", PAGEMASTER_PIN: "   " }),
+    /RAILWAY_ENVIRONMENT.*PAGEMASTER_PIN/,
+  );
+
+  const railwayOpts = parseArgs([], {
+    RAILWAY_ENVIRONMENT: "production",
+    PORT: "8080",
+    PAGEMASTER_LIBRARY_DIR: path.join(os.tmpdir(), "pm-rail-lib"),
+    PAGEMASTER_PIN: "987654",
+    PAGEMASTER_ALLOW_UPLOAD: "1",
+    PAGEMASTER_SESSION_SECRET: "stable-secret-xyz",
+  });
+  assert.equal(railwayOpts.port, 8080);
+  assert.equal(railwayOpts.host, "0.0.0.0");
+  assert.equal(railwayOpts.pin, "987654");
+  assert.equal(railwayOpts.allowUpload, true);
+  assert.equal(railwayOpts.trustProxy, true);
+  assert.equal(railwayOpts.sessionSecret, "stable-secret-xyz");
+  assert.equal(railwayOpts.libraryDir, path.resolve(path.join(os.tmpdir(), "pm-rail-lib")));
+
+  // CLI flags override env vars
+  const overrideOpts = parseArgs(
+    ["--port", "5050", "--host", "127.0.0.1", "--pin", "112233", "--trust-proxy"],
+    {
+      PORT: "9000",
+      PAGEMASTER_PIN: "999999",
+      PAGEMASTER_ALLOW_UPLOAD: "true",
+    },
+  );
+  assert.equal(overrideOpts.port, 5050);
+  assert.equal(overrideOpts.host, "127.0.0.1");
+  assert.equal(overrideOpts.pin, "112233");
+  assert.equal(overrideOpts.allowUpload, true);
+  assert.equal(overrideOpts.trustProxy, true);
+});
+
+test("createPageMasterServer honors explicit options regardless of stray shell process.env", async () => {
+  const prevPin = process.env.PAGEMASTER_PIN;
+  const prevRail = process.env.RAILWAY_ENVIRONMENT;
+  const prevAllow = process.env.PAGEMASTER_ALLOW_UPLOAD;
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-env-iso-"));
+  process.env.PAGEMASTER_PIN = "999999";
+  process.env.RAILWAY_ENVIRONMENT = "production";
+  process.env.PAGEMASTER_ALLOW_UPLOAD = "1";
+
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: null,
+    allowUpload: false,
+  });
+
+  try {
+    const status = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(status.authRequired, false);
+    assert.equal(status.authenticated, true);
+    assert.equal(status.allowUpload, false);
+  } finally {
+    if (prevPin === undefined) delete process.env.PAGEMASTER_PIN;
+    else process.env.PAGEMASTER_PIN = prevPin;
+    if (prevRail === undefined) delete process.env.RAILWAY_ENVIRONMENT;
+    else process.env.RAILWAY_ENVIRONMENT = prevRail;
+    if (prevAllow === undefined) delete process.env.PAGEMASTER_ALLOW_UPLOAD;
+    else process.env.PAGEMASTER_ALLOW_UPLOAD = prevAllow;
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("proxy IP rate-limit isolation, Secure HTTPS cookies, logout, and stable sessionSecret", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-proxy-test-"));
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: "445566",
+    trustProxy: true,
+    sessionSecret: "shared-secret-test",
+  });
+
+  try {
+    // 8 failed attempts from client A trigger 429 on 9th
+    for (let i = 0; i < 8; i += 1) {
+      const r = await fetch(`${base}/api/auth`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "198.51.100.10, 10.0.0.1",
+        },
+        body: JSON.stringify({ pin: "000000" }),
+      });
+      assert.equal(r.status, 401);
+    }
+    const lockedRes = await fetch(`${base}/api/auth`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "198.51.100.10, 10.0.0.1",
+      },
+      body: JSON.stringify({ pin: "445566" }),
+    });
+    assert.equal(lockedRes.status, 429);
+
+    // Client B is NOT locked out and receives ; Secure cookie when X-Forwarded-Proto: https
+    const okRes = await fetch(`${base}/api/auth`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "198.51.100.11",
+        "X-Forwarded-Proto": "https",
+      },
+      body: JSON.stringify({ pin: "445566" }),
+    });
+    assert.equal(okRes.status, 200);
+    const setCookie = okRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes("; Secure"), `Expected Secure attribute in ${setCookie}`);
+    const cookie = setCookie.split(";")[0];
+
+    // Logout clears session cookie with Max-Age=0 and ; Secure
+    const logoutRes = await fetch(`${base}/api/logout`, {
+      method: "POST",
+      headers: { Cookie: cookie, "X-Forwarded-Proto": "https" },
+    });
+    assert.equal(logoutRes.status, 200);
+    const clearCookie = logoutRes.headers.get("set-cookie") ?? "";
+    assert.ok(clearCookie.includes("Max-Age=0"));
+    assert.ok(clearCookie.includes("; Secure"));
+
+    // Stable sessionSecret works across restarted server instance
+    const { server: server2, base: base2 } = await startTestServer({
+      libraryDir: libDir,
+      pin: "445566",
+      trustProxy: true,
+      sessionSecret: "shared-secret-test",
+    });
+    try {
+      const status2 = await (await fetch(`${base2}/api/status`, { headers: { Cookie: cookie } })).json();
+      assert.equal(status2.authenticated, true);
+    } finally {
+      await new Promise((resolve) => server2.close(resolve));
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("upload duplicate 409 conflict, ?replace=1, X-Pagemaster-Replace, Content-Length precheck, and DELETE /api/books/:slug", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-series-test-"));
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: "135790",
+    allowUpload: true,
+  });
+
+  try {
+    const authRes = await fetch(`${base}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: "135790" }),
+    });
+    const cookie = authRes.headers.get("set-cookie").split(";")[0];
+    const headers = { Cookie: cookie };
+
+    const bookV1 = makeSyntheticArchive("Moonlit Harbor", "Nate", "Version one.");
+    const bookV2 = makeSyntheticArchive("Moonlit Harbor", "Nate", "Version two updated.");
+
+    // Oversized Content-Length rejected cleanly (use raw http.request or custom fetch? Node fetch sets Content-Length automatically from body; test invalid Content-Length / invalid archive)
+    const badRes = await fetch(`${base}/api/upload`, {
+      method: "POST",
+      headers,
+      body: Buffer.from("not-a-zip"),
+    });
+    assert.equal(badRes.status, 400);
+
+    // Initial upload -> 201
+    const up1 = await fetch(`${base}/api/upload`, {
+      method: "POST",
+      headers,
+      body: bookV1,
+    });
+    assert.equal(up1.status, 201);
+    const up1Data = await up1.json();
+    assert.equal(up1Data.slug, "moonlit-harbor");
+
+    // Duplicate without replace -> 409 Conflict
+    const dup = await fetch(`${base}/api/upload`, {
+      method: "POST",
+      headers,
+      body: bookV2,
+    });
+    assert.equal(dup.status, 409);
+
+    // Replace via ?replace=1 -> succeeds and updates content
+    const rep1 = await fetch(`${base}/api/upload?replace=1`, {
+      method: "POST",
+      headers,
+      body: bookV2,
+    });
+    assert.ok(rep1.ok);
+    const rep1Data = await rep1.json();
+    assert.equal(rep1Data.replaced, true);
+
+    const fetched = await (await fetch(`${base}/api/books/moonlit-harbor`, { headers })).json();
+    assert.equal(fetched.pages[0].text, "Version two updated.");
+
+    // Replace via X-Pagemaster-Replace: 1 -> succeeds
+    const rep2 = await fetch(`${base}/api/upload`, {
+      method: "POST",
+      headers: { ...headers, "X-Pagemaster-Replace": "1" },
+      body: bookV1,
+    });
+    assert.ok(rep2.ok);
+    const fetched2 = await (await fetch(`${base}/api/books/moonlit-harbor`, { headers })).json();
+    assert.equal(fetched2.pages[0].text, "Version one.");
+
+    // Delete unknown slug -> 404
+    const delMissing = await fetch(`${base}/api/books/does-not-exist`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delMissing.status, 404);
+
+    // Delete existing slug -> 200 and removed from library
+    const delOk = await fetch(`${base}/api/books/moonlit-harbor`, {
+      method: "DELETE",
+      headers,
+    });
+    assert.equal(delOk.status, 200);
+    assert.deepEqual(await delOk.json(), { ok: true, deleted: "moonlit-harbor" });
+
+    const listAfter = await (await fetch(`${base}/api/books`, { headers })).json();
+    assert.equal(listAfter.books.length, 0);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/upload pre-checks oversized Content-Length before buffering", async () => {
+  const http = await import("node:http");
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-cl-test-"));
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: null,
+    allowUpload: true,
+  });
+
+  try {
+    const u = new URL(`${base}/api/upload`);
+    const status = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: u.hostname,
+          port: u.port,
+          path: u.pathname,
+          method: "POST",
+          headers: {
+            "Content-Length": String(MAX_ARCHIVE_BYTES + 1),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        },
+      );
+      req.on("error", (err) => {
+        // Ignore ECONNRESET if server closes after 413
+        if (err.code === "ECONNRESET") return;
+        reject(err);
+      });
+      req.end();
+    });
+    assert.equal(status, 413);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("parseStoryBlocks matches src/lib/richtext.ts single-newline and heading parity", () => {
+  const input = "# Chapter One\r\nFirst line with **bold**.\nSecond line with *italics*.\n\n# \nThird paragraph.";
+  const blocks = parseStoryBlocks(input);
+  assert.deepEqual(blocks, [
+    { kind: "heading", text: "Chapter One" },
+    { kind: "para", text: "First line with **bold**." },
+    { kind: "para", text: "Second line with *italics*." },
+    { kind: "para", text: "#" },
+    { kind: "para", text: "Third paragraph." },
+  ]);
+});
+
+test("CLI uploader validates paths, refuses AppData/DB files, and round-trips against local server", async () => {
+  assert.throws(
+    () => validateUploadFilePath("C:\\Users\\white\\AppData\\Roaming\\com.pagemaster.studio\\pagemaster.db"),
+    /Refusing database file/,
+  );
+  assert.throws(
+    () =>
+      validateUploadFilePath(
+        "C:\\CustomAppData\\com.pagemaster.studio\\exports\\private.pagemaster",
+        { APPDATA: "C:\\CustomAppData" },
+      ),
+    /Refusing file inside private PageMaster AppData directory/,
+  );
+  assert.throws(() => validateUploadFilePath("notes.txt"), /Expected a \.pagemaster/);
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-cli-test-"));
+  const libDir = path.join(workDir, "lib");
+  const archivePath = path.join(workDir, "sunny-cove.pagemaster");
+  fs.writeFileSync(archivePath, makeSyntheticArchive("Sunny Cove", "Tester", "Waves roll gently."));
+
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: "246802",
+    allowUpload: true,
+  });
+
+  try {
+    const up = await runUploadCli(["upload", archivePath, "--url", base, "--pin", "246802"], {});
+    assert.equal(up.ok, true);
+    assert.equal(up.slug, "sunny-cove");
+
+    // Duplicate upload without --replace rejects
+    await assert.rejects(
+      () => runUploadCli(["upload", archivePath, "--url", base, "--pin", "246802"], {}),
+      /already exists/,
+    );
+
+    // Replace succeeds
+    const rep = await runUploadCli(["upload", archivePath, "--replace", "--url", base, "--pin", "246802"], {});
+    assert.equal(rep.ok, true);
+    assert.equal(rep.replaced, true);
+
+    // List succeeds
+    const listed = await runUploadCli(["list", "--url", base, "--pin", "246802"], {});
+    assert.equal(listed.books.length, 1);
+    assert.equal(listed.books[0].slug, "sunny-cove");
+
+    // Delete succeeds
+    const del = await runUploadCli(["delete", "sunny-cove", "--url", base, "--pin", "246802"], {});
+    assert.equal(del.ok, true);
+    assert.equal(del.deleted, "sunny-cove");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache bump, and Railway config", () => {
+  const html = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
+  assert.match(html, /<title>PageMaster Studio<\/title>/);
+  assert.match(html, /<h1>PageMaster Studio<\/h1>/);
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "public", "manifest.webmanifest"), "utf8"));
+  assert.equal(manifest.name, "PageMaster Studio");
+  assert.equal(manifest.short_name, "PageMaster Studio");
+
+  const css = fs.readFileSync(path.join(__dirname, "public", "style.css"), "utf8");
+  assert.match(css, /overflow-x:\s*hidden/);
+  assert.match(css, /@media\s*\(min-width:\s*52rem\)/);
+  assert.match(css, /\.open-book-spread\s*\{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.page-art-wrap\s*\{[\s\S]*float:\s*left/);
+  assert.match(css, /shape-outside:\s*margin-box/);
+  assert.match(css, /\.page-flow::after\s*\{[\s\S]*clear:\s*both/);
+  assert.match(css, /@media\s*\(max-width:\s*34rem\)[\s\S]*\.page-art-wrap[\s\S]*float:\s*none/);
+  assert.match(css, /overflow-wrap:\s*anywhere/);
+
+  const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
+  assert.match(sw, /pagemaster-shell-v4/);
+  assert.match(sw, /PURGE_BOOK_CACHES/);
+  assert.match(sw, /res\.status === 401 \|\| res\.status === 403/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
+  assert.equal(pkg.name, "pagemaster-server");
+  assert.equal(pkg.type, "module");
+  assert.equal(pkg.dependencies, undefined);
+
+  const railwayToml = fs.readFileSync(path.join(__dirname, "railway.toml"), "utf8");
+  assert.match(railwayToml, /healthcheckPath\s*=\s*"\/api\/health"/);
+
+  // Two-page open-book spread pairing + odd trailing verso leaf + single-page mobile fallback
+  const slides = buildReaderSlides({
+    book: { title: "Spread Book", author: "A", dedication: "", credits: "" },
+    pages: [
+      { id: "p1", position: 1, text: "Page 1" },
+      { id: "p2", position: 2, text: "Page 2" },
+      { id: "p3", position: 3, text: "Page 3" },
+    ],
+  });
+  assert.equal(slides.length, 4);
+
+  const coverView = computeSpreadView(slides, -1, true, 3);
+  assert.equal(coverView.kind, "cover");
+  assert.equal(coverView.prevIndex, null);
+  assert.equal(coverView.nextIndex, 1);
+
+  const spread1 = computeSpreadView(slides, 1, true, 3);
+  assert.equal(spread1.kind, "spread");
+  assert.equal(spread1.leftIdx, 1);
+  assert.equal(spread1.rightIdx, 2);
+  assert.equal(spread1.prevIndex, 0);
+  assert.equal(spread1.nextIndex, 3);
+
+  // Resizing while viewing slide 2 aligns cleanly onto the [1, 2] spread
+  const spread1Aligned = computeSpreadView(slides, 2, true, 3);
+  assert.equal(spread1Aligned.leftIdx, 1);
+  assert.equal(spread1Aligned.rightIdx, 2);
+
+  // Odd trailing left page leaves rightIdx null so verso colophon renders
+  const spread2 = computeSpreadView(slides, 3, true, 3);
+  assert.equal(spread2.kind, "spread");
+  assert.equal(spread2.leftIdx, 3);
+  assert.equal(spread2.rightIdx, null);
+  assert.equal(spread2.prevIndex, 1);
+  assert.equal(spread2.nextIndex, null);
+
+  // Single-page mobile view steps 1 slide at a time
+  const mobileP2 = computeSpreadView(slides, 2, false, 3);
+  assert.equal(mobileP2.kind, "single");
+  assert.equal(mobileP2.leftIdx, 2);
+  assert.equal(mobileP2.rightIdx, null);
+  assert.equal(mobileP2.prevIndex, 1);
+  assert.equal(mobileP2.nextIndex, 3);
+
+  // Illustration text wrapping rules
+  const longProse = "Once upon a time in a quiet lantern valley, every cottage glowed with amber light as the autumn wind rustled softly through tall cedar trees.";
+  assert.equal(
+    shouldWrapPageIllustration({ layout: "art-top", image_url: "/api/books/x/assets/p1.png", text: longProse }),
+    true,
+  );
+  assert.equal(
+    shouldWrapPageIllustration({ layout: "side-by-side", image_url: "/api/books/x/assets/p1.png", text: longProse }),
+    true,
+  );
+  assert.equal(
+    shouldWrapPageIllustration({ layout: "full-bleed", image_url: "/api/books/x/assets/p1.png", text: longProse }),
+    false,
+  );
+  assert.equal(
+    shouldWrapPageIllustration({ layout: "text-only", image_url: "/api/books/x/assets/p1.png", text: longProse }),
+    false,
+  );
+  assert.equal(
+    shouldWrapPageIllustration({ layout: "art-top", image_url: "/api/books/x/assets/p1.png", text: "Short caption." }),
+    false,
+  );
+  assert.equal(
+    shouldWrapPageIllustration({ layout: "art-top", image_url: null, text: longProse }),
+    false,
+  );
+});
+
+test("Range suffix-byte-range-spec (bytes=-N) serves trailing N bytes and rejects malformed bytes=-", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-range-reg-"));
+  fs.writeFileSync(path.join(libDir, "lantern-garden-fixture.pagemaster"), makeSyntheticRichArchive());
+
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: null,
+    allowUpload: false,
+  });
+
+  try {
+    const books = await (await fetch(`${base}/api/books`)).json();
+    const book = await (await fetch(`${base}/api/books/${books.books[0].slug}`)).json();
+    const audioUrl = `${base}${book.pages[0].audio_url}`;
+
+    const fullRes = await fetch(audioUrl);
+    assert.equal(fullRes.status, 200);
+    const fullBuf = Buffer.from(await fullRes.arrayBuffer());
+
+    // RFC 9110 §14.1.2: bytes=-100 requests the final 100 bytes of the asset
+    const suffixRes = await fetch(audioUrl, { headers: { Range: "bytes=-100" } });
+    assert.equal(suffixRes.status, 206);
+    assert.equal(
+      suffixRes.headers.get("content-range"),
+      `bytes ${fullBuf.length - 100}-${fullBuf.length - 1}/${fullBuf.length}`,
+    );
+    const suffixBuf = Buffer.from(await suffixRes.arrayBuffer());
+    assert.equal(suffixBuf.length, 100);
+    assert.deepEqual(suffixBuf, fullBuf.subarray(fullBuf.length - 100));
+
+    // Malformed empty range "bytes=-" must not be served as 206 Partial Content
+    const emptyRangeRes = await fetch(audioUrl, { headers: { Range: "bytes=-" } });
+    assert.ok(emptyRangeRes.status === 416 || emptyRangeRes.status === 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("malformed percent-encoding or URL in request target returns 400 without crashing server", async () => {
+  const http = await import("node:http");
+  const { spawn } = await import("node:child_process");
+  const { pathToFileURL } = await import("node:url");
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-bad-uri-reg-"));
+  const serverModuleUrl = pathToFileURL(path.join(__dirname, "pagemaster-server.mjs")).href;
+
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { createPageMasterServer } from ${JSON.stringify(serverModuleUrl)};
+       const s = createPageMasterServer({ libraryDir: ${JSON.stringify(libDir)}, pin: "112233" });
+       s.listen(0, "127.0.0.1", () => console.log("PORT=" + s.address().port));`,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let stdout = "";
+      const timer = setTimeout(() => reject(new Error("Timed out starting child server")), 5000);
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString();
+        const m = stdout.match(/PORT=(\d+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(Number(m[1]));
+        }
+      });
+      child.on("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Child exited early with code ${code}`));
+      });
+    });
+
+    const sendRaw = (rawPath) =>
+      new Promise((resolve, reject) => {
+        const req = http.request({ hostname: "127.0.0.1", port, path: rawPath, method: "GET" }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+
+    const statusBadPercent = await sendRaw("/%ZZ");
+    assert.equal(statusBadPercent, 400);
+    const statusBadUrl = await sendRaw("//:80");
+    assert.equal(statusBadUrl, 400);
+    assert.equal(child.exitCode, null, "Server process must stay alive after malformed URL requests");
+  } finally {
+    child.kill();
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("parseArgs requires PIN for any explicit non-loopback host binding", () => {
+  assert.equal(isLoopbackHost("127.0.0.1"), true);
+  assert.equal(isLoopbackHost("localhost"), true);
+  assert.equal(isLoopbackHost("::1"), true);
+  assert.equal(isLoopbackHost("0.0.0.0"), false);
+  assert.equal(isLoopbackHost("192.168.1.25"), false);
+
+  assert.throws(() => parseArgs(["--host", "0.0.0.0"], {}), /Non-loopback host binding.*PIN/);
+  assert.throws(() => parseArgs([], { HOST: "0.0.0.0" }), /Non-loopback host binding.*PIN/);
+  assert.throws(() => parseArgs(["--host", "192.168.1.5"], {}), /Non-loopback host binding.*PIN/);
+  assert.throws(() => parseArgs([], { PORT: "8080" }), /Non-loopback host binding.*PIN/);
+
+  // Explicit PIN permits non-loopback; --lan auto-generates PIN; loopback allows no PIN.
+  const okLan = parseArgs(["--host", "0.0.0.0", "--pin", "654321"], {});
+  assert.equal(okLan.host, "0.0.0.0");
+  assert.equal(okLan.pin, "654321");
+
+  const okAutoLan = parseArgs(["--lan"], {});
+  assert.equal(okAutoLan.host, "0.0.0.0");
+  assert.match(okAutoLan.pin ?? "", /^\d{6}$/);
+
+  const okLocal = parseArgs(["--host", "127.0.0.1"], {});
+  assert.equal(okLocal.pin, null);
+});
+
+test("POST /api/upload sanitizes private notes/sidecars before saving to disk", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-upload-san-"));
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: "334455",
+    allowUpload: true,
+  });
+
+  try {
+    const authRes = await fetch(`${base}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: "334455" }),
+    });
+    const cookie = authRes.headers.get("set-cookie").split(";")[0];
+
+    const upRes = await fetch(`${base}/api/upload`, {
+      method: "POST",
+      headers: { Cookie: cookie },
+      body: makeSyntheticRichArchive(),
+    });
+    assert.equal(upRes.status, 201);
+    const upJson = await upRes.json();
+    assert.equal(upJson.sanitized, true);
+
+    const savedBytes = fs.readFileSync(path.join(libDir, upJson.filename));
+    const savedStr = savedBytes.toString("latin1");
+    for (const secret of ["PRIVATE_QA_NOTE", "SECRET_STUDIO_PROMPT", "reader_state"]) {
+      assert.ok(!savedStr.includes(secret), `Upload stored unsanitized field: ${secret}`);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("offline cache purge & PIN-protected caching guard plus shared full-spread web parity", async () => {
+  assert.equal(canSaveBookOffline({ authRequired: true }), false);
+  assert.equal(canSaveBookOffline({ authRequired: false }), true);
+  assert.equal(canSaveBookOffline(null), false);
+
+  const deleted = [];
+  const posted = [];
+  const prevCaches = globalThis.caches;
+  const prevNav = globalThis.navigator;
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: {
+      keys: async () => ["pagemaster-shell-v4", "pagemaster-book-alpha", "pagemaster-book-beta"],
+      delete: async (k) => {
+        deleted.push(k);
+        return true;
+      },
+    },
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      serviceWorker: {
+        controller: {
+          postMessage: (m) => posted.push(m),
+        },
+      },
+    },
+  });
+  try {
+    await purgeAllBookCaches();
+    assert.deepEqual(deleted.sort(), ["pagemaster-book-alpha", "pagemaster-book-beta"]);
+    assert.deepEqual(posted, [{ type: "PURGE_BOOK_CACHES" }]);
+  } finally {
+    if (prevCaches === undefined) delete globalThis.caches;
+    else Object.defineProperty(globalThis, "caches", { configurable: true, value: prevCaches });
+    if (prevNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+  }
+
+  // Shared full-spread detection parity
+  assert.equal(
+    hasSharedSpreadIllustration(
+      { kind: "page", page: { layout: "art-top", image: "assets/s1.png", image_sha256: "aaa" } },
+      { kind: "page", page: { layout: "art-top", image: "assets/s1.png", image_sha256: "aaa" } },
+    ),
+    true,
+  );
+  assert.equal(
+    hasSharedSpreadIllustration(
+      { kind: "page", page: { layout: "art-top", image: "assets/p1.png", image_sha256: "samehash" } },
+      { kind: "page", page: { layout: "art-top", image: "assets/p2.png", image_sha256: "samehash" } },
+    ),
+    true,
+  );
+  assert.equal(
+    hasSharedSpreadIllustration(
+      { kind: "page", page: { layout: "art-top", image: "assets/p1.png", image_sha256: "h1" } },
+      { kind: "page", page: { layout: "art-top", image: "assets/p2.png", image_sha256: "h2" } },
+    ),
+    false,
+  );
+  assert.equal(
+    hasSharedSpreadIllustration(
+      { kind: "page", page: { layout: "text-only", image: "assets/s1.png", image_sha256: "aaa" } },
+      { kind: "page", page: { layout: "art-top", image: "assets/s1.png", image_sha256: "aaa" } },
+    ),
+    false,
+  );
 });

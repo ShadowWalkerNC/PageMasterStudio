@@ -133,16 +133,19 @@ export function resolveWordIndexAtCharOffset(
   return null;
 }
 
-export type NarrationTimingMode = "exact" | "sentence-aligned" | "estimated";
+export type NarrationTimingMode = "exact" | "unavailable";
 
 export interface WordTimingCue {
   i: number;
   s: number;
   e: number;
+  word?: string;
+  sourceStart?: number;
+  sourceEnd?: number;
 }
 
 export interface NarrationTimings {
-  mode: NarrationTimingMode;
+  mode: "exact";
   durationMs: number;
   cues: WordTimingCue[];
 }
@@ -157,17 +160,26 @@ export function parseNarrationTimings(raw: string | null | undefined): Narration
       durationMs?: unknown;
       cues?: unknown;
     };
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.cues)) {
+    if (!parsed || typeof parsed !== "object" || parsed.mode !== "exact" || !Array.isArray(parsed.cues)) {
       return null;
     }
-    const mode: NarrationTimingMode =
-      parsed.mode === "exact" || parsed.mode === "sentence-aligned" || parsed.mode === "estimated"
-        ? parsed.mode
-        : "sentence-aligned";
+    const durationMs =
+      typeof parsed.durationMs === "number" && Number.isFinite(parsed.durationMs) && parsed.durationMs > 0
+        ? Math.round(parsed.durationMs)
+        : 0;
+    if (durationMs <= 0) return null;
     const cues: WordTimingCue[] = [];
+    let prevEnd = 0;
     for (const item of parsed.cues) {
       if (!item || typeof item !== "object") return null;
-      const obj = item as { i?: unknown; s?: unknown; e?: unknown };
+      const obj = item as {
+        i?: unknown;
+        s?: unknown;
+        e?: unknown;
+        word?: unknown;
+        sourceStart?: unknown;
+        sourceEnd?: unknown;
+      };
       if (
         typeof obj.i !== "number" ||
         !Number.isFinite(obj.i) ||
@@ -176,45 +188,40 @@ export function parseNarrationTimings(raw: string | null | undefined): Narration
         typeof obj.e !== "number" ||
         !Number.isFinite(obj.e) ||
         obj.i < 0 ||
-        obj.s < 0 ||
-        obj.e < obj.s
+        obj.s < prevEnd ||
+        obj.e <= obj.s ||
+        obj.e > durationMs + 2
       ) {
         return null;
       }
-      cues.push({ i: Math.floor(obj.i), s: Math.floor(obj.s), e: Math.floor(obj.e) });
+      const cue: WordTimingCue = {
+        i: Math.floor(obj.i),
+        s: Math.floor(obj.s),
+        e: Math.floor(obj.e),
+      };
+      if (typeof obj.sourceStart === "number" && typeof obj.sourceEnd === "number") {
+        if (
+          !Number.isFinite(obj.sourceStart) ||
+          !Number.isFinite(obj.sourceEnd) ||
+          obj.sourceStart < 0 ||
+          obj.sourceEnd <= obj.sourceStart
+        ) {
+          return null;
+        }
+        cue.sourceStart = Math.floor(obj.sourceStart);
+        cue.sourceEnd = Math.floor(obj.sourceEnd);
+      }
+      if (typeof obj.word === "string") {
+        cue.word = obj.word;
+      }
+      cues.push(cue);
+      prevEnd = cue.e;
     }
     if (cues.length === 0) return null;
-    cues.sort((a, b) => a.s - b.s || a.i - b.i);
-    const durationMs =
-      typeof parsed.durationMs === "number" && Number.isFinite(parsed.durationMs) && parsed.durationMs > 0
-        ? Math.round(parsed.durationMs)
-        : cues[cues.length - 1].e;
-    return { mode, durationMs, cues };
+    return { mode: "exact", durationMs, cues };
   } catch {
     return null;
   }
-}
-
-export function buildEstimatedWordTimings(words: string[], durationMs: number): NarrationTimings | null {
-  if (!Array.isArray(words) || words.length === 0 || !Number.isFinite(durationMs) || durationMs <= 0) {
-    return null;
-  }
-  const totalMs = Math.max(100, Math.round(durationMs));
-  const weights = words.map((w) => {
-    const alnum = w.replace(/[^a-zA-Z0-9]/g, "").length;
-    const bonus = /[.!?]$/.test(w) ? 2.0 : /[,;:]$/.test(w) ? 1.2 : 0.0;
-    return Math.max(1.5, alnum + bonus);
-  });
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-  const cues: WordTimingCue[] = [];
-  let cursor = 0;
-  for (let i = 0; i < words.length; i += 1) {
-    const s = Math.round(cursor);
-    cursor += (weights[i] / totalWeight) * totalMs;
-    const e = i === words.length - 1 ? totalMs : Math.max(s + 1, Math.round(cursor));
-    cues.push({ i, s, e });
-  }
-  return { mode: "estimated", durationMs: totalMs, cues };
 }
 
 export function resolveWordIndexAtTimeMs(cues: WordTimingCue[], timeMs: number): number | null {

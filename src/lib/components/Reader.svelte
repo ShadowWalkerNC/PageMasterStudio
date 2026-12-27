@@ -8,7 +8,7 @@
   interface Props {
     bookId: string;
     onBack: () => void;
-    onEdit?: () => void;
+    onEdit?: (pageId?: string | null) => void;
   }
 
   let { bookId, onBack, onEdit }: Props = $props();
@@ -51,44 +51,23 @@
   </div>
 {:else if !publication}
   <p>Opening your book&hellip;</p>
+{:else if readerMode === "3d"}
+  <Reader3D
+    {publication}
+    {onBack}
+    onEdit={canEdit ? (pageId) => onEdit?.(pageId ?? publication?.pages[pageIndex - 1]?.id ?? null) : undefined}
+    onSwitchFlat={() => (readerMode = "flat")}
+    initialIndex={pageIndex}
+    onIndexChange={(i) => (pageIndex = i)}
+  />
 {:else}
-  <div class="reader-mode-bar view-toggle" role="group" aria-label="Reader display mode">
-    <button
-      type="button"
-      class="btn btn-secondary btn-compact"
-      class:is-pressed={readerMode === "flat"}
-      aria-pressed={readerMode === "flat"}
-      onclick={() => (readerMode = "flat")}
-    >
-      Quiet Page
-    </button>
-    <button
-      type="button"
-      class="btn btn-secondary btn-compact"
-      class:is-pressed={readerMode === "3d"}
-      aria-pressed={readerMode === "3d"}
-      title="Optional 3D page-flip preview"
-      onclick={() => (readerMode = "3d")}
-    >
-      3D Page-Flip
-    </button>
-  </div>
-  {#if readerMode === "3d"}
-    <Reader3D
-      {publication}
-      {onBack}
-      onEdit={canEdit ? onEdit : undefined}
-      onSwitchFlat={() => (readerMode = "flat")}
-      initialIndex={pageIndex}
-      onIndexChange={(i) => (pageIndex = i)}
-    />
-  {:else}
-    <FlatReader
-      {publication}
-      {onBack}
-      onEdit={canEdit ? onEdit : undefined}
-      initialIndex={pageIndex}
-      onIndexChange={(i) => (pageIndex = i)}
-    />
-  {/if}
+  <FlatReader
+    {publication}
+    {onBack}
+    {readerMode}
+    onModeChange={(m) => (readerMode = m)}
+    onEdit={canEdit ? (pageId) => onEdit?.(pageId ?? null) : undefined}
+    initialIndex={pageIndex}
+    onIndexChange={(i) => (pageIndex = i)}
+  />
 {/if}

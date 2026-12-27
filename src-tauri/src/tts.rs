@@ -1,101 +1,53 @@
-//! Offline local voice synthesis via optional local Kokoro-82M ONNX neural
+//! Offline local voice synthesis via owner-approved local Kokoro-82M ONNX
 //! runtime (`%LOCALAPPDATA%\PageMasterStudio\models\kokoro` or explicit
-//! `PAGEMASTER_KOKORO_DIR`) and Windows built-in SAPI (`System.Speech`).
+//! `PAGEMASTER_KOKORO_DIR`).
+//!
+//! Owner decision (2026-12-27): new voice-over generation uses verified local
+//! Kokoro ONLY with the three tested English voices: Heart, Sarah, and Michael.
+//! No silent fallback to legacy Windows SAPI or cloud services. Existing saved
+//! recordings, backups, and imported audio continue to play unchanged.
 //!
 //! Zero network calls, zero new crates, zero shell interpolation of user text:
-//! text, output path, voice name, and speed/rate are passed strictly via
-//! temporary UTF-8 files and environment variables.
+//! text, output path, voice name, and speed are passed strictly via temporary
+//! UTF-8 files and environment variables.
 
 use crate::db::validate_audio_bytes;
 use crate::richtext::{parse_blocks, Block};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-#[cfg(windows)]
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-const LIST_OFFLINE_VOICES_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-try {
-  [void][System.Reflection.Assembly]::Load('System.Speech, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
-} catch {
-  if ($null -eq [System.Reflection.Assembly]::LoadWithPartialName('System.Speech')) {
-    throw 'Could not load System.Speech assembly.'
-  }
-}
-function Escape-Json([string]$val) {
-  if ($null -eq $val) { return '""' }
-  $sb = [System.Text.StringBuilder]::new($val.Length + 2)
-  [void]$sb.Append('"')
-  for ($i = 0; $i -lt $val.Length; $i++) {
-    $ch = $val[$i]
-    $code = [int][char]$ch
-    if ($ch -eq '"') { [void]$sb.Append('\"') }
-    elseif ($ch -eq '\') { [void]$sb.Append('\\') }
-    elseif ($code -eq 8) { [void]$sb.Append('\b') }
-    elseif ($code -eq 9) { [void]$sb.Append('\t') }
-    elseif ($code -eq 10) { [void]$sb.Append('\n') }
-    elseif ($code -eq 12) { [void]$sb.Append('\f') }
-    elseif ($code -eq 13) { [void]$sb.Append('\r') }
-    elseif ($code -lt 32) { [void]$sb.Append('\u' + $code.ToString('x4')) }
-    else { [void]$sb.Append($ch) }
-  }
-  [void]$sb.Append('"')
-  return $sb.ToString()
-}
-$s = [System.Speech.Synthesis.SpeechSynthesizer]::new()
-try {
-  $items = [System.Collections.Generic.List[string]]::new()
-  foreach ($v in $s.GetInstalledVoices()) {
-    if ($v.Enabled) {
-      $n = Escape-Json([string]$v.VoiceInfo.Name)
-      $c = Escape-Json([string]$v.VoiceInfo.Culture.Name)
-      $g = Escape-Json([string]$v.VoiceInfo.Gender.ToString())
-      $items.Add('{"name":' + $n + ',"culture":' + $c + ',"gender":' + $g + '}')
-    }
-  }
-  [Console]::Out.WriteLine('[' + [string]::Join(',', $items) + ']')
-} finally {
-  $s.Dispose()
-}"#;
-
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-const SYNTHESIZE_WAV_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-try {
-  [void][System.Reflection.Assembly]::Load('System.Speech, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
-} catch {
-  if ($null -eq [System.Reflection.Assembly]::LoadWithPartialName('System.Speech')) {
-    throw 'Could not load System.Speech assembly.'
-  }
-}
-$textPath = $env:PAGEMASTER_TTS_TEXT_FILE
-$outPath = $env:PAGEMASTER_TTS_OUT_FILE
-$voice = $env:PAGEMASTER_TTS_VOICE
-$rate = [int]$env:PAGEMASTER_TTS_RATE
-$text = [System.IO.File]::ReadAllText($textPath, [System.Text.Encoding]::UTF8)
-$s = [System.Speech.Synthesis.SpeechSynthesizer]::new()
-try {
-  if (-not [string]::IsNullOrWhiteSpace($voice)) {
-    $s.SelectVoice($voice)
-  }
-  $s.Rate = $rate
-  $s.SetOutputToWaveFile($outPath)
-  $s.Speak($text)
-  $s.SetOutputToNull()
-} finally {
-  $s.Dispose()
-}"#;
+const KOKORO_RUNNER_SCRIPT: &str = include_str!("../scripts/kokoro_synth.py");
 
 pub const KOKORO_VOICE_PREFIX: &str = "kokoro:";
 pub const ENGINE_KOKORO_LOCAL: &str = "kokoro-local";
-pub const ENGINE_WINDOWS_SAPI: &str = "windows-sapi";
+pub const DEFAULT_KOKORO_VOICE: &str = "kokoro:af_heart";
+pub const PREVIEW_SAMPLE_TEXT: &str = "The warm lantern shines beside the quiet garden gate.";
+pub const MAX_TIMINGS_JSON_BYTES: usize = 64 * 1024;
 
-fn default_sapi_engine() -> String {
-    ENGINE_WINDOWS_SAPI.to_string()
+/// Official pinned SHA-256 hashes verified against local/pilot assets (Apache 2.0).
+pub const PINNED_VOICES_SHA256: &str =
+    "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d";
+pub const PINNED_MODEL_FP32_SHA256: &str =
+    "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a";
+pub const PINNED_MODEL_INT8_SHA256: &str =
+    "6e742170d309016e5891a994e1ce1559c702A2CCD0075E67EF7157974F6406CB";
+
+/// Canonical owner-approved English voices (Heart, Sarah, Michael).
+const APPROVED_KOKORO_VOICES: [(&str, &str, &str, &str); 3] = [
+    ("af_heart", "en-US", "Female", "Kokoro · Heart (Warm Female)"),
+    ("af_sarah", "en-US", "Female", "Kokoro · Sarah (Clear Female)"),
+    ("am_michael", "en-US", "Male", "Kokoro · Michael (Warm Male)"),
+];
+
+fn default_kokoro_engine() -> String {
+    ENGINE_KOKORO_LOCAL.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -103,7 +55,7 @@ pub struct OfflineVoice {
     pub name: String,
     pub culture: String,
     pub gender: String,
-    #[serde(default = "default_sapi_engine")]
+    #[serde(default = "default_kokoro_engine")]
     pub engine: String,
     #[serde(default)]
     pub label: String,
@@ -112,13 +64,85 @@ pub struct OfflineVoice {
 #[derive(Debug, Clone, PartialEq)]
 struct KokoroRuntime {
     python_exe: PathBuf,
-    runner_script: PathBuf,
     model_path: PathBuf,
     voices_path: PathBuf,
+    supports_duration_outputs: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HashCacheKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+static SHA_CACHE: OnceLock<Mutex<HashMap<HashCacheKey, String>>> = OnceLock::new();
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn sha256_hex_file_cached(path: &Path) -> Result<String, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Could not read Kokoro asset metadata ({}): {e}", path.display()))?;
+    let key = HashCacheKey {
+        path: path.to_path_buf(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    };
+    let cache = SHA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("Could not open Kokoro asset ({}): {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read Kokoro asset ({}): {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, digest.clone());
+    }
+    Ok(digest)
+}
+
+fn verify_pinned_file_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<(), String> {
+    let actual = sha256_hex_file_cached(path)?;
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        return Err(format!(
+            "Local Kokoro {label} failed SHA-256 verification ({}). Expected pinned official asset; refusing to run unverified weights.",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 pub fn is_kokoro_voice(voice_name: Option<&str>) -> bool {
     voice_name.is_some_and(|v| v.starts_with(KOKORO_VOICE_PREFIX))
+}
+
+pub fn is_approved_kokoro_voice(voice_name: &str) -> bool {
+    validate_kokoro_voice_id(voice_name).is_ok()
 }
 
 pub fn kokoro_rate_to_speed(rate: i32) -> f32 {
@@ -126,19 +150,33 @@ pub fn kokoro_rate_to_speed(rate: i32) -> f32 {
     1.0 + (clamped as f32 * 0.05)
 }
 
-fn validate_kokoro_voice_id(voice_name: &str) -> Result<&str, String> {
+/// Strictly accept ONLY the three owner-approved English Kokoro voice IDs:
+/// `kokoro:af_heart`, `kokoro:af_sarah`, and `kokoro:am_michael`.
+pub fn validate_kokoro_voice_id(voice_name: &str) -> Result<&str, String> {
     let id = voice_name
         .strip_prefix(KOKORO_VOICE_PREFIX)
-        .ok_or_else(|| "Invalid Kokoro voice identifier.".to_string())?;
-    if id.is_empty()
-        || id.len() > 32
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err("Invalid Kokoro voice identifier.".to_string());
+        .ok_or_else(|| {
+            "New narration generation requires local Kokoro (Heart, Sarah, or Michael). Legacy Windows voices are disabled for new generation.".to_string()
+        })?;
+    if !APPROVED_KOKORO_VOICES.iter().any(|(vid, _, _, _)| *vid == id) {
+        return Err(format!(
+            "Voice '{voice_name}' is not enabled for narration. Choose Heart, Sarah, or Michael."
+        ));
     }
     Ok(id)
+}
+
+fn normalize_requested_voice(voice_name: Option<&str>) -> Result<&str, String> {
+    match voice_name.map(str::trim).filter(|s| !s.is_empty()) {
+        None => validate_kokoro_voice_id(DEFAULT_KOKORO_VOICE),
+        Some(v) => validate_kokoro_voice_id(v),
+    }
+}
+
+fn unavailable_message(detail: &str) -> String {
+    format!(
+        "Local Kokoro voice-over is unavailable: {detail}. Install verified Kokoro model assets in %LOCALAPPDATA%\\PageMasterStudio\\models\\kokoro (or set PAGEMASTER_KOKORO_DIR). Existing recordings, Record, and Import Audio remain available."
+    )
 }
 
 #[cfg(windows)]
@@ -189,13 +227,11 @@ fn resolve_kokoro_dir_from(
         return Ok(None);
     }
     if !is_local_absolute_dir(&dir) {
-        return Ok(None);
+        return Err("Default Kokoro model directory is not a valid local path.".into());
     }
-    if crate::reject_reparse_or_file_chain(&dir, "Kokoro model directory").is_err() {
-        return Ok(None);
-    }
+    crate::reject_reparse_or_file_chain(&dir, "Kokoro model directory")?;
     if !dir.is_dir() {
-        return Ok(None);
+        return Err("Default Kokoro model path is not a directory.".into());
     }
     Ok(Some(dir))
 }
@@ -203,57 +239,75 @@ fn resolve_kokoro_dir_from(
 #[cfg(windows)]
 fn kokoro_runtime_from_dir(dir: &Path) -> Result<KokoroRuntime, String> {
     let python_exe = dir.join("venv").join("Scripts").join("python.exe");
-    let runner_script = dir.join("kokoro_synth.py");
     let voices_path = dir.join("voices-v1.0.bin");
-    let int8_model = dir.join("kokoro-v1.0.int8.onnx");
     let full_model = dir.join("kokoro-v1.0.onnx");
-    let model_path = if int8_model.is_file() {
-        int8_model
-    } else if full_model.is_file() {
-        full_model
-    } else {
-        return Err(
-            "Local Kokoro model file is missing (expected kokoro-v1.0.int8.onnx or kokoro-v1.0.onnx)."
-                .into(),
-        );
-    };
+    let int8_model = dir.join("kokoro-v1.0.int8.onnx");
+
     if !python_exe.is_file() {
-        return Err("Local Kokoro Python environment is missing (venv\\Scripts\\python.exe).".into());
-    }
-    if !runner_script.is_file() {
-        return Err("Local Kokoro helper script is missing (kokoro_synth.py).".into());
+        return Err(
+            "Local Kokoro Python environment is missing (venv\\Scripts\\python.exe).".into(),
+        );
     }
     if !voices_path.is_file() {
         return Err("Local Kokoro voices file is missing (voices-v1.0.bin).".into());
     }
+    let (model_path, expected_model_sha, supports_duration_outputs) = if full_model.is_file() {
+        (full_model, PINNED_MODEL_FP32_SHA256, true)
+    } else if int8_model.is_file() {
+        (int8_model, PINNED_MODEL_INT8_SHA256, false)
+    } else {
+        return Err(
+            "Local Kokoro model file is missing (expected kokoro-v1.0.onnx or kokoro-v1.0.int8.onnx)."
+                .into(),
+        );
+    };
+
+    verify_pinned_file_sha256(&model_path, expected_model_sha, "model weights")?;
+    verify_pinned_file_sha256(&voices_path, PINNED_VOICES_SHA256, "voices-v1.0.bin")?;
+
     Ok(KokoroRuntime {
         python_exe,
-        runner_script,
         model_path,
         voices_path,
+        supports_duration_outputs,
     })
 }
 
 #[cfg(windows)]
-fn resolve_kokoro_runtime() -> Result<Option<KokoroRuntime>, String> {
+fn resolve_kokoro_runtime() -> Result<KokoroRuntime, String> {
     let explicit = std::env::var("PAGEMASTER_KOKORO_DIR").ok();
     let local_app_data = std::env::var("LOCALAPPDATA").ok();
-    let Some(dir) = resolve_kokoro_dir_from(explicit.as_deref(), local_app_data.as_deref())? else {
-        return Ok(None);
+    let Some(dir) = resolve_kokoro_dir_from(explicit.as_deref(), local_app_data.as_deref())
+        .map_err(|e| unavailable_message(&e))?
+    else {
+        return Err(unavailable_message(
+            "model directory not found",
+        ));
     };
-    if explicit.is_some() {
-        return kokoro_runtime_from_dir(&dir).map(Some);
-    }
-    Ok(kokoro_runtime_from_dir(&dir).ok())
+    kokoro_runtime_from_dir(&dir).map_err(|e| unavailable_message(&e))
 }
 
 #[cfg(windows)]
-fn hidden_kokoro_command(runtime: &KokoroRuntime) -> std::process::Command {
+fn write_temp_runner(scratch_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let temp_base = match scratch_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::temp_dir(),
+    };
+    fs::create_dir_all(&temp_base)
+        .map_err(|e| format!("Could not prepare temporary narration folder: {e}"))?;
+    let runner = temp_base.join(format!("pagemaster-kokoro-runner-{}.py", uuid::Uuid::new_v4()));
+    fs::write(&runner, KOKORO_RUNNER_SCRIPT.as_bytes())
+        .map_err(|e| format!("Could not write temporary Kokoro runner: {e}"))?;
+    Ok(runner)
+}
+
+#[cfg(windows)]
+fn hidden_kokoro_command(runtime: &KokoroRuntime, runner_script: &Path) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new(&runtime.python_exe);
     cmd.args(["-P", "-B"])
-        .arg(&runtime.runner_script)
+        .arg(runner_script)
         .env("PAGEMASTER_KOKORO_MODEL", &runtime.model_path)
         .env("PAGEMASTER_KOKORO_VOICES", &runtime.voices_path)
         .stdin(std::process::Stdio::null())
@@ -261,54 +315,154 @@ fn hidden_kokoro_command(runtime: &KokoroRuntime) -> std::process::Command {
     cmd
 }
 
+/// Parse UTF-8 JSON emitted by `--list-voices` and filter strictly to the three
+/// owner-approved English voices in canonical order (Heart, Sarah, Michael).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn parse_approved_kokoro_voices_stdout(stdout: &[u8]) -> Result<Vec<OfflineVoice>, String> {
+    let text = std::str::from_utf8(stdout)
+        .map_err(|e| format!("Could not decode Kokoro voice list as UTF-8: {e}"))?;
+    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let trimmed = without_bom.trim();
+    if trimmed.is_empty() {
+        return Err("Local Kokoro voice query exited without output.".into());
+    }
+    let raw_list: Vec<OfflineVoice> = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Could not parse Kokoro voice list: {e}"))?;
+    let mut ordered = Vec::with_capacity(3);
+    for (vid, culture, gender, label) in APPROVED_KOKORO_VOICES {
+        let full = format!("{KOKORO_VOICE_PREFIX}{vid}");
+        if raw_list.iter().any(|v| v.name == full) {
+            ordered.push(OfflineVoice {
+                name: full,
+                culture: culture.to_string(),
+                gender: gender.to_string(),
+                engine: ENGINE_KOKORO_LOCAL.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    Ok(ordered)
+}
+
 #[cfg(windows)]
 fn list_kokoro_voices(runtime: &KokoroRuntime) -> Result<Vec<OfflineVoice>, String> {
-    let output = hidden_kokoro_command(runtime)
+    let runner = write_temp_runner(None)?;
+    let output = hidden_kokoro_command(runtime, &runner)
         .arg("--list-voices")
-        .output()
-        .map_err(|e| format!("Could not query local Kokoro voices: {e}"))?;
+        .output();
+    let _ = fs::remove_file(&runner);
+    let output = output.map_err(|e| unavailable_message(&format!("Could not query local Kokoro voices: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
+        return Err(unavailable_message(&format!(
             "Local Kokoro voice query failed: {}",
             stderr.trim()
-        ));
+        )));
     }
-    let mut voices = parse_offline_voices_stdout(&output.stdout)?;
-    for v in &mut voices {
-        if v.engine.is_empty() || v.engine == ENGINE_WINDOWS_SAPI {
-            v.engine = ENGINE_KOKORO_LOCAL.to_string();
-        }
+    let voices = parse_approved_kokoro_voices_stdout(&output.stdout)?;
+    if voices.is_empty() {
+        return Err(unavailable_message(
+            "Approved voices (Heart, Sarah, Michael) were not found in voices-v1.0.bin",
+        ));
     }
     Ok(voices)
 }
 
-pub const MAX_TIMINGS_JSON_BYTES: usize = 64 * 1024;
-
-#[cfg(windows)]
-fn read_validated_timings_json(path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(path).ok()?;
-    let trimmed = raw.trim();
+/// Strictly validate exact word timings emitted by `kokoro_synth.py`.
+/// Rejects guessed modes ("estimated", "sentence-aligned"), unavailable markers,
+/// stale text/audio hashes, mismatched voice or sample rate, out-of-bounds or
+/// non-monotonic timestamps, and bad UTF-8 source offsets.
+pub fn validate_exact_timings_json(
+    raw_json: &str,
+    spoken_text: &str,
+    wav_bytes: &[u8],
+    voice_id: &str,
+) -> Option<String> {
+    let trimmed = raw_json.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_TIMINGS_JSON_BYTES {
         return None;
     }
     let parsed: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    if !parsed.is_object() || !parsed.get("cues").is_some_and(|v| v.is_array()) {
+    let obj = parsed.as_object()?;
+    if obj.get("mode")?.as_str()? != "exact" {
         return None;
+    }
+    if obj.get("voice")?.as_str()? != voice_id {
+        return None;
+    }
+    let sample_rate = obj.get("sampleRate")?.as_u64()?;
+    if sample_rate != 24_000 {
+        return None;
+    }
+    let expected_text_sha = sha256_hex_bytes(spoken_text.as_bytes());
+    let expected_audio_sha = sha256_hex_bytes(wav_bytes);
+    if obj.get("textSha256")?.as_str()? != expected_text_sha {
+        return None;
+    }
+    if obj.get("audioSha256")?.as_str()? != expected_audio_sha {
+        return None;
+    }
+    let duration_ms = obj.get("durationMs")?.as_u64()?;
+    if duration_ms == 0 {
+        return None;
+    }
+    let cues = obj.get("cues")?.as_array()?;
+    if cues.is_empty() {
+        return None;
+    }
+
+    let mut prev_end_ms: u64 = 0;
+    let mut prev_src_end: usize = 0;
+    for (expected_idx, item) in cues.iter().enumerate() {
+        let cue = item.as_object()?;
+        if cue.get("i")?.as_u64()? != expected_idx as u64 {
+            return None;
+        }
+        let word = cue.get("word")?.as_str()?;
+        let src_start = cue.get("sourceStart")?.as_u64()? as usize;
+        let src_end = cue.get("sourceEnd")?.as_u64()? as usize;
+        if src_start < prev_src_end || src_end <= src_start || src_end > spoken_text.len() {
+            return None;
+        }
+        if !spoken_text.is_char_boundary(src_start) || !spoken_text.is_char_boundary(src_end) {
+            return None;
+        }
+        if &spoken_text[src_start..src_end] != word {
+            return None;
+        }
+        let s_ms = cue.get("s")?.as_u64()?;
+        let e_ms = cue.get("e")?.as_u64()?;
+        if s_ms < prev_end_ms || e_ms <= s_ms || e_ms > duration_ms + 2 {
+            return None;
+        }
+        prev_end_ms = e_ms;
+        prev_src_end = src_end;
     }
     Some(trimmed.to_string())
 }
 
 #[cfg(windows)]
+fn read_validated_exact_timings(
+    path: &Path,
+    spoken_text: &str,
+    wav_bytes: &[u8],
+    voice_id: &str,
+) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    validate_exact_timings_json(&raw, spoken_text, wav_bytes, voice_id)
+}
+
+#[cfg(windows)]
 fn synthesize_kokoro_with_runtime(
     runtime: &KokoroRuntime,
+    runner_script: &Path,
     raw_text: &str,
-    voice_name: &str,
+    voice_name: Option<&str>,
     rate: i32,
     out_path: &Path,
     scratch_dir: Option<&Path>,
 ) -> Result<Option<String>, String> {
-    let voice_id = validate_kokoro_voice_id(voice_name)?;
+    let voice_id = normalize_requested_voice(voice_name)?;
     let spoken = story_to_spoken_text(raw_text);
     if spoken.trim().is_empty() {
         return Err("This page has no story text to narrate.".into());
@@ -318,13 +472,15 @@ fn synthesize_kokoro_with_runtime(
         Some(dir) => dir.to_path_buf(),
         None => std::env::temp_dir(),
     };
+    fs::create_dir_all(&temp_base)
+        .map_err(|e| format!("Could not prepare temporary narration folder: {e}"))?;
     let nonce = uuid::Uuid::new_v4();
     let text_file = temp_base.join(format!("pagemaster-kokoro-{nonce}.txt"));
     let timings_file = temp_base.join(format!("pagemaster-kokoro-{nonce}.timings.json"));
     fs::write(&text_file, spoken.as_bytes())
         .map_err(|e| format!("Could not prepare temporary narration text: {e}"))?;
 
-    let output = hidden_kokoro_command(runtime)
+    let output = hidden_kokoro_command(runtime, runner_script)
         .env("PAGEMASTER_TTS_TEXT_FILE", &text_file)
         .env("PAGEMASTER_TTS_OUT_FILE", out_path)
         .env("PAGEMASTER_TTS_TIMINGS_FILE", &timings_file)
@@ -348,7 +504,11 @@ fn synthesize_kokoro_with_runtime(
         let _ = fs::remove_file(&timings_file);
         return Err(e);
     }
-    let timings_json = read_validated_timings_json(&timings_file);
+    let timings_json = if runtime.supports_duration_outputs {
+        read_validated_exact_timings(&timings_file, &spoken, &wav_bytes, voice_id)
+    } else {
+        None
+    };
     let _ = fs::remove_file(&timings_file);
     Ok(timings_json)
 }
@@ -374,167 +534,64 @@ pub fn story_to_spoken_text(raw: &str) -> String {
     paragraphs.join("\n\n")
 }
 
-/// Resolve the OS-supplied system directory, never PATH or an inherited
-/// SystemRoot. A missing or invalid directory fails closed.
-#[cfg(windows)]
-fn windows_system_directory() -> Result<PathBuf, String> {
-    use std::os::windows::ffi::OsStringExt;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
-    }
-    let mut buffer = vec![0u16; 32768];
-    // The buffer is writable for its entire passed length; the returned
-    // count excludes the terminal NUL on success.
-    let count = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
-    if count == 0 || count as usize >= buffer.len() {
-        return Err("Could not resolve the Windows system directory for offline voices.".into());
-    }
-    Ok(PathBuf::from(std::ffi::OsString::from_wide(
-        &buffer[..count as usize],
-    )))
-}
-
-#[cfg(windows)]
-fn resolve_windows_powershell_paths(system_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
-    use std::path::{Component, Prefix};
-    if !system_dir.is_absolute()
-        || !matches!(system_dir.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
-        || system_dir
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-        || !system_dir
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("System32"))
-    {
-        return Err("Offline voices require the local Windows System32 directory.".into());
-    }
-    let ps_dir = system_dir.join("WindowsPowerShell").join("v1.0");
-    Ok((ps_dir.join("powershell.exe"), ps_dir.join("Modules")))
-}
-
-#[cfg(windows)]
-fn require_windows_powershell_paths(system_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let (exe, modules) = resolve_windows_powershell_paths(system_dir)?;
-    if !exe.is_file() {
-        return Err(
-            "Windows PowerShell 5.1 is unavailable in System32; offline voices cannot start."
-                .into(),
-        );
-    }
-    if !modules.is_dir() {
-        return Err(
-            "Windows PowerShell system modules are unavailable; offline voices cannot start."
-                .into(),
-        );
-    }
-    Ok((exe, modules))
-}
-
-/// Encode a PowerShell script as UTF-16LE base64 for `-EncodedCommand` so
-/// multiline scripts and embedded quotes never depend on command-line escaping.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn encode_powershell_utf16le_base64(script: &str) -> String {
-    let mut utf16_le = Vec::with_capacity(script.len() * 2);
-    for unit in script.encode_utf16() {
-        utf16_le.extend_from_slice(&unit.to_le_bytes());
-    }
-    BASE64_STANDARD.encode(&utf16_le)
-}
-
-/// Parse UTF-8 JSON emitted by `LIST_OFFLINE_VOICES_SCRIPT`.
-/// Fails closed on non-UTF-8 bytes or empty output so silent host failures are
-/// never misreported as "0 installed voices".
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn parse_offline_voices_stdout(stdout: &[u8]) -> Result<Vec<OfflineVoice>, String> {
-    let text = std::str::from_utf8(stdout)
-        .map_err(|e| format!("Could not decode offline voice list as UTF-8: {e}"))?;
-    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let trimmed = without_bom.trim();
-    if trimmed.is_empty() {
-        return Err(
-            "Offline Windows voice query exited without output. Check whether Windows PowerShell / System.Speech is blocked by the current execution context."
-                .into(),
-        );
-    }
-    if trimmed == "[]" {
-        return Ok(Vec::new());
-    }
-    if trimmed.starts_with('{') {
-        let one: OfflineVoice = serde_json::from_str(trimmed)
-            .map_err(|e| format!("Could not parse offline voice list: {e}"))?;
-        return Ok(vec![one]);
-    }
-    serde_json::from_str(trimmed).map_err(|e| format!("Could not parse offline voice list: {e}"))
-}
-
-#[cfg(windows)]
-fn hidden_powershell() -> Result<std::process::Command, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let (exe, modules) = require_windows_powershell_paths(&windows_system_directory()?)?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.env("PSModulePath", modules);
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-InputFormat",
-        "None",
-        "-WindowStyle",
-        "Hidden",
-    ])
-    .stdin(std::process::Stdio::null())
-    .creation_flags(CREATE_NO_WINDOW);
-    Ok(cmd)
-}
-
-#[cfg(windows)]
-fn list_sapi_voices() -> Result<Vec<OfflineVoice>, String> {
-    let encoded = encode_powershell_utf16le_base64(LIST_OFFLINE_VOICES_SCRIPT);
-    let output = hidden_powershell()?
-        .args(["-EncodedCommand", &encoded])
-        .output()
-        .map_err(|e| format!("Could not query offline Windows voices: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        if detail.is_empty() {
-            return Err(format!(
-                "Could not list offline voices (exit status: {}).",
-                output.status
-            ));
-        }
-        return Err(format!("Could not list offline voices: {detail}"));
-    }
-    parse_offline_voices_stdout(&output.stdout)
-}
-
+/// List available verified local Kokoro voices (Heart, Sarah, Michael).
+/// Fails closed if local Kokoro runtime or pinned assets are missing or unverified.
+/// Never falls back to legacy Windows SAPI or cloud services.
 #[cfg(windows)]
 pub fn list_offline_voices() -> Result<Vec<OfflineVoice>, String> {
-    let explicit_kokoro = std::env::var("PAGEMASTER_KOKORO_DIR").is_ok();
-    let mut all_voices = Vec::new();
-    match resolve_kokoro_runtime() {
-        Ok(Some(rt)) => match list_kokoro_voices(&rt) {
-            Ok(mut kv) => all_voices.append(&mut kv),
-            Err(e) if explicit_kokoro => return Err(e),
-            Err(_) => {}
-        },
-        Ok(None) => {}
-        Err(e) if explicit_kokoro => return Err(e),
-        Err(_) => {}
-    }
-
-    match list_sapi_voices() {
-        Ok(mut sv) => all_voices.append(&mut sv),
-        Err(e) if all_voices.is_empty() => return Err(e),
-        Err(_) => {}
-    }
-    Ok(all_voices)
+    let rt = resolve_kokoro_runtime()?;
+    list_kokoro_voices(&rt)
 }
 
 #[cfg(not(windows))]
 pub fn list_offline_voices() -> Result<Vec<OfflineVoice>, String> {
-    Ok(Vec::new())
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
+}
+
+/// Synthesize a generic fictional preview sample for the selected Kokoro voice
+/// and return a `data:audio/wav;base64,...` URI without touching any book or DB row.
+#[cfg(windows)]
+pub fn synthesize_preview_data_uri(
+    voice_name: Option<&str>,
+    rate: i32,
+    scratch_dir: Option<&Path>,
+) -> Result<String, String> {
+    let _ = normalize_requested_voice(voice_name)?;
+    let rt = resolve_kokoro_runtime()?;
+    let runner = write_temp_runner(scratch_dir)?;
+    let temp_base = match scratch_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::temp_dir(),
+    };
+    let out_wav = temp_base.join(format!("pagemaster-kokoro-preview-{}.wav", uuid::Uuid::new_v4()));
+    let res = synthesize_kokoro_with_runtime(
+        &rt,
+        &runner,
+        PREVIEW_SAMPLE_TEXT,
+        voice_name,
+        rate,
+        &out_wav,
+        scratch_dir,
+    );
+    let _ = fs::remove_file(&runner);
+    if let Err(e) = res {
+        let _ = fs::remove_file(&out_wav);
+        return Err(e);
+    }
+    let wav_bytes =
+        fs::read(&out_wav).map_err(|e| format!("Could not read preview audio file: {e}"))?;
+    let _ = fs::remove_file(&out_wav);
+    let (_, mime) = validate_audio_bytes(&wav_bytes)?;
+    Ok(format!("data:{mime};base64,{}", BASE64_STANDARD.encode(&wav_bytes)))
+}
+
+#[cfg(not(windows))]
+pub fn synthesize_preview_data_uri(
+    _voice_name: Option<&str>,
+    _rate: i32,
+    _scratch_dir: Option<&Path>,
+) -> Result<String, String> {
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
 }
 
 #[cfg(windows)]
@@ -569,53 +626,20 @@ pub fn synthesize_to_wav_with_timings_in_dir(
     out_path: &Path,
     scratch_dir: Option<&Path>,
 ) -> Result<Option<String>, String> {
-    if let Some(voice) = voice_name.filter(|v| is_kokoro_voice(Some(v))) {
-        let rt = resolve_kokoro_runtime()?.ok_or_else(|| {
-            "Local Kokoro neural narration is not installed on this computer. Install the local model or choose a Windows system voice."
-                .to_string()
-        })?;
-        return synthesize_kokoro_with_runtime(&rt, raw_text, voice, rate, out_path, scratch_dir);
-    }
-    let spoken = story_to_spoken_text(raw_text);
-    if spoken.trim().is_empty() {
-        return Err("This page has no story text to narrate.".into());
-    }
-    let clamped_rate = rate.clamp(-4, 4);
-    // Resolve the host before writing private narration text.
-    let mut cmd = hidden_powershell()?;
-
-    let temp_base = match scratch_dir {
-        Some(dir) => dir.to_path_buf(),
-        None => std::env::temp_dir(),
-    };
-    let text_file = temp_base.join(format!("pagemaster-tts-{}.txt", uuid::Uuid::new_v4()));
-    fs::write(&text_file, spoken.as_bytes())
-        .map_err(|e| format!("Could not prepare temporary narration text: {e}"))?;
-
-    let encoded = encode_powershell_utf16le_base64(SYNTHESIZE_WAV_SCRIPT);
-    cmd.args(["-EncodedCommand", &encoded])
-        .env("PAGEMASTER_TTS_TEXT_FILE", &text_file)
-        .env("PAGEMASTER_TTS_OUT_FILE", out_path)
-        .env("PAGEMASTER_TTS_VOICE", voice_name.unwrap_or(""))
-        .env("PAGEMASTER_TTS_RATE", clamped_rate.to_string());
-
-    let output = cmd.output();
-    let _ = fs::remove_file(&text_file);
-
-    let output = output.map_err(|e| format!("Could not run offline voice synthesis: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let _ = fs::remove_file(out_path);
-        return Err(format!("Offline voice synthesis failed: {}", stderr.trim()));
-    }
-
-    let wav_bytes =
-        fs::read(out_path).map_err(|e| format!("Could not read synthesized audio file: {e}"))?;
-    if let Err(e) = validate_audio_bytes(&wav_bytes) {
-        let _ = fs::remove_file(out_path);
-        return Err(e);
-    }
-    Ok(None)
+    let _ = normalize_requested_voice(voice_name)?;
+    let rt = resolve_kokoro_runtime()?;
+    let runner = write_temp_runner(scratch_dir)?;
+    let res = synthesize_kokoro_with_runtime(
+        &rt,
+        &runner,
+        raw_text,
+        voice_name,
+        rate,
+        out_path,
+        scratch_dir,
+    );
+    let _ = fs::remove_file(&runner);
+    res
 }
 
 #[cfg(not(windows))]
@@ -627,7 +651,7 @@ pub fn synthesize_to_wav_with_timings_in_dir(
     _out_path: &Path,
     _scratch_dir: Option<&Path>,
 ) -> Result<Option<String>, String> {
-    Err("Offline built-in voice synthesis is only available on Windows.".into())
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
 }
 
 #[cfg(not(windows))]
@@ -638,7 +662,7 @@ pub fn synthesize_to_wav(
     _rate: i32,
     _out_path: &Path,
 ) -> Result<(), String> {
-    Err("Offline built-in voice synthesis is only available on Windows.".into())
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
 }
 
 #[cfg(not(windows))]
@@ -649,7 +673,7 @@ pub fn synthesize_to_wav_in_dir(
     _out_path: &Path,
     _scratch_dir: Option<&Path>,
 ) -> Result<(), String> {
-    Err("Offline built-in voice synthesis is only available on Windows.".into())
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
 }
 
 #[cfg(test)]
@@ -666,196 +690,138 @@ mod tests {
     }
 
     #[test]
-    fn parse_offline_voices_stdout_rejects_empty_output() {
-        assert!(parse_offline_voices_stdout(b"").is_err());
-        assert!(parse_offline_voices_stdout(b"   \r\n\t").is_err());
-    }
-
-    #[test]
-    fn parse_offline_voices_stdout_accepts_explicit_empty_array() {
-        let parsed = parse_offline_voices_stdout(b"[]\r\n").expect("explicit empty array");
-        assert!(parsed.is_empty());
-    }
-
-    #[test]
-    fn parse_offline_voices_stdout_accepts_array_and_single_object_with_utf8_and_bom() {
-        let arr = "\u{feff}[{\"name\":\"Microsoft Ra\u{00fa}l Desktop\",\"culture\":\"es-MX\",\"gender\":\"Male\"},{\"name\":\"Microsoft Zira Desktop\",\"culture\":\"en-US\",\"gender\":\"Female\"}]\r\n";
-        let voices = parse_offline_voices_stdout(arr.as_bytes()).expect("array with BOM & UTF-8");
-        assert_eq!(voices.len(), 2);
-        assert_eq!(voices[0].name, "Microsoft Ra\u{00fa}l Desktop");
-        assert_eq!(voices[1].name, "Microsoft Zira Desktop");
-
-        let single = br#"{"name":"Microsoft David Desktop","culture":"en-US","gender":"Male"}"#;
-        let one = parse_offline_voices_stdout(single).expect("single voice object");
-        assert_eq!(one.len(), 1);
-        assert_eq!(one[0].name, "Microsoft David Desktop");
-    }
-
-    #[test]
-    fn parse_offline_voices_stdout_rejects_non_utf8_cp437_bytes() {
-        let bad_cp437 = b"[{\"name\":\"Microsoft Ra\xa3l Desktop\",\"culture\":\"es-MX\",\"gender\":\"Male\"}]\r\n";
-        let err = parse_offline_voices_stdout(bad_cp437).expect_err("must reject CP437 bytes");
-        assert!(err.contains("UTF-8"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn resolve_windows_powershell_paths_pins_system32_exe_and_modules() {
-        let system_dir = Path::new("C:\\Windows\\System32");
-        let (exe, mods) = resolve_windows_powershell_paths(system_dir).expect("local System32");
-        let ps = system_dir.join("WindowsPowerShell").join("v1.0");
-        assert_eq!(exe, ps.join("powershell.exe"));
-        assert_eq!(mods, ps.join("Modules"));
-        for invalid in [
-            "",
-            "System32",
-            "C:System32",
-            "\\\\server\\share\\System32",
-            "C:\\Windows\\Other",
-            "C:\\Windows\\Other\\..\\System32",
-        ] {
-            assert!(resolve_windows_powershell_paths(Path::new(invalid)).is_err());
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn missing_windows_powershell_exe_or_modules_is_an_error() {
-        let root =
-            std::env::temp_dir().join(format!("pagemaster-tts-path-test-{}", uuid::Uuid::new_v4()));
-        let system_dir = root.join("System32");
-        let (exe, modules) = resolve_windows_powershell_paths(&system_dir).expect("test path");
-        assert!(require_windows_powershell_paths(&system_dir)
-            .unwrap_err()
-            .contains("PowerShell 5.1"));
-        fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        fs::write(&exe, b"test fixture; never executed").unwrap();
-        assert!(require_windows_powershell_paths(&system_dir)
-            .unwrap_err()
-            .contains("system modules"));
-        fs::create_dir(&modules).unwrap();
-        assert_eq!(
-            require_windows_powershell_paths(&system_dir).unwrap(),
-            (exe.clone(), modules.clone())
-        );
-        fs::remove_file(exe).unwrap();
-        fs::remove_dir(modules).unwrap();
-        fs::remove_dir(system_dir.join("WindowsPowerShell").join("v1.0")).unwrap();
-        fs::remove_dir(system_dir.join("WindowsPowerShell")).unwrap();
-        fs::remove_dir(system_dir).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn hidden_powershell_uses_os_system_directory_and_explicit_modules() {
-        let system_dir = windows_system_directory().expect("Windows system directory");
-        let (exe, modules) =
-            require_windows_powershell_paths(&system_dir).expect("system PowerShell");
-        let cmd = hidden_powershell().expect("configured command");
-        assert_eq!(cmd.get_program(), exe.as_os_str());
-        assert_eq!(
-            cmd.get_envs()
-                .find(|(key, _)| *key == "PSModulePath")
-                .and_then(|(_, value)| value),
-            Some(modules.as_os_str())
-        );
-    }
-
-    #[test]
-    fn encode_powershell_utf16le_base64_matches_known_utf16le_vector() {
-        // "ok" in UTF-16LE is [0x6f, 0x00, 0x6b, 0x00] -> Base64 "bwBrAA=="
-        assert_eq!(encode_powershell_utf16le_base64("ok"), "bwBrAA==");
-    }
-
-    #[test]
-    fn scripts_avoid_utility_module_autoload_and_enforce_stop() {
-        for script in [LIST_OFFLINE_VOICES_SCRIPT, SYNTHESIZE_WAV_SCRIPT] {
-            assert!(script.contains("$ErrorActionPreference = 'Stop'"));
-            assert!(script.contains("$ProgressPreference = 'SilentlyContinue'"));
-            assert!(script.contains("System.Speech"));
-            assert!(!script.contains("Add-Type"));
-            assert!(!script.contains("ConvertTo-Json"));
-            assert!(!script.contains("Where-Object"));
-            assert!(!script.contains("ForEach-Object"));
-            assert!(!script.contains("Write-Output"));
-        }
-        assert!(LIST_OFFLINE_VOICES_SCRIPT.contains("UTF8Encoding"));
-        assert!(LIST_OFFLINE_VOICES_SCRIPT.contains("[Console]::Out.WriteLine"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn list_offline_voices_returns_windows_voices() {
-        let voices = list_offline_voices().expect("list voices");
-        assert!(
-            !voices.is_empty(),
-            "expected at least one built-in Windows voice"
-        );
-        assert!(voices.iter().all(|v| !v.name.is_empty()));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn synthesizes_valid_wav_offline() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("sample.wav");
-        synthesize_to_wav("# Hello\n**Brave** little fox.", None, 0, &out).expect("synthesize wav");
-        let bytes = fs::read(&out).unwrap();
-        assert!(bytes.len() > 44);
-        assert_eq!(&bytes[0..4], b"RIFF");
-        assert_eq!(&bytes[8..12], b"WAVE");
-        let (ext, mime) = validate_audio_bytes(&bytes).unwrap();
-        assert_eq!(ext, "wav");
-        assert_eq!(mime, "audio/wav");
-    }
-
-    #[test]
-    fn kokoro_voice_prefix_and_rate_to_speed_mapping() {
-        assert!(is_kokoro_voice(Some("kokoro:af_heart")));
-        assert!(!is_kokoro_voice(Some("Microsoft Zira Desktop")));
-        assert!(!is_kokoro_voice(None));
+    fn restricts_generation_strictly_to_heart_sarah_michael_and_rejects_legacy_voices() {
         assert_eq!(validate_kokoro_voice_id("kokoro:af_heart").unwrap(), "af_heart");
-        assert!(validate_kokoro_voice_id("kokoro:../evil").is_err());
-        assert!(validate_kokoro_voice_id("kokoro:").is_err());
-        assert!(validate_kokoro_voice_id("Microsoft David").is_err());
+        assert_eq!(validate_kokoro_voice_id("kokoro:af_sarah").unwrap(), "af_sarah");
+        assert_eq!(validate_kokoro_voice_id("kokoro:am_michael").unwrap(), "am_michael");
+        assert_eq!(normalize_requested_voice(None).unwrap(), "af_heart");
+        assert_eq!(normalize_requested_voice(Some("")).unwrap(), "af_heart");
+        assert_eq!(normalize_requested_voice(Some("  ")).unwrap(), "af_heart");
+
+        // Legacy Windows SAPI voices and unapproved Kokoro voices must fail closed.
+        for rejected in [
+            "Microsoft David Desktop",
+            "Microsoft Zira Desktop",
+            "kokoro:af_bella",
+            "kokoro:af_nicole",
+            "kokoro:bf_emma",
+            "kokoro:bm_george",
+            "kokoro:../evil",
+            "kokoro:",
+        ] {
+            assert!(
+                validate_kokoro_voice_id(rejected).is_err(),
+                "expected rejection for {rejected:?}"
+            );
+        }
         assert!((kokoro_rate_to_speed(-10) - 0.80).abs() < 0.001);
-        assert!((kokoro_rate_to_speed(-2) - 0.90).abs() < 0.001);
         assert!((kokoro_rate_to_speed(0) - 1.00).abs() < 0.001);
-        assert!((kokoro_rate_to_speed(2) - 1.10).abs() < 0.001);
         assert!((kokoro_rate_to_speed(10) - 1.20).abs() < 0.001);
     }
 
+    #[test]
+    fn parse_approved_kokoro_voices_filters_to_canonical_three_in_order() {
+        let raw = r#"[
+            {"name":"kokoro:bm_george","culture":"en-GB","gender":"Male","engine":"kokoro-local","label":"George"},
+            {"name":"kokoro:am_michael","culture":"en-US","gender":"Male","engine":"kokoro-local","label":"Michael"},
+            {"name":"kokoro:af_bella","culture":"en-US","gender":"Female","engine":"kokoro-local","label":"Bella"},
+            {"name":"kokoro:af_sarah","culture":"en-US","gender":"Female","engine":"kokoro-local","label":"Sarah"},
+            {"name":"kokoro:af_heart","culture":"en-US","gender":"Female","engine":"kokoro-local","label":"Heart"}
+        ]"#;
+        let parsed = parse_approved_kokoro_voices_stdout(raw.as_bytes()).expect("parse approved");
+        let ids: Vec<&str> = parsed.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["kokoro:af_heart", "kokoro:af_sarah", "kokoro:am_michael"]
+        );
+        assert!(parse_approved_kokoro_voices_stdout(b"").is_err());
+        assert!(parse_approved_kokoro_voices_stdout(b"\xff\xfe").is_err());
+    }
+
+    #[test]
+    fn validate_exact_timings_accepts_bound_exact_and_rejects_guessed_or_stale() {
+        let text = "Red fish swim.";
+        let wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        let t_sha = sha256_hex_bytes(text.as_bytes());
+        let a_sha = sha256_hex_bytes(wav);
+
+        let valid = serde_json::json!({
+            "version": 1,
+            "mode": "exact",
+            "durationMs": 1100,
+            "sampleRate": 24000,
+            "voice": "af_heart",
+            "textSha256": t_sha,
+            "audioSha256": a_sha,
+            "cues": [
+                { "i": 0, "word": "Red", "sourceStart": 0, "sourceEnd": 3, "s": 100, "e": 350 },
+                { "i": 1, "word": "fish", "sourceStart": 4, "sourceEnd": 8, "s": 400, "e": 650 },
+                { "i": 2, "word": "swim", "sourceStart": 9, "sourceEnd": 13, "s": 700, "e": 1080 }
+            ]
+        });
+        assert!(validate_exact_timings_json(&valid.to_string(), text, wav, "af_heart").is_some());
+
+        // Reject guessed/estimated/sentence-aligned/unavailable modes.
+        for mode in ["estimated", "sentence-aligned", "unavailable", "unknown"] {
+            let mut bad = valid.clone();
+            bad["mode"] = serde_json::json!(mode);
+            assert!(
+                validate_exact_timings_json(&bad.to_string(), text, wav, "af_heart").is_none(),
+                "must reject mode={mode}"
+            );
+        }
+        // Reject stale text, stale audio, wrong voice, wrong sample rate.
+        assert!(validate_exact_timings_json(&valid.to_string(), "Changed text.", wav, "af_heart").is_none());
+        assert!(validate_exact_timings_json(&valid.to_string(), text, b"OTHER_WAV", "af_heart").is_none());
+        assert!(validate_exact_timings_json(&valid.to_string(), text, wav, "af_sarah").is_none());
+        let mut bad_sr = valid.clone();
+        bad_sr["sampleRate"] = serde_json::json!(16000);
+        assert!(validate_exact_timings_json(&bad_sr.to_string(), text, wav, "af_heart").is_none());
+
+        // Reject non-monotonic timestamps, out-of-bounds end, wrong source slice, empty cues.
+        let mut non_mono = valid.clone();
+        non_mono["cues"][1]["s"] = serde_json::json!(300);
+        assert!(validate_exact_timings_json(&non_mono.to_string(), text, wav, "af_heart").is_none());
+
+        let mut oob = valid.clone();
+        oob["cues"][2]["e"] = serde_json::json!(1500);
+        assert!(validate_exact_timings_json(&oob.to_string(), text, wav, "af_heart").is_none());
+
+        let mut bad_slice = valid.clone();
+        bad_slice["cues"][1]["word"] = serde_json::json!("bird");
+        assert!(validate_exact_timings_json(&bad_slice.to_string(), text, wav, "af_heart").is_none());
+
+        let mut empty_cues = valid.clone();
+        empty_cues["cues"] = serde_json::json!([]);
+        assert!(validate_exact_timings_json(&empty_cues.to_string(), text, wav, "af_heart").is_none());
+    }
+
     #[cfg(windows)]
     #[test]
-    fn rejects_relative_or_invalid_explicit_kokoro_dir() {
+    fn rejects_relative_invalid_missing_or_tampered_kokoro_runtime() {
         for bad in ["", "   ", "relative\\kokoro", "C:\\models\\..\\kokoro", "\\\\server\\share\\kokoro"] {
             assert!(
                 resolve_kokoro_dir_from(Some(bad), None).is_err(),
                 "expected rejection for {bad:?}"
             );
         }
-        let missing_default = resolve_kokoro_dir_from(None, Some("C:\\nonexistent-pm-localappdata")).unwrap();
-        assert!(missing_default.is_none());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn fails_closed_when_kokoro_voice_requested_without_installed_model() {
         let dir = tempfile::tempdir().unwrap();
         assert!(kokoro_runtime_from_dir(dir.path()).is_err());
-        // Missing explicit directory errors out rather than silently returning None.
-        let missing_dir = dir.path().join("absent");
-        assert!(resolve_kokoro_dir_from(Some(missing_dir.to_str().unwrap()), None).is_err());
+
+        // Tampered weights must fail pinned SHA-256 verification.
+        let py_dir = dir.path().join("venv").join("Scripts");
+        fs::create_dir_all(&py_dir).unwrap();
+        fs::write(py_dir.join("python.exe"), b"stub").unwrap();
+        fs::write(dir.path().join("kokoro-v1.0.int8.onnx"), b"tampered-model").unwrap();
+        fs::write(dir.path().join("voices-v1.0.bin"), b"tampered-voices").unwrap();
+        let err = kokoro_runtime_from_dir(dir.path()).expect_err("must reject tampered hash");
+        assert!(err.contains("SHA-256 verification"));
     }
 
     #[cfg(windows)]
     #[test]
     fn fake_kokoro_helper_roundtrip_and_malformed_wav_rejection() {
         let dir = tempfile::tempdir().unwrap();
-        let py_dir = dir.path().join("venv").join("Scripts");
-        fs::create_dir_all(&py_dir).unwrap();
-        // Reuse the host Python executable strictly as a test harness stand-in.
         let sys_python = std::process::Command::new("where")
             .arg("python")
             .output()
@@ -868,47 +834,75 @@ mod tests {
             .to_string();
         let rt_good = KokoroRuntime {
             python_exe: PathBuf::from(&first_py),
-            runner_script: dir.path().join("good_runner.py"),
             model_path: dir.path().join("kokoro-v1.0.int8.onnx"),
             voices_path: dir.path().join("voices-v1.0.bin"),
+            supports_duration_outputs: true,
         };
         fs::write(&rt_good.model_path, b"fixture").unwrap();
         fs::write(&rt_good.voices_path, b"fixture").unwrap();
+        let runner_good = dir.path().join("good_runner.py");
         fs::write(
-            &rt_good.runner_script,
-            br#"import os, struct
+            &runner_good,
+            br#"import hashlib, json, os, struct
 out = os.environ["PAGEMASTER_TTS_OUT_FILE"]
+tfile = os.environ["PAGEMASTER_TTS_TIMINGS_FILE"]
 txt = open(os.environ["PAGEMASTER_TTS_TEXT_FILE"], "r", encoding="utf-8").read()
-assert os.environ["PAGEMASTER_TTS_VOICE"] == "af_heart"
+assert os.environ["PAGEMASTER_TTS_VOICE"] == "af_sarah"
 assert txt == "Hello lantern."
 data = b"\x00\x00" * 16
 hdr = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16) + b"data" + struct.pack("<I", len(data))
-open(out, "wb").write(hdr + data)
+wav = hdr + data
+open(out, "wb").write(wav)
+payload = {
+    "version": 1,
+    "mode": "exact",
+    "durationMs": 500,
+    "sampleRate": 24000,
+    "voice": "af_sarah",
+    "textSha256": hashlib.sha256(txt.encode("utf-8")).hexdigest(),
+    "audioSha256": hashlib.sha256(wav).hexdigest(),
+    "cues": [
+        {"i": 0, "word": "Hello", "sourceStart": 0, "sourceEnd": 5, "s": 10, "e": 200},
+        {"i": 1, "word": "lantern", "sourceStart": 6, "sourceEnd": 13, "s": 210, "e": 490}
+    ]
+}
+open(tfile, "w", encoding="utf-8").write(json.dumps(payload))
 "#,
         )
         .unwrap();
 
         let out_wav = dir.path().join("ok.wav");
-        synthesize_kokoro_with_runtime(
+        let timings = synthesize_kokoro_with_runtime(
             &rt_good,
+            &runner_good,
             "**Hello** lantern.",
-            "kokoro:af_heart",
+            Some("kokoro:af_sarah"),
             0,
             &out_wav,
             Some(dir.path()),
         )
         .expect("fake kokoro helper roundtrip");
+        assert!(timings.is_some());
         let bytes = fs::read(&out_wav).unwrap();
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
 
+        // Legacy voice must fail before invoking helper.
+        assert!(synthesize_kokoro_with_runtime(
+            &rt_good,
+            &runner_good,
+            "Hello.",
+            Some("Microsoft David Desktop"),
+            0,
+            &dir.path().join("legacy.wav"),
+            Some(dir.path()),
+        )
+        .is_err());
+
         // Malformed output must fail closed and delete the bad file.
-        let rt_bad = KokoroRuntime {
-            runner_script: dir.path().join("bad_runner.py"),
-            ..rt_good
-        };
+        let runner_bad = dir.path().join("bad_runner.py");
         fs::write(
-            &rt_bad.runner_script,
+            &runner_bad,
             br#"import os
 open(os.environ["PAGEMASTER_TTS_OUT_FILE"], "wb").write(b"NOT_A_WAV_FILE")
 "#,
@@ -916,14 +910,67 @@ open(os.environ["PAGEMASTER_TTS_OUT_FILE"], "wb").write(b"NOT_A_WAV_FILE")
         .unwrap();
         let bad_wav = dir.path().join("bad.wav");
         assert!(synthesize_kokoro_with_runtime(
-            &rt_bad,
+            &rt_good,
+            &runner_bad,
             "**Hello** lantern.",
-            "kokoro:af_heart",
+            Some("kokoro:af_heart"),
             0,
             &bad_wav,
             Some(dir.path()),
         )
         .is_err());
         assert!(!bad_wav.exists(), "invalid WAV must be removed on failure");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kokoro_runner_script_lists_three_voices_and_rejects_ambiguous_alignment() {
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let kdir = PathBuf::from(local).join("PageMasterStudio").join("models").join("kokoro");
+        let py = kdir.join("venv").join("Scripts").join("python.exe");
+        if !py.is_file() || !kdir.join("voices-v1.0.bin").is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("kokoro_synth.py");
+        fs::write(&runner, KOKORO_RUNNER_SCRIPT.as_bytes()).unwrap();
+        let out = std::process::Command::new(&py)
+            .args(["-P", "-B"])
+            .arg(&runner)
+            .arg("--list-voices")
+            .env("PAGEMASTER_KOKORO_MODEL", kdir.join("kokoro-v1.0.int8.onnx"))
+            .env("PAGEMASTER_KOKORO_VOICES", kdir.join("voices-v1.0.bin"))
+            .output()
+            .expect("run --list-voices");
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let voices = parse_approved_kokoro_voices_stdout(&out.stdout).expect("parse 3 voices");
+        assert_eq!(voices.len(), 3);
+        assert_eq!(voices[0].name, "kokoro:af_heart");
+        assert_eq!(voices[1].name, "kokoro:af_sarah");
+        assert_eq!(voices[2].name, "kokoro:am_michael");
+
+        // Negative alignment checks on the exact checked-in runner script.
+        let check = std::process::Command::new(&py)
+            .args(["-P", "-B", "-c"])
+            .arg(format!(
+                r#"import sys; sys.path.insert(0, r'{}'); import kokoro_synth as ks
+for bad in ['123 dogs.', 'well-known', 'NASA launched.', 'Red  fish.', '']:
+    try:
+        ks.align_exact_words(bad, [{{'phoneme':'x','start':0.0,'end':0.1}}], None, 1.0)
+        raise AssertionError('should have rejected ' + repr(bad))
+    except ks.AlignmentUnavailable:
+        pass
+try:
+    ks.align_exact_words('Red fish.', [], None, 1.0)
+    raise AssertionError('should reject empty timings')
+except ks.AlignmentUnavailable:
+    pass
+print('ALL_REJECTED')"#,
+                dir.path().display()
+            ))
+            .output()
+            .expect("run alignment negative checks");
+        assert!(check.status.success(), "stderr: {}", String::from_utf8_lossy(&check.stderr));
+        assert!(String::from_utf8_lossy(&check.stdout).contains("ALL_REJECTED"));
     }
 }

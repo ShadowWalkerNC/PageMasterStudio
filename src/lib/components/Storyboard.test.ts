@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("../api", () => ({
   getBook: vi.fn(),
+  getRuntimeMode: vi.fn(() => Promise.resolve(true)),
   savePage: vi.fn(),
   updateBook: vi.fn(),
   pickCoverImage: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("../api", () => ({
   removePageAudio: vi.fn(),
   readPageAudio: vi.fn(),
   listOfflineVoices: vi.fn(),
+  previewOfflineVoice: vi.fn(),
   generatePageTts: vi.fn(),
   addPage: vi.fn(),
   deletePage: vi.fn(),
@@ -60,6 +62,12 @@ vi.mock("../api", () => ({
   reviewSceneReferenceBoard: vi.fn(() => Promise.reject(new Error("Review only"))),
   exportEpub: vi.fn(),
   exportBackup: vi.fn(),
+  pickAndInspectEpubForImport: vi.fn(),
+  inspectEpubForImport: vi.fn(),
+  inspectEpubBytesForImport: vi.fn(),
+  commitEpubImport: vi.fn(),
+  discardEpubImport: vi.fn(),
+  undoEpubImport: vi.fn(),
   setDirtyState: vi.fn(() => Promise.resolve()),
   confirmClose: vi.fn(() => Promise.resolve()),
 }));
@@ -109,7 +117,10 @@ function makePages(count = 4, overrides: Partial<Page> = {}): Page[] {
   }));
 }
 
-async function mountStoryboard(bookWithPages: BookWithPages) {
+async function mountStoryboard(
+  bookWithPages: BookWithPages,
+  extraProps: Record<string, unknown> = {},
+) {
   mockedApi.getBook.mockResolvedValue(bookWithPages);
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -118,7 +129,7 @@ async function mountStoryboard(bookWithPages: BookWithPages) {
   const onRead = vi.fn();
   const app = mount(Storyboard, {
     target: host,
-    props: { bookId: bookWithPages.book.id, onBack, onRead },
+    props: { bookId: bookWithPages.book.id, onBack, onRead, ...extraProps },
   });
   mounted.push({ app, host });
 
@@ -130,14 +141,47 @@ async function mountStoryboard(bookWithPages: BookWithPages) {
   return { host, onBack, onRead };
 }
 
+function openBuilderMenu(host: HTMLElement): HTMLButtonElement {
+  const menuBtn = Array.from(host.querySelectorAll(".builder-topbar button")).find((b) =>
+    b.textContent?.includes("Menu"),
+  ) as HTMLButtonElement;
+  expect(menuBtn).toBeDefined();
+  if (!host.querySelector("#builder-menu")) {
+    menuBtn.click();
+    flushSync();
+  }
+  return menuBtn;
+}
+
+function findMenuItem(host: HTMLElement, label: string): HTMLButtonElement | undefined {
+  openBuilderMenu(host);
+  return Array.from(host.querySelectorAll('#builder-menu [role="menuitem"]')).find((b) =>
+    b.textContent?.includes(label),
+  ) as HTMLButtonElement | undefined;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    },
+  });
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  mockedApi.getRuntimeMode.mockResolvedValue(true);
   mockedApi.setDirtyState.mockResolvedValue(undefined);
   mockedApi.readCoverImage.mockResolvedValue(null);
   mockedApi.readPageImage.mockResolvedValue(null);
   mockedApi.readPageAudio.mockResolvedValue(null);
   mockedApi.listOfflineVoices.mockResolvedValue([]);
+  mockedApi.previewOfflineVoice.mockResolvedValue("data:audio/wav;base64,UklGRg==");
 });
 
 afterEach(() => {
@@ -205,16 +249,17 @@ describe("Storyboard", () => {
       pages: makePages(4),
     });
 
-    const trigger = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Cover & Settings"),
-    )!;
+    const menuBtn = openBuilderMenu(host);
+    const trigger = findMenuItem(host, "Cover & Settings")!;
     expect(trigger).toBeDefined();
+    trigger.focus();
     trigger.click();
     flushSync();
 
-    const dialog = host.querySelector('[role="dialog"]')!;
+    const dialog = host.querySelector("dialog[open]") as HTMLDialogElement;
     expect(dialog).not.toBeNull();
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-labelledby")).toBe("cover-modal-title");
+    expect(document.activeElement?.id).toBe("cover-book-title");
 
     const swatches = dialog.querySelectorAll("button.color-swatch");
     expect(swatches.length).toBe(COVER_COLORS.length);
@@ -270,6 +315,14 @@ describe("Storyboard", () => {
       });
       const submitBtn = dialog.querySelector('button[type="submit"]')!;
       expect(submitBtn.textContent).toContain("Saved");
+    });
+
+    // Closing via cancel restores focus to Menu trigger; fails closed if showModal throws.
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    flushSync();
+    await vi.waitFor(() => {
+      expect(host.querySelector("dialog[open]")).toBeNull();
+      expect(document.activeElement).toBe(menuBtn);
     });
   });
 
@@ -440,9 +493,7 @@ describe("Storyboard", () => {
       pages: makePages(4),
     });
 
-    const backupBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "Backup",
-    )!;
+    const backupBtn = findMenuItem(host, "Backup")!;
     expect(backupBtn).toBeDefined();
     backupBtn.click();
 
@@ -471,10 +522,7 @@ describe("Storyboard", () => {
     mockedApi.assignArtFromTray.mockResolvedValue(updatedAfterApply);
     const { host } = await mountStoryboard(initial);
 
-    const openBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Import Story & Art"),
-    ) as HTMLButtonElement;
-    openBtn.click();
+    findMenuItem(host, "Import Story & Art")!.click();
     flushSync();
 
     const textarea = host.querySelector("#intake-manuscript-text") as HTMLTextAreaElement;
@@ -498,7 +546,7 @@ describe("Storyboard", () => {
     });
 
     // Reopen and verify replacing existing Page 1 image asks for explicit confirmation.
-    openBtn.click();
+    findMenuItem(host, "Import Story & Art")!.click();
     flushSync();
     const artTab = Array.from(host.querySelectorAll('[role="tab"]')).find((b) =>
       b.textContent?.includes("Art Tray"),
@@ -578,14 +626,13 @@ describe("Storyboard", () => {
     });
 
     const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(4) });
-    const exportBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Export PDF"),
-    ) as HTMLButtonElement;
+    const exportBtn = findMenuItem(host, "Export PDF")!;
     exportBtn.click();
 
     await vi.waitFor(() => {
       flushSync();
       expect(mockedApi.preflightPdf).toHaveBeenCalledWith("book-1", false);
+      expect(host.querySelector("dialog.preflight-modal[open]")).not.toBeNull();
       expect(host.textContent).toContain("Page 3 overflows by 2 line(s).");
     });
 
@@ -640,18 +687,17 @@ describe("Storyboard", () => {
     mockedApi.exportPdf.mockResolvedValue("starry.pdf");
 
     const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(4) });
-    const exportBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Export PDF"),
-    ) as HTMLButtonElement;
+    const exportBtn = findMenuItem(host, "Export PDF")!;
     exportBtn.click();
 
     await vi.waitFor(() => {
       flushSync();
+      expect(host.querySelector("dialog.preflight-modal[open]")).not.toBeNull();
       expect(host.textContent).toContain("Ready for print");
     });
 
     const bleedCheckbox = host.querySelector(
-      '.preflight-bleed-toggle input[type="checkbox"]',
+      '[data-testid="preflight-bleed-checkbox"]',
     ) as HTMLInputElement;
     bleedCheckbox.click();
 
@@ -769,10 +815,12 @@ describe("Storyboard", () => {
     });
 
     const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(4) });
-    const toggleBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Art Direction & Provider"),
-    ) as HTMLButtonElement;
-    toggleBtn.click();
+    expect(
+      Array.from(host.querySelectorAll(".pane-actions button")).some((b) =>
+        b.textContent?.includes("Art Direction & Provider"),
+      ),
+    ).toBe(false);
+    host.querySelector<HTMLButtonElement>("#builder-tab-studio")!.click();
     flushSync();
 
     const enabledBox = host.querySelector('.studio-panel input[type="checkbox"]') as HTMLInputElement;
@@ -847,17 +895,12 @@ describe("Storyboard", () => {
       expect(host.textContent).not.toContain("Narration may be out of date");
     });
 
-    const backupBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.trim() === "Backup",
-    ) as HTMLButtonElement;
+    const backupBtn = findMenuItem(host, "Backup")!;
     expect(backupBtn).toBeTruthy();
     expect(backupBtn.title.toLowerCase()).not.toContain("lossless");
     expect(backupBtn.title.toLowerCase()).toContain("excludes");
 
-    const toggleBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Art Direction & Provider"),
-    ) as HTMLButtonElement;
-    toggleBtn.click();
+    host.querySelector<HTMLButtonElement>("#builder-tab-studio")!.click();
     flushSync();
     const rightsSelect = host.querySelector("#studio-rights") as HTMLSelectElement;
     expect(rightsSelect.value).toBe("unverified-private");
@@ -1205,25 +1248,26 @@ describe("Storyboard", () => {
   });
 });
 
-it("distinguishes pending offline voice discovery from an error and recovers on Retry", async()=>{
+it("distinguishes pending local Kokoro voice discovery from an error and recovers on Retry", async()=>{
   let rejectDiscovery!: (reason:unknown)=>void;
   mockedApi.listOfflineVoices.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{rejectDiscovery=reject;}));
   const {host}=await mountStoryboard({book:makeBook(),pages:makePages(1)});
   host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();flushSync();
   const panel=host.querySelector("#builder-panel-narration")!;
-  expect(panel.textContent).toContain("Checking offline system voices");
-  expect(panel.textContent).not.toContain("No offline system voices detected");
-  rejectDiscovery(new Error("Synthetic discovery failure"));
-  await vi.waitFor(()=>{flushSync();expect(panel.textContent).toContain("Could not check offline system voices");});
-  expect(panel.textContent).not.toContain("No offline system voices detected");
+  expect(panel.textContent).toContain("Checking local Kokoro voices");
+  expect(panel.textContent).not.toContain("No approved local Kokoro voices");
+  rejectDiscovery(new Error("Synthetic Kokoro runtime missing"));
+  await vi.waitFor(()=>{flushSync();expect(panel.textContent).toContain("Synthetic Kokoro runtime missing");});
   expect(panel.querySelector('select[aria-label="Offline voice"]')).toBeNull();
   expect(panel.textContent).toContain("Import Audio");
-  mockedApi.listOfflineVoices.mockResolvedValueOnce([{name:"Synthetic local voice",culture:"en-US",gender:"Unknown"}]);
+  mockedApi.listOfflineVoices.mockResolvedValueOnce([
+    {name:"kokoro:af_heart",culture:"en-US",gender:"Female",engine:"kokoro-local",label:"Kokoro · Heart (Warm Female)"},
+  ]);
   Array.from(panel.querySelectorAll("button")).find(b=>b.textContent?.trim()==="Retry voices")!.click();flushSync();
   await vi.waitFor(()=>{flushSync();expect(panel.querySelector('select[aria-label="Offline voice"]')).not.toBeNull();});
-  expect((panel.querySelector('select[aria-label="Offline voice"]') as HTMLSelectElement).value).toBe("Synthetic local voice");
+  expect((panel.querySelector('select[aria-label="Offline voice"]') as HTMLSelectElement).value).toBe("kokoro:af_heart");
   expect(panel.textContent).toContain("Generate Voice");
-  expect(panel.textContent).not.toContain("Could not check offline system voices");
+  expect(panel.textContent).not.toContain("Synthetic Kokoro runtime missing");
   expect(mockedApi.listOfflineVoices).toHaveBeenCalledTimes(2);
 });
 it("uses no-voice wording only after an explicitly empty discovery result",async()=>{
@@ -1231,13 +1275,12 @@ it("uses no-voice wording only after an explicitly empty discovery result",async
   const {host}=await mountStoryboard({book:makeBook(),pages:makePages(1)});
   host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();flushSync();
   const panel=host.querySelector("#builder-panel-narration")!;
-  await vi.waitFor(()=>{flushSync();expect(panel.textContent).toContain("No offline system voices detected");});
-  expect(panel.textContent).not.toContain("Could not check offline system voices");
+  await vi.waitFor(()=>{flushSync();expect(panel.textContent).toContain("No approved local Kokoro voices");});
   expect(panel.textContent).toContain("Retry voices");
   expect(panel.querySelector('select[aria-label="Offline voice"]')).toBeNull();
 });
 
-it("displays local Kokoro neural voices with friendly labels and falls back cleanly to system voices", async () => {
+it("displays the three approved local Kokoro voices (Heart, Sarah, Michael) with Heart selected by default", async () => {
   mockedApi.listOfflineVoices.mockResolvedValueOnce([
     {
       name: "kokoro:af_heart",
@@ -1247,11 +1290,18 @@ it("displays local Kokoro neural voices with friendly labels and falls back clea
       label: "Kokoro · Heart (Warm Female)",
     },
     {
-      name: "Microsoft Zira Desktop",
+      name: "kokoro:af_sarah",
       culture: "en-US",
       gender: "Female",
-      engine: "windows-sapi",
-      label: "",
+      engine: "kokoro-local",
+      label: "Kokoro · Sarah (Clear Female)",
+    },
+    {
+      name: "kokoro:am_michael",
+      culture: "en-US",
+      gender: "Male",
+      engine: "kokoro-local",
+      label: "Kokoro · Michael (Warm Male)",
     },
   ]);
   const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(1) });
@@ -1265,23 +1315,11 @@ it("displays local Kokoro neural voices with friendly labels and falls back clea
   const select = panel.querySelector('select[aria-label="Offline voice"]') as HTMLSelectElement;
   expect(select.value).toBe("kokoro:af_heart");
   const labels = Array.from(select.options).map((o) => o.textContent?.trim());
-  expect(labels).toEqual(["Kokoro · Heart (Warm Female)", "Zira"]);
-
-  // System-only fallback when Kokoro is not installed.
-  mockedApi.listOfflineVoices.mockResolvedValueOnce([
-    { name: "Microsoft David Desktop", culture: "en-US", gender: "Male", engine: "windows-sapi", label: "" },
+  expect(labels).toEqual([
+    "Kokoro · Heart (Warm Female)",
+    "Kokoro · Sarah (Clear Female)",
+    "Kokoro · Michael (Warm Male)",
   ]);
-  const { host: host2 } = await mountStoryboard({ book: makeBook(), pages: makePages(1) });
-  host2.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
-  flushSync();
-  const panel2 = host2.querySelector("#builder-panel-narration")!;
-  await vi.waitFor(() => {
-    flushSync();
-    expect(panel2.querySelector('select[aria-label="Offline voice"]')).not.toBeNull();
-  });
-  const select2 = panel2.querySelector('select[aria-label="Offline voice"]') as HTMLSelectElement;
-  expect(select2.value).toBe("Microsoft David Desktop");
-  expect(select2.options[0].textContent?.trim()).toBe("David");
 });
 
 it("narrates the entire book in order, skips current pages when enabled, and supports Cancel", async () => {
@@ -1357,4 +1395,205 @@ it("narrates the entire book in order, skips current pages when enabled, and sup
     "kokoro:af_heart",
     0,
   );
+});
+
+it("surfaces concrete per-page error reason in Narrate Entire Book summary", async () => {
+  const pages = makePages(2);
+  mockedApi.listOfflineVoices.mockResolvedValue([
+    {
+      name: "kokoro:af_heart",
+      culture: "en-US",
+      gender: "Female",
+      engine: "kokoro-local",
+      label: "Kokoro · Heart",
+    },
+  ]);
+  mockedApi.listNarrationStatus.mockResolvedValue([]);
+  mockedApi.readPageAudio.mockResolvedValue("data:audio/wav;base64,UklGRg==");
+  mockedApi.generatePageTts.mockReset();
+  mockedApi.generatePageTts
+    .mockResolvedValueOnce({ ...pages[0], audio_file: "p1.wav" })
+    .mockRejectedValueOnce(new Error("Kokoro runtime missing"));
+
+  const { host } = await mountStoryboard({ book: makeBook({ page_count: 2, written_pages: 2 }), pages });
+  host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
+  flushSync();
+  const panel = host.querySelector("#builder-panel-narration")!;
+  await vi.waitFor(() => {
+    flushSync();
+    expect(panel.textContent).toContain("Narrate Entire Book");
+  });
+  Array.from(panel.querySelectorAll("button"))
+    .find((b) => b.textContent?.trim() === "Narrate Entire Book")!
+    .click();
+  await vi.waitFor(() => {
+    flushSync();
+    expect(panel.textContent).toContain("1 error");
+    expect(panel.textContent).toContain("First error (Page 2): Kokoro runtime missing");
+  });
+});
+
+it("hides review-only Scene & Studio tab and Skip current pages toggle in normal mode", async () => {
+  mockedApi.getRuntimeMode.mockResolvedValue(false);
+  mockedApi.listOfflineVoices.mockResolvedValue([
+    { name: "Microsoft Zira Desktop", culture: "en-US", gender: "Female" },
+  ]);
+  const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(2) });
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.querySelector("#builder-tab-studio")).toBeNull();
+  });
+  host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
+  flushSync();
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.textContent).toContain("Narrate Entire Book");
+  });
+  expect(host.textContent).not.toContain("Skip current pages");
+  expect(mockedApi.listNarrationStatus).not.toHaveBeenCalled();
+});
+
+it("uses native dialog showModal/close with focus restoration and fail-closed fallback in GuidedIntakeModal", async () => {
+  const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(2) });
+  const menuBtn = openBuilderMenu(host);
+  const opener = findMenuItem(host, "Import Story & Art")!;
+  opener.focus();
+  opener.click();
+  flushSync();
+  const dialog = host.querySelector("dialog[open]") as HTMLDialogElement;
+  expect(dialog).not.toBeNull();
+  expect(dialog.getAttribute("aria-labelledby")).toBe("intake-modal-title");
+  expect(document.activeElement?.id).toBe("intake-modal-title");
+
+  // Single Cancel/Close action in Manuscript tab and single Done action in Art Tray tab
+  const manuscriptCloseBtns = Array.from(dialog.querySelectorAll("button")).filter((b) =>
+    /^(Cancel|Close)$/i.test(b.textContent?.trim() ?? ""),
+  );
+  expect(manuscriptCloseBtns).toHaveLength(1);
+  expect(manuscriptCloseBtns[0].textContent?.trim()).toBe("Cancel");
+
+  const artTab = Array.from(dialog.querySelectorAll('[role="tab"]')).find((b) =>
+    b.textContent?.includes("Art Tray"),
+  ) as HTMLButtonElement;
+  artTab.click();
+  flushSync();
+  const artCloseBtns = Array.from(dialog.querySelectorAll("button")).filter((b) =>
+    /^(Done|Cancel|Close)$/i.test(b.textContent?.trim() ?? ""),
+  );
+  expect(artCloseBtns).toHaveLength(1);
+  expect(artCloseBtns[0].textContent?.trim()).toBe("Done");
+
+  // Esc cancel restores Menu trigger focus
+  dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+  flushSync();
+  await vi.waitFor(() => {
+    expect(host.querySelector("dialog[open]")).toBeNull();
+    expect(document.activeElement).toBe(menuBtn);
+  });
+
+  // Fails closed if showModal throws
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value: () => {
+      throw new Error("Top layer unavailable");
+    },
+  });
+  findMenuItem(host, "Import Story & Art")!.click();
+  flushSync();
+  await vi.waitFor(() => {
+    expect(host.querySelector("dialog")).toBeNull();
+  });
+});
+
+it("keeps compact top bar <= 5 buttons, provides Menu actions, visual layout thumbnails, live spread preview, Preview voice, and preserves initialPageId", async () => {
+  const pages = makePages(4);
+  pages[0].image_file = "p1.png";
+  pages[2].text = "Opened from reader page three.";
+  mockedApi.readPageImage.mockResolvedValue("data:image/png;base64,ART");
+  mockedApi.listOfflineVoices.mockResolvedValue([
+    {
+      name: "kokoro:af_heart",
+      culture: "en-US",
+      gender: "Female",
+      engine: "kokoro-local",
+      label: "Kokoro · Heart",
+    },
+  ]);
+  mockedApi.generatePageTts.mockResolvedValue({ ...pages[2], audio_file: "p3-preview.wav" });
+  mockedApi.readPageAudio.mockResolvedValue("data:audio/wav;base64,UklGRg==");
+
+  const { host } = await mountStoryboard(
+    { book: makeBook({ trim: "trade-6x9" }), pages },
+    { initialPageId: "page-3" },
+  );
+
+  // initialPageId preserves Page 3 opened from Reader
+  expect(host.textContent).toContain("Page 3 Illustration");
+  const chips = Array.from(host.querySelectorAll('.page-strip [role="tab"]'));
+  expect(chips[2].getAttribute("aria-selected")).toBe("true");
+
+  // Compact Top Bar has <= 5 visible chrome buttons
+  const topbarButtons = host.querySelectorAll(".builder-topbar button");
+  expect(topbarButtons.length).toBeLessThanOrEqual(5);
+
+  // Menu popover exposes all 7 required actions
+  openBuilderMenu(host);
+  const menuItems = Array.from(host.querySelectorAll('#builder-menu [role="menuitem"]')).map((b) =>
+    b.textContent?.trim(),
+  );
+  expect(menuItems).toEqual([
+    "Import Story & Art",
+    "Import EPUB",
+    "Cover & Settings",
+    "Export PDF",
+    "Export EPUB",
+    "Backup",
+    "Delete Page",
+  ]);
+
+  // Clicking Import EPUB opens EpubImportModal
+  findMenuItem(host, "Import EPUB")!.click();
+  flushSync();
+  expect(host.querySelector("dialog.epub-import-modal[open]")).not.toBeNull();
+  host.querySelector("dialog.epub-import-modal")!.dispatchEvent(
+    new Event("cancel", { cancelable: true }),
+  );
+  flushSync();
+
+  // Visual layout thumbnails update both #page-layout and .spread-live-preview
+  const thumbs = Array.from(host.querySelectorAll(".layout-thumb-btn")) as HTMLButtonElement[];
+  expect(thumbs).toHaveLength(4);
+  const sideThumb = thumbs.find((b) => b.textContent?.includes("Side-by-Side"))!;
+  sideThumb.click();
+  flushSync();
+  expect((host.querySelector("#page-layout") as HTMLSelectElement).value).toBe("side-by-side");
+  const previewSheet = host.querySelector(".spread-preview-sheet")!;
+  expect(previewSheet.classList.contains("reader-layout-side-by-side")).toBe(true);
+  expect(previewSheet.getAttribute("style")).toContain("--trim-aspect: 6 / 9");
+  expect(previewSheet.textContent).toContain("Opened from reader page three.");
+
+  // Restore original layout so page is clean before testing Preview voice
+  thumbs.find((b) => b.textContent?.includes("Art Top"))!.click();
+  flushSync();
+
+  // Preview voice button in Narration tab tests selected offline/Kokoro voice cleanly
+  host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
+  flushSync();
+  await vi.waitFor(() => {
+    flushSync();
+    expect(
+      Array.from(host.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Preview voice",
+      ),
+    ).toBeDefined();
+  });
+  const previewVoiceBtn = Array.from(host.querySelectorAll("button")).find(
+    (b) => b.textContent?.trim() === "Preview voice",
+  ) as HTMLButtonElement;
+  previewVoiceBtn.click();
+
+  await vi.waitFor(() => {
+    expect(mockedApi.previewOfflineVoice).toHaveBeenCalledWith("kokoro:af_heart", 0);
+  });
+  expect(mockedApi.generatePageTts).not.toHaveBeenCalled();
 });

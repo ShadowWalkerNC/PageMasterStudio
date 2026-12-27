@@ -3,6 +3,7 @@
  * Zero external dependencies. Enforces strict bounds and rejects traversal,
  * duplicate entries, multi-disk archives, and invalid manifests.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import zlib from "node:zlib";
 
@@ -164,6 +165,81 @@ export function extractZipEntry(buf, meta, maxBytes) {
   return zlib.inflateRawSync(raw, { maxOutputLength: maxBytes });
 }
 
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i];
+    for (let b = 0; b < 8; b += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Pure Node.js stdlib Store ZIP builder (zero external dependencies).
+ * Takes [{ name: string, data: Buffer | string }].
+ */
+export function buildZipBuffer(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
+    const crc = crc32(raw);
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(raw.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+    localParts.push(local, raw);
+
+    const cd = Buffer.alloc(46 + nameBuf.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt16LE(0, 12);
+    cd.writeUInt16LE(0, 14);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(raw.length, 20);
+    cd.writeUInt32LE(raw.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(0, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt16LE(0, 34);
+    cd.writeUInt16LE(0, 36);
+    cd.writeUInt32LE(0, 38);
+    cd.writeUInt32LE(offset, 42);
+    nameBuf.copy(cd, 46);
+    cdParts.push(cd);
+
+    offset += local.length + raw.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
 export function readPagemasterManifest(buf, opts = {}) {
   const includePrivateNotes = Boolean(opts.includePrivateNotes);
   const entries = parseZipIndex(buf);
@@ -196,6 +272,21 @@ export function readPagemasterManifest(buf, opts = {}) {
     }
   }
 
+  const imageShaCache = new Map();
+  const imageSha256For = (assetPath) => {
+    if (!assetPath || !entries.has(assetPath)) return null;
+    if (imageShaCache.has(assetPath)) return imageShaCache.get(assetPath);
+    try {
+      const bytes = extractZipEntry(buf, entries.get(assetPath), MAX_ARCHIVE_BYTES);
+      const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+      imageShaCache.set(assetPath, digest);
+      return digest;
+    } catch {
+      imageShaCache.set(assetPath, null);
+      return null;
+    }
+  };
+
   const timingsByPageId = new Map();
   const narrationMeta = manifest.sidecar?.narration_meta;
   if (Array.isArray(narrationMeta)) {
@@ -213,20 +304,24 @@ export function readPagemasterManifest(buf, opts = {}) {
     }
   }
 
-  const safePages = manifest.pages.map((p, idx) => ({
-    id: p.id,
-    position: idx + 1,
-    text: String(p.text ?? ""),
-    text_align: p.text_align || "left",
-    font_size: p.font_size || "md",
-    layout: p.layout || "art-top",
-    image: p.image && entries.has(p.image) ? p.image : null,
-    image_alt: String(p.image_alt ?? ""),
-    caption: String(p.caption ?? ""),
-    image_fit: p.image_fit || "contain",
-    audio: p.audio && entries.has(p.audio) ? p.audio : null,
-    timings: timingsByPageId.get(p.id) ?? null,
-  }));
+  const safePages = manifest.pages.map((p, idx) => {
+    const safeImage = p.image && entries.has(p.image) ? p.image : null;
+    return {
+      id: p.id,
+      position: idx + 1,
+      text: String(p.text ?? ""),
+      text_align: p.text_align || "left",
+      font_size: p.font_size || "md",
+      layout: p.layout || "art-top",
+      image: safeImage,
+      image_sha256: safeImage ? imageSha256For(safeImage) : null,
+      image_alt: String(p.image_alt ?? ""),
+      caption: String(p.caption ?? ""),
+      image_fit: p.image_fit || "contain",
+      audio: p.audio && entries.has(p.audio) ? p.audio : null,
+      timings: timingsByPageId.get(p.id) ?? null,
+    };
+  });
 
   return {
     version: manifest.version,
@@ -261,4 +356,73 @@ export function readPagemasterFile(filePath, opts = {}) {
   }
   const buf = fs.readFileSync(filePath);
   return { buf, ...readPagemasterManifest(buf, opts) };
+}
+
+/**
+ * Rebuild a sanitized, publication-only `.pagemaster` ZIP buffer.
+ * Strictly strips reader_state, private notes, ink_json, studio_config, scene_prompts,
+ * artwork_assignments, scene_references, and any unknown fields while keeping
+ * book metadata, pages, referenced safe assets, and valid word-timing cues only.
+ */
+export function buildSafePublicationZip(rawBuf) {
+  const parsed = readPagemasterManifest(rawBuf, { includePrivateNotes: false });
+  const narrationMeta = [];
+  for (const p of parsed.pages) {
+    if (p.timings && Array.isArray(p.timings.cues)) {
+      narrationMeta.push({
+        page_id: p.id,
+        timings_json: JSON.stringify(p.timings),
+      });
+    }
+  }
+
+  const cleanManifest = {
+    format: "pagemaster-archive",
+    version: parsed.version,
+    book: {
+      id: parsed.book.id,
+      title: parsed.book.title,
+      author: parsed.book.author,
+      age_band: parsed.book.age_band,
+      trim: parsed.book.trim,
+      cover_color: parsed.book.cover_color,
+      cover_image: parsed.book.cover_image,
+      cover_alt: parsed.book.cover_alt,
+      dedication: parsed.book.dedication,
+      credits: parsed.book.credits,
+    },
+    pages: parsed.pages.map((p) => ({
+      id: p.id,
+      text: p.text,
+      text_align: p.text_align,
+      font_size: p.font_size,
+      layout: p.layout,
+      image: p.image,
+      image_alt: p.image_alt,
+      caption: p.caption,
+      image_fit: p.image_fit,
+      audio: p.audio,
+    })),
+    ...(narrationMeta.length > 0 ? { sidecar: { narration_meta: narrationMeta } } : {}),
+  };
+
+  const referenced = new Set();
+  if (parsed.book.cover_image) referenced.add(parsed.book.cover_image);
+  for (const p of parsed.pages) {
+    if (p.image) referenced.add(p.image);
+    if (p.audio) referenced.add(p.audio);
+  }
+
+  const outEntries = [{ name: "manifest.json", data: Buffer.from(JSON.stringify(cleanManifest), "utf8") }];
+  for (const assetName of Array.from(referenced).sort()) {
+    if (!isSafeAssetPath(assetName)) continue;
+    const meta = parsed.entries.get(assetName);
+    if (!meta) continue;
+    outEntries.push({
+      name: assetName,
+      data: extractZipEntry(rawBuf, meta, MAX_ARCHIVE_BYTES),
+    });
+  }
+
+  return buildZipBuffer(outEntries);
 }

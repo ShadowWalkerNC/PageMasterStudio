@@ -271,51 +271,49 @@
   async function changePage(delta:number) {page+=delta;busy=true;await loadThumbs();busy=false;}
 </script>
 <section class="art-library">
-  <button type="button" class="btn" onclick={onBack}>{backLabel}</button>
-  <h1>Illustrations library</h1>
-  <p>Real local artwork and reference assets. Imported files stay private; their rights remain unverified.</p>
-  <p class="hint">Review only: select files from this isolated review's files folder. Import PNG, JPEG or WebP, up to 10 MiB.</p>
-  {#if error}<p role="alert" class="error">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  <fieldset disabled={busy}>
-    <legend>{selected ? "Edit artwork details" : "Import artwork"}</legend>
-    {#if !selected}<label>Type <select bind:value={role}>{#each roles as r}<option value={r}>{r}</option>{/each}</select></label>{/if}
-    <label>Name <input bind:value={label} maxlength="120" required /></label>
-    <label>Source / notes <textarea bind:value={metadata} maxlength="2000" rows="3"></textarea></label>
-    {#if selected}
-      <button type="button" class="btn" disabled={!label.trim()} onclick={saveEdit}>Save details</button>
-      <button type="button" class="btn" onclick={()=>{selected=null;label="";metadata="";}}>Cancel edit</button>
-    {:else}
-      <button type="button" class="btn" disabled={!label.trim()} onclick={importImage}>Choose image and import</button>
-    {/if}
-  </fieldset>
-  <button type="button" class="btn" disabled={busy} onclick={()=>chooseTarget(null,true)}>View scene references</button>
+  <header class="artwork-header">
+    <div class="artwork-header-main">
+      <button type="button" class="btn btn-secondary" onclick={onBack}>{backLabel}</button>
+      <div>
+        <h1>Illustrations library</h1>
+        <p class="artwork-subtitle">Real local artwork and reference assets. Imported files stay private; their rights remain unverified.</p>
+      </div>
+    </div>
+    <div class="artwork-header-actions">
+      <button type="button" class="btn btn-secondary" disabled={busy} onclick={()=>chooseTarget(null,true)}>View scene references</button>
+    </div>
+  </header>
+  <p class="hint artwork-import-note">Review only: select files from this isolated review's files folder. Import PNG, JPEG or WebP, up to 10 MiB.</p>
+  {#if error}<p role="alert" class="error artwork-alert">{error}</p>{/if}
+  {#if notice}<p role="status" class="artwork-notice">{notice}</p>{/if}
   {#if targetAsset || referenceMode}
-    <fieldset disabled={busy}>
+    <fieldset class="artwork-target-panel" disabled={busy}>
       <legend>{referenceMode ? "Scene reference board" : "Use artwork in book"}</legend>
-      {#if targetAsset}<p>Selected asset: {targetAsset.label} ({targetAsset.role})</p>{/if}
+      {#if targetAsset}<p class="artwork-selected-summary">Selected asset: {targetAsset.label} ({targetAsset.role})</p>{/if}
       {#if referenceMode}<p class="hint">Attach existing local character, avatar, scenery or scene artwork as a reference. This does not generate artwork, rewrite text or replace the printed illustration.</p>{/if}
       {#if !books.length}
         <p>No editable books are available. Return to the bookshelf to import or create a real book.</p>
       {:else}
-        <label>Book <select value={bookChoice} onchange={event=>loadBook(event.currentTarget.value)}>
-          <option value="">Choose a book</option>
-          {#each books as book}<option value={book.id}>{book.title}</option>{/each}
-        </select></label>
-        {#if targetBook}
-          <label>Destination <select value={pageChoice} onchange={event=>loadTarget(event.currentTarget.value)}>
-            {#if pageChoice===NO_DESTINATION}<option value={NO_DESTINATION} disabled>Choose a destination</option>{/if}
-            <option value="">Book cover</option>
-            {#each targetBook.pages as page}<option value={page.id}>Page {page.position}</option>{/each}
+        <div class="artwork-target-controls">
+          <label>Book <select value={bookChoice} onchange={event=>loadBook(event.currentTarget.value)}>
+            <option value="">Choose a book</option>
+            {#each books as book}<option value={book.id}>{book.title}</option>{/each}
           </select></label>
-          <button type="button" disabled={pageChoice===NO_DESTINATION} onclick={()=>loadTarget(pageChoice)}>Refresh destination</button>
-        {/if}
+          {#if targetBook}
+            <label>Destination <select value={pageChoice} onchange={event=>loadTarget(event.currentTarget.value)}>
+              {#if pageChoice===NO_DESTINATION}<option value={NO_DESTINATION} disabled>Choose a destination</option>{/if}
+              <option value="">Book cover</option>
+              {#each targetBook.pages as page}<option value={page.id}>Page {page.position}</option>{/each}
+            </select></label>
+            <button type="button" class="btn btn-secondary" disabled={pageChoice===NO_DESTINATION} onclick={()=>loadTarget(pageChoice)}>Refresh destination</button>
+          {/if}
+        </div>
         {#if referenceMode && board}
           <div class="reference-board">
             <h3>Saved scene references ({board.slots.length}/4)</h3>
             {#each REFERENCE_ROLES as refRole}
               {@const slot=board.slots.find(item=>item.role===refRole)}
-              <article>
+              <article class="reference-slot-card">
                 <h4>{refRole}</h4>
                 {#if slot}
                   {#if boardThumbs[slot.asset_id]}<img src={boardThumbs[slot.asset_id]} alt={slot.label} onerror={()=>{boardThumbs={...boardThumbs,[slot.asset_id]:null};}} />
@@ -324,16 +322,20 @@
                   {#if slot.source_note}<p>{slot.source_note}</p>{/if}
                   {#if confirmRemoveRole===refRole}
                     <p>Remove this reference only? Original artwork stays in the library.</p>
-                    <button type="button" class="btn" onclick={()=>removeReference(refRole)}>Confirm remove {refRole} reference</button>
-                    <button type="button" class="btn" onclick={()=>{confirmRemoveRole=null}}>Cancel removal</button>
-                  {:else}<button type="button" class="btn" onclick={()=>{confirmRemoveRole=refRole}}>Remove {refRole} reference</button>{/if}
+                    <div class="artwork-card-actions">
+                      <button type="button" class="btn btn-danger" onclick={()=>removeReference(refRole)}>Confirm remove {refRole} reference</button>
+                      <button type="button" class="btn btn-secondary" onclick={()=>{confirmRemoveRole=null}}>Cancel removal</button>
+                    </div>
+                  {:else}<button type="button" class="btn btn-secondary" onclick={()=>{confirmRemoveRole=refRole}}>Remove {refRole} reference</button>{/if}
                 {:else}<p>No {refRole} reference saved.</p>{/if}
               </article>
             {/each}
           </div>
           {#if targetAsset}
             {#if replacementRequired}<label class="replace-confirm"><input type="checkbox" bind:checked={replacement} /> Replace existing {targetAsset.role} reference</label>{/if}
-            <button type="button" class="btn" disabled={replacementRequired&&!replacement} onclick={saveReference}>Save selected scene reference</button>
+            <div class="artwork-target-actions">
+              <button type="button" class="btn btn-primary" disabled={replacementRequired&&!replacement} onclick={saveReference}>Save selected scene reference</button>
+            </div>
           {:else}<p>Choose "Use as reference" on a role-tagged artwork card below to add or replace a reference.</p>{/if}
         {/if}
         {#if target}
@@ -343,39 +345,79 @@
           {#if target.assignment}
             <p>Current assigned source: {target.assignment.label} · {target.assignment.provenance}{#if target.assignment.source_note}<br />{target.assignment.source_note}{/if}</p>
           {/if}
-          <button type="button" class="btn" disabled={!!target.current_image&&!replacement} onclick={assignTarget}>Assign selected artwork</button>
+          <div class="artwork-target-actions">
+            <button type="button" class="btn btn-primary" disabled={!!target.current_image&&!replacement} onclick={assignTarget}>Assign selected artwork</button>
+          </div>
         {/if}
       {/if}
-      <button type="button" class="btn" onclick={closeTarget}>{referenceMode ? "Close reference board" : "Close assignment"}</button>
+      <div class="artwork-target-actions">
+        <button type="button" class="btn btn-secondary" onclick={closeTarget}>{referenceMode ? "Close reference board" : "Close assignment"}</button>
+      </div>
     </fieldset>
   {/if}
-  <h2>Saved artwork ({records.length})</h2>
-  {#if !records.length}<p>No artwork is saved. Import an original image to begin.</p>{/if}
-  <div class="asset-grid">
-    {#each visible as asset (asset.id)}
-      <article>
-        {#if thumbs[asset.id]}<img src={thumbs[asset.id]} alt={asset.label} />{:else}<p>Preview unavailable</p>{/if}
-        <h3>{asset.label}</h3><p>{asset.role} · {asset.provenance}</p>
-        <button type="button" class="btn" disabled={busy} onclick={()=>edit(asset)}>Edit details</button>
-        <button type="button" class="btn" disabled={busy} onclick={()=>chooseTarget(asset)}>Use in book</button>
-        {#if isReferenceRole(asset.role)}<button type="button" class="btn" disabled={busy} onclick={()=>chooseTarget(asset,true)}>Use as reference</button>{/if}
-      </article>
-    {/each}
+  <div class="artwork-workspace">
+    <div class="artwork-gallery-panel">
+      <h2>Saved artwork ({records.length})</h2>
+      {#if !records.length}<p class="artwork-empty-note">No artwork is saved. Import an original image to begin.</p>{/if}
+      <div class="asset-grid">
+        {#each visible as asset (asset.id)}
+          <article class="artwork-card">
+            <div class="artwork-thumb-wrap">
+              {#if thumbs[asset.id]}<img src={thumbs[asset.id]} alt={asset.label} />{:else}<p class="artwork-thumb-missing">Preview unavailable</p>{/if}
+            </div>
+            <h3>{asset.label}</h3><p class="artwork-card-meta">{asset.role} · {asset.provenance}</p>
+            <div class="artwork-card-actions">
+              <button type="button" class="btn btn-secondary" disabled={busy} onclick={()=>edit(asset)}>Edit details</button>
+              <button type="button" class="btn btn-secondary" disabled={busy} onclick={()=>chooseTarget(asset)}>Use in book</button>
+              {#if isReferenceRole(asset.role)}<button type="button" class="btn btn-secondary" disabled={busy} onclick={()=>chooseTarget(asset,true)}>Use as reference</button>{/if}
+            </div>
+          </article>
+        {/each}
+      </div>
+      {#if records.length>12}
+        <nav class="artwork-pagination" aria-label="Artwork pages"><button type="button" class="btn btn-secondary" disabled={busy||page===0} onclick={()=>changePage(-1)}>Previous</button> <span>{page+1} / {Math.ceil(records.length/12)}</span> <button type="button" class="btn btn-secondary" disabled={busy||(page+1)*12>=records.length} onclick={()=>changePage(1)}>Next</button></nav>
+      {/if}
+    </div>
+    <aside class="artwork-import-panel">
+      <fieldset class="artwork-import-fieldset" disabled={busy}>
+        <legend>{selected ? "Edit artwork details" : "Import artwork"}</legend>
+        {#if !selected}<label>Type <select bind:value={role}>{#each roles as r}<option value={r}>{r}</option>{/each}</select></label>{/if}
+        <label>Name <input bind:value={label} maxlength="120" required /></label>
+        <label>Source / notes <textarea bind:value={metadata} maxlength="2000" rows="3"></textarea></label>
+        <div class="artwork-import-actions">
+          {#if selected}
+            <button type="button" class="btn btn-primary" disabled={!label.trim()} onclick={saveEdit}>Save details</button>
+            <button type="button" class="btn btn-secondary" onclick={()=>{selected=null;label="";metadata="";}}>Cancel edit</button>
+          {:else}
+            <button type="button" class="btn btn-primary" disabled={!label.trim()} onclick={importImage}>Choose image and import</button>
+          {/if}
+        </div>
+      </fieldset>
+    </aside>
   </div>
-  {#if records.length>12}
-    <nav aria-label="Artwork pages"><button type="button" disabled={busy||page===0} onclick={()=>changePage(-1)}>Previous</button> {page+1} / {Math.ceil(records.length/12)} <button type="button" disabled={busy||(page+1)*12>=records.length} onclick={()=>changePage(1)}>Next</button></nav>
-  {/if}
 </section>
 <style>
-.art-library{max-width:72rem;margin:auto;padding:1rem;line-height:1.5}
-fieldset{display:flex;flex-wrap:wrap;align-items:end;gap:1rem;padding:1rem;margin-block:1rem;border:1px solid currentColor;border-radius:.5rem}
-label{display:grid;gap:.3rem;min-width:12rem;flex:1}
-input,select,textarea{font:inherit;padding:.45em;width:100%;box-sizing:border-box}
-.asset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:1rem}
-article{padding:.75rem;border:1px solid currentColor;border-radius:.5rem;overflow-wrap:anywhere}
-img{width:100%;height:13rem;object-fit:contain}
-h3{font-size:1rem;margin:.5rem 0}
-.hint{font-size:.9rem}.error{font-weight:bold}.art-library [role="status"]{overflow-wrap:anywhere}.replace-confirm{display:flex;align-items:center;gap:.5rem}.replace-confirm input{width:auto;flex:none}
-.reference-board{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.7rem}
-.reference-board h3{grid-column:1/-1}.reference-board img{height:8rem}.reference-board h4{text-transform:capitalize;margin:.25rem 0}
+.art-library{max-width:72rem;width:100%;margin:auto;padding:1rem;line-height:1.5;box-sizing:border-box;overflow-x:hidden}
+.artwork-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;margin-bottom:.5rem}
+.artwork-header-main{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;min-width:0}
+.artwork-header-main h1{margin:0;font-size:1.5rem;line-height:1.2}
+.artwork-subtitle{margin:.2rem 0 0;font-size:.9rem;color:var(--ink-soft,#5c4e40)}
+.artwork-workspace{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(16rem,1fr);gap:1rem;align-items:start;min-width:0;max-width:100%}
+.artwork-gallery-panel,.artwork-import-panel{min-width:0;max-width:100%}
+fieldset{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;padding:1rem;margin-block:.75rem;border:2px solid var(--border,#d9c8ae);border-radius:.75rem;background:var(--card,#fffdf8);min-width:0;max-width:100%;box-sizing:border-box}
+.artwork-import-fieldset{flex-direction:column;align-items:stretch}
+.artwork-target-controls{width:100%;display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;min-width:0}
+.artwork-target-actions,.artwork-import-actions,.artwork-card-actions{display:flex;flex-wrap:wrap;gap:.45rem;min-width:0;max-width:100%}
+label{display:grid;gap:.3rem;min-width:0;flex:1 1 12rem}
+input,select,textarea{font:inherit;padding:.45em;width:100%;box-sizing:border-box;border:2px solid var(--border,#d9c8ae);border-radius:8px;background:#fff;color:var(--ink,#261d15)}
+.asset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:1rem;min-width:0}
+article{padding:.75rem;border:2px solid var(--border,#d9c8ae);border-radius:.75rem;background:var(--card,#fffdf8);overflow-wrap:anywhere;min-width:0;display:flex;flex-direction:column;gap:.45rem}
+img{width:100%;height:12rem;object-fit:contain;display:block}
+h3{font-size:1rem;margin:.25rem 0 0}
+.hint{font-size:.9rem;color:var(--ink-soft,#5c4e40)}.error{font-weight:bold;color:var(--danger,#b3372a)}.art-library [role="status"]{overflow-wrap:anywhere}.replace-confirm{display:flex;align-items:center;gap:.5rem;width:100%}.replace-confirm input{width:auto;flex:none}
+.reference-board{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));gap:.7rem;min-width:0}
+.reference-board h3{grid-column:1/-1;margin:.25rem 0}.reference-board img{height:8rem}.reference-board h4{text-transform:capitalize;margin:.25rem 0}
+.art-library .btn{white-space:normal;text-align:center;max-width:100%}
+.art-library .btn[disabled]{opacity:1;background:#ebe2d4;color:#4f4337;border-color:#b9a78e;cursor:not-allowed}
+@media (max-width:54rem){.artwork-workspace{grid-template-columns:minmax(0,1fr)}}
 </style>

@@ -25,6 +25,7 @@ import {
   generatePageTts,
   getBook,
   getReaderState,
+  getRuntimeMode,
   importBackup,
   importPublication,
   listBooks,
@@ -400,5 +401,12 @@ describe("api commands", () => {
     expect(mockedInvoke).toHaveBeenLastCalledWith("discard_content_bundle", {
       bundleToken: "tok-1",
     });
+
+    mockedInvoke.mockResolvedValue(false);
+    await expect(getRuntimeMode()).resolves.toBe(false);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("get_runtime_mode");
+
+    mockedInvoke.mockResolvedValue(undefined);
+    await expect(getRuntimeMode()).resolves.toBe(true);
   });
 });

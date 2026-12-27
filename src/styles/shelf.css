@@ -1,0 +1,658 @@
+/* Modular S3 Shelf, NewBookForm, ArtworkLibrary, and LongformReader shelf polish.
+ * Preserves all existing src/app.css accessibility and layout contracts while ensuring
+ * zero horizontal overflow across 1920x1008, 1654x977, 1280x720, 1100x650, 800x1000, and 430x900. */
+
+/* === Library / Bookcase / Grid Overflow Containment & Prompt Bar === */
+.is-library .app-main,
+.is-library .studio-hero,
+.is-library .shelf-controls-row,
+.is-library .bookcase-frame,
+.is-library .bookcase-row,
+.is-library .spine-details,
+.is-library .shelf-grid,
+.is-library .book-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.spine-prompt-bar {
+  justify-content: center;
+  min-height: 3.35rem;
+  background: linear-gradient(180deg, var(--card) 0%, var(--cream) 100%);
+}
+
+.spine-prompt-text {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.book-card .spine-title-row {
+  min-width: 0;
+}
+
+.book-card h3 {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.action-menu-popover {
+  max-width: min(16rem, calc(100vw - 2rem));
+}
+
+@media (max-width: 40rem) {
+  .is-library .shelf-search-box {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+
+  .is-library .shelf-filter-select {
+    flex: 1 1 calc(50% - 0.3rem);
+    min-width: 0;
+  }
+
+  .is-library .hero-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 34rem) {
+  .bookcase-frame {
+    padding: 0.5rem 0.5rem 0.45rem;
+  }
+
+  .bookcase-frame .spine-shelf {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.35rem;
+    padding: 0.35rem 0.35rem 0 !important;
+  }
+
+  .bookcase-frame .book-spine {
+    padding: 0.22rem 0.22rem 0.22rem 0.42rem;
+  }
+}
+
+/* === NewBookForm Two-Column Layout & Live Cover/Spine/Trim/Layout Preview === */
+.newbook-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(16.5rem, 0.95fr);
+  gap: 1.25rem;
+  align-items: start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.newbook-layout .book-form {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.newbook-preview-card {
+  background: var(--card);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.newbook-preview-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.newbook-preview-header h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.newbook-preview-visuals {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 0.85rem;
+  padding: 0.95rem 0.75rem 0.65rem;
+  background: linear-gradient(180deg, #efe4d0 0%, #e4d3b6 100%);
+  border: 1px solid var(--border);
+  border-bottom: 8px solid var(--shelf);
+  border-radius: 10px;
+  min-width: 0;
+}
+
+.newbook-mini-spine {
+  position: relative;
+  width: 3.6rem;
+  height: 9.25rem;
+  flex-shrink: 0;
+  background: var(--cover-color, var(--accent));
+  color: #fffdf8;
+  border-radius: 5px 6px 2px 2px;
+  padding: 0.55rem 0.35rem 0.45rem 0.55rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: center;
+  box-shadow: inset 6px 0 0 rgba(0, 0, 0, 0.22), 2px 4px 8px rgba(38, 29, 21, 0.22);
+  overflow: hidden;
+}
+
+.newbook-mini-spine-band {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 253, 248, 0.45);
+}
+
+.newbook-mini-spine-title {
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.newbook-mini-spine-author {
+  font-size: 0.58rem;
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.newbook-mini-cover {
+  aspect-ratio: var(--trim-aspect, 1 / 1);
+  height: 9.25rem;
+  width: auto;
+  max-width: calc(100% - 4.5rem);
+  background: var(--cover-color, var(--accent));
+  color: #fffdf8;
+  border-radius: 4px 10px 10px 4px;
+  padding: 0.75rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  gap: 0.3rem;
+  box-shadow: inset 10px 0 0 rgba(0, 0, 0, 0.18), 3px 6px 14px rgba(38, 29, 21, 0.24);
+  overflow: hidden;
+}
+
+.newbook-mini-cover-band {
+  width: 2.5rem;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 253, 248, 0.5);
+  margin-bottom: 0.15rem;
+}
+
+.newbook-mini-cover-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  font-size: 0.88rem;
+  line-height: 1.2;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.newbook-mini-cover-author {
+  font-size: 0.7rem;
+  opacity: 0.92;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.newbook-mini-cover-age {
+  margin-top: auto;
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.newbook-spread-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.newbook-spread-label {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--ink-soft);
+}
+
+.newbook-spread-diagram {
+  aspect-ratio: var(--trim-aspect, 1 / 1);
+  width: min(8.5rem, 100%);
+  background: #fffdf8;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem;
+  display: grid;
+  gap: 0.4rem;
+  box-sizing: border-box;
+  position: relative;
+  overflow: hidden;
+}
+
+.newbook-spread-diagram.layout-art-top {
+  grid-template-rows: 1.35fr 1fr;
+}
+
+.newbook-spread-diagram.layout-side-by-side {
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+}
+
+.newbook-spread-diagram.layout-full-bleed {
+  padding: 0;
+  grid-template-rows: 1fr;
+}
+
+.newbook-spread-diagram.layout-text-only {
+  grid-template-rows: 1fr;
+  align-items: center;
+}
+
+.newbook-diagram-art {
+  background: var(--accent-soft);
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent-dark);
+  min-height: 2rem;
+}
+
+.newbook-spread-diagram.layout-full-bleed .newbook-diagram-art {
+  grid-area: 1 / 1;
+  border: none;
+  border-radius: 0;
+  height: 100%;
+  align-items: flex-start;
+  padding-top: 0.45rem;
+}
+
+.newbook-spread-diagram.layout-full-bleed .newbook-diagram-text {
+  grid-area: 1 / 1;
+  align-self: end;
+  margin: 0.4rem;
+  padding: 0.35rem;
+  border-radius: 5px;
+  background: rgba(255, 253, 248, 0.94);
+  border: 1px solid var(--border);
+}
+
+.newbook-diagram-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
+}
+
+.newbook-diagram-text span {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ink-soft);
+  opacity: 0.45;
+}
+
+.newbook-diagram-text span:last-child {
+  width: 68%;
+}
+
+.newbook-preview-specs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.newbook-preview-specs li {
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  background: var(--cream-deep);
+  color: var(--ink);
+}
+
+@media (max-width: 52rem) {
+  .newbook-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 40rem) {
+  .newbook-layout .book-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* === ArtworkLibrary Gallery-First Polish & High-Contrast Disabled Buttons === */
+.art-library .artwork-card {
+  background: var(--card);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.art-library .artwork-thumb-wrap {
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  background: var(--cream);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0.35rem;
+}
+
+.art-library .artwork-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.art-library .artwork-thumb-missing {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+.art-library .artwork-card-meta {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+}
+
+.art-library .artwork-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+.art-library .btn[disabled],
+.art-library button:disabled {
+  opacity: 1;
+  background: #e8dfd0;
+  color: #473c31;
+  border-color: #b4a288;
+  cursor: not-allowed;
+}
+
+/* === LongformReader Saved Edition Cover Cards === */
+.longform .saved-editions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr));
+  gap: 0.9rem;
+  margin-top: 0.75rem;
+  min-width: 0;
+}
+
+.longform .saved-edition-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  box-shadow: 0 3px 10px rgba(38, 29, 21, 0.07);
+}
+
+.longform .saved-edition-actions .btn {
+  min-height: 48px;
+}
+
+@media (max-width: 40rem) {
+  .longform .lf-toolbar .btn,
+  .longform .saved-pagination .btn {
+    min-height: 48px;
+  }
+}
+
+/* === Cozy Wooden Bookcase Cabinet, Collection Plaques & Upright Books === */
+.bookcase-frame {
+  background: linear-gradient(180deg, #5e432d 0%, #463120 100%);
+  border: 6px solid #332215;
+  border-radius: 14px;
+  padding: 0.75rem 0.9rem 0.75rem;
+  box-shadow:
+    inset 0 10px 22px rgba(0, 0, 0, 0.42),
+    inset 6px 0 14px rgba(0, 0, 0, 0.28),
+    inset -6px 0 14px rgba(0, 0, 0, 0.28),
+    0 8px 20px rgba(38, 29, 21, 0.2);
+  gap: 0.9rem;
+}
+
+.bookcase-sections-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16.5rem), 1fr));
+  gap: 0.75rem 0.9rem;
+  align-items: end;
+}
+
+.bookcase-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.bookcase-section.is-wide-shelf {
+  grid-column: 1 / -1;
+}
+
+.bookcase-section.is-sample-shelf {
+  border-top: 1px dashed rgba(255, 236, 200, 0.32);
+  padding-top: 0.6rem;
+}
+
+.bookcase-shelf-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(255, 248, 232, 0.12);
+  border: 1px solid rgba(255, 236, 200, 0.18);
+}
+
+.bookcase-shelf-label {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: #fbf3e4;
+  letter-spacing: 0.01em;
+}
+
+.bookcase-shelf-meta {
+  font-size: 0.76rem;
+  color: #e3d2b6;
+}
+
+.bookcase-frame .spine-shelf {
+  display: flex !important;
+  flex-wrap: wrap;
+  justify-content: flex-start !important;
+  align-items: flex-end;
+  gap: 0.85rem 1rem;
+  padding: 0.65rem 0.75rem 0 !important;
+  background: linear-gradient(
+    180deg,
+    rgba(24, 15, 8, 0.42) 0%,
+    rgba(24, 15, 8, 0.14) 72%,
+    rgba(24, 15, 8, 0.05) 100%
+  );
+  box-shadow: inset 0 10px 18px rgba(0, 0, 0, 0.28);
+  border-radius: 6px 6px 0 0;
+}
+
+.bookcase-frame .spine-shelf li {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.bookcase-frame .book-spine {
+  position: relative;
+  height: clamp(10.5rem, 29vh, 13.75rem);
+  width: auto;
+  aspect-ratio: var(--trim-aspect, 2 / 3);
+  min-width: 7.2rem;
+  max-width: 11.2rem;
+  padding: 0;
+  border-radius: 3px 7px 2px 2px;
+  border: 1px solid rgba(255, 248, 234, 0.22);
+  border-bottom: none;
+  box-shadow:
+    inset 8px 0 10px -4px rgba(0, 0, 0, 0.34),
+    inset -2px 0 0 rgba(255, 249, 238, 0.32),
+    4px 6px 14px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  text-align: left;
+  overflow: hidden;
+}
+
+.spine-binding-stripe {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0.45rem;
+  z-index: 2;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.42),
+    rgba(255, 255, 255, 0.16) 60%,
+    rgba(0, 0, 0, 0.22)
+  );
+  pointer-events: none;
+}
+
+.bookcase-frame .book-spine.has-cover-art .shelf-book-art {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  z-index: 0;
+}
+
+.bookcase-frame .book-spine.has-cover-art .shelf-book-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.spine-jacket-label {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 1;
+  padding: 0.85rem 0.42rem 0.32rem 0.62rem;
+  background: linear-gradient(
+    180deg,
+    rgba(18, 12, 8, 0) 0%,
+    rgba(18, 12, 8, 0.78) 38%,
+    rgba(18, 12, 8, 0.92) 100%
+  );
+  color: #fffdf8;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.spine-jacket-label .spine-author {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.bookcase-frame .book-spine:not(.has-cover-art) {
+  padding: 0.6rem 0.5rem 0.45rem 0.85rem;
+  justify-content: space-between;
+  text-align: left;
+}
+
+.bookcase-frame .book-spine:not(.has-cover-art) .spine-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 0.88rem;
+  line-height: 1.25;
+}
+
+.bookcase-frame .book-spine:not(.has-cover-art) .shelf-no-cover {
+  font-size: 0.7rem;
+  opacity: 0.82;
+  text-align: left;
+  padding: 0;
+}
+
+.bookcase-frame .shelf-ledge {
+  height: 1rem !important;
+  border-radius: 2px 2px 6px 6px;
+  background: linear-gradient(180deg, #c2915c 0%, #9b6c3f 28%, #774e2b 74%, #4f321b 100%);
+  border-top: 1px solid rgba(255, 235, 200, 0.45);
+  box-shadow:
+    0 6px 14px rgba(0, 0, 0, 0.48),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.35);
+}
+
+@media (max-height: 760px) {
+  .is-library .bookcase-frame .book-spine {
+    height: clamp(9rem, 26vh, 11.5rem);
+    min-width: 6.4rem;
+  }
+}
+
+@media (max-width: 34rem) {
+  .bookcase-frame .spine-shelf {
+    display: flex !important;
+    gap: 0.6rem 0.65rem;
+    padding: 0.45rem 0.45rem 0 !important;
+  }
+
+  .bookcase-frame .book-spine {
+    height: 9.2rem;
+    min-width: 6.2rem;
+  }
+}

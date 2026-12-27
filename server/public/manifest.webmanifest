@@ -1,6 +1,6 @@
 {
-  "name": "PageMaster Studio Reader",
-  "short_name": "PageMaster",
+  "name": "PageMaster Studio",
+  "short_name": "PageMaster Studio",
   "description": "Local-first family bookshelf and follow-along read-aloud book reader.",
   "start_url": "/",
   "display": "standalone",

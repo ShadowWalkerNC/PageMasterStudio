@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  buildSafePublicationZip,
   extractZipEntry,
   isSafeAssetPath,
   MAX_ARCHIVE_BYTES,
@@ -35,33 +36,85 @@ const STATIC_MIME = {
   ".png": "image/png",
 };
 
-function parseArgs(argv) {
+export function isLoopbackHost(host) {
+  const normalized = String(host ?? "").trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
+}
+
+function parseBoolEnv(val) {
+  if (val === undefined || val === null) return false;
+  const s = String(val).trim().toLowerCase();
+  return s === "1" || s === "true" || s === "yes";
+}
+
+export function parseArgs(argv, env = process.env) {
+  const railway = Boolean(env?.RAILWAY_ENVIRONMENT && String(env.RAILWAY_ENVIRONMENT).trim());
+  const hasPortEnv = Boolean(env?.PORT && String(env.PORT).trim());
+  const portFromEnv = hasPortEnv ? Number(env.PORT) : 4177;
+
   const opts = {
-    libraryDir: path.join(__dirname, "library"),
-    port: 4177,
+    libraryDir: env?.PAGEMASTER_LIBRARY_DIR
+      ? path.resolve(String(env.PAGEMASTER_LIBRARY_DIR))
+      : path.join(__dirname, "library"),
+    port: Number.isFinite(portFromEnv) && portFromEnv > 0 ? portFromEnv : 4177,
+    host: env?.HOST
+      ? String(env.HOST).trim()
+      : hasPortEnv || railway
+        ? "0.0.0.0"
+        : "127.0.0.1",
     lan: false,
-    pin: null,
-    allowUpload: false,
+    railway,
+    pin: env?.PAGEMASTER_PIN ? String(env.PAGEMASTER_PIN).trim() : null,
+    allowUpload: parseBoolEnv(env?.PAGEMASTER_ALLOW_UPLOAD),
+    trustProxy: railway || parseBoolEnv(env?.PAGEMASTER_TRUST_PROXY),
+    sessionSecret: env?.PAGEMASTER_SESSION_SECRET ? String(env.PAGEMASTER_SESSION_SECRET) : null,
     includePrivateNotes: false,
   };
+  let explicitHost = Boolean(env?.HOST && String(env.HOST).trim());
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--library" && argv[i + 1]) {
       opts.libraryDir = path.resolve(argv[++i]);
     } else if (arg === "--port" && argv[i + 1]) {
-      opts.port = Number(argv[++i]);
+      const p = Number(argv[++i]);
+      if (!Number.isFinite(p) || p <= 0 || p > 65535) {
+        throw new Error("Invalid --port value.");
+      }
+      opts.port = p;
+    } else if (arg === "--host" && argv[i + 1]) {
+      opts.host = String(argv[++i]).trim();
+      explicitHost = true;
     } else if (arg === "--lan") {
       opts.lan = true;
+      if (!explicitHost) opts.host = "0.0.0.0";
     } else if (arg === "--pin" && argv[i + 1]) {
       opts.pin = String(argv[++i]).trim();
     } else if (arg === "--allow-upload") {
       opts.allowUpload = true;
+    } else if (arg === "--trust-proxy") {
+      opts.trustProxy = true;
     } else if (arg === "--include-private-notes") {
       opts.includePrivateNotes = true;
     }
   }
+  if (opts.pin === "") {
+    opts.pin = null;
+  }
+  if (opts.railway && !opts.pin) {
+    throw new Error("RAILWAY_ENVIRONMENT is set without a non-empty PAGEMASTER_PIN; refusing to start unauthenticated.");
+  }
   if (opts.lan && !opts.pin) {
     opts.pin = String(crypto.randomInt(100000, 999999));
+  }
+  if (!isLoopbackHost(opts.host) && !opts.pin) {
+    throw new Error(
+      `Non-loopback host binding (${opts.host}) requires a non-empty --pin or PAGEMASTER_PIN; refusing to start unauthenticated.`,
+    );
   }
   return opts;
 }
@@ -111,15 +164,62 @@ function safeTimingEqual(a, b) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
+const MAX_FAILED_AUTH_ENTRIES = 4096;
+
+function formatSessionCookie(token, maxAge, secure) {
+  return `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
+}
+
 export function createPageMasterServer(options = {}) {
   const libraryDir = path.resolve(options.libraryDir ?? path.join(__dirname, "library"));
   const pin = options.pin ? String(options.pin) : null;
   const allowUpload = Boolean(options.allowUpload);
   const includePrivateNotes = Boolean(options.includePrivateNotes);
-  const sessionSecret = crypto.randomBytes(32);
+  const trustProxy = Boolean(options.trustProxy);
+  const sessionSecret = options.sessionSecret
+    ? crypto.createHash("sha256").update(String(options.sessionSecret)).digest()
+    : crypto.randomBytes(32);
   const failedAuth = new Map(); // ip -> { count, resetAt }
 
   fs.mkdirSync(libraryDir, { recursive: true });
+
+  function clientIp(req) {
+    if (trustProxy) {
+      const xff = req.headers["x-forwarded-for"];
+      if (typeof xff === "string" && xff.trim()) {
+        const first = xff.split(",")[0].trim();
+        if (first) return first;
+      }
+      const xri = req.headers["x-real-ip"];
+      if (typeof xri === "string" && xri.trim()) {
+        return xri.trim();
+      }
+    }
+    return req.socket?.remoteAddress ?? "unknown";
+  }
+
+  function isHttps(req) {
+    if (req.socket?.encrypted) return true;
+    if (trustProxy) {
+      const proto = req.headers["x-forwarded-proto"];
+      if (typeof proto === "string") {
+        const first = proto.split(",")[0].trim().toLowerCase();
+        if (first === "https") return true;
+      }
+    }
+    return false;
+  }
+
+  function pruneFailedAuth(now) {
+    for (const [k, v] of failedAuth) {
+      if (v.resetAt <= now) failedAuth.delete(k);
+    }
+    while (failedAuth.size >= MAX_FAILED_AUTH_ENTRIES) {
+      const oldestKey = failedAuth.keys().next().value;
+      if (oldestKey === undefined) break;
+      failedAuth.delete(oldestKey);
+    }
+  }
 
   function makeSessionToken() {
     const exp = Date.now() + 1000 * 60 * 60 * 12;
@@ -182,11 +282,17 @@ export function createPageMasterServer(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     setSecurityHeaders(res);
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    const pathname = decodeURIComponent(url.pathname);
 
     try {
-      // Public session status + auth endpoint
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const pathname = decodeURIComponent(url.pathname);
+      // Unauthenticated health check for Railway / load balancers
+      if (pathname === "/api/health" && req.method === "GET") {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // Public session status + auth / logout endpoints
       if (pathname === "/api/status" && req.method === "GET") {
         sendJson(res, 200, {
           authRequired: Boolean(pin),
@@ -196,12 +302,18 @@ export function createPageMasterServer(options = {}) {
         return;
       }
 
+      if (pathname === "/api/logout" && req.method === "POST") {
+        res.setHeader("Set-Cookie", formatSessionCookie("", 0, isHttps(req)));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       if (pathname === "/api/auth" && req.method === "POST") {
         if (!pin) {
           sendJson(res, 200, { ok: true });
           return;
         }
-        const ip = req.socket.remoteAddress ?? "unknown";
+        const ip = clientIp(req);
         const now = Date.now();
         const rec = failedAuth.get(ip);
         if (rec && rec.resetAt > now && rec.count >= 8) {
@@ -228,16 +340,16 @@ export function createPageMasterServer(options = {}) {
         if (!safeTimingEqual(String(body.pin ?? "").trim(), pin)) {
           const next = rec && rec.resetAt > now ? rec : { count: 0, resetAt: now + 60_000 };
           next.count += 1;
+          if (!failedAuth.has(ip)) {
+            pruneFailedAuth(now);
+          }
           failedAuth.set(ip, next);
           sendJson(res, 401, { error: "Incorrect PIN." });
           return;
         }
         failedAuth.delete(ip);
         const token = makeSessionToken();
-        res.setHeader(
-          "Set-Cookie",
-          `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`,
-        );
+        res.setHeader("Set-Cookie", formatSessionCookie(token, 43200, isHttps(req)));
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -295,6 +407,22 @@ export function createPageMasterServer(options = {}) {
           return;
         }
 
+        if (bookMatch && req.method === "DELETE") {
+          if (!allowUpload) {
+            sendJson(res, 403, { error: "Book management is disabled on this server." });
+            return;
+          }
+          const slug = bookMatch[1];
+          const entry = scanLibrary().get(slug);
+          if (!entry) {
+            sendJson(res, 404, { error: "Book not found." });
+            return;
+          }
+          fs.unlinkSync(entry.fullPath);
+          sendJson(res, 200, { ok: true, deleted: slug });
+          return;
+        }
+
         const assetMatch = pathname.match(/^\/api\/books\/([a-z0-9-]+)\/asset\/(assets\/[A-Za-z0-9._-]+)$/);
         if (assetMatch && req.method === "GET") {
           const [, slug, assetPath] = assetMatch;
@@ -330,24 +458,47 @@ export function createPageMasterServer(options = {}) {
           }
 
           const range = req.headers.range;
-          if (range && /^bytes=\d*-\d*$/.test(range)) {
-            const [sStr, eStr] = range.slice(6).split("-");
-            let start = sStr ? Number(sStr) : 0;
-            let end = eStr ? Number(eStr) : bytes.length - 1;
-            if (start >= bytes.length || end < start || !Number.isFinite(start) || !Number.isFinite(end)) {
-              res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+          if (range) {
+            if (bytes.length === 0) {
+              res.writeHead(416, { "Content-Range": "bytes */0" });
               res.end();
               return;
             }
-            end = Math.min(end, bytes.length - 1);
-            const slice = bytes.subarray(start, end + 1);
-            res.writeHead(206, {
-              "Content-Type": mime,
-              "Content-Length": slice.length,
-              "Content-Range": `bytes ${start}-${end}/${bytes.length}`,
-            });
-            res.end(slice);
-            return;
+            if (/^bytes=\d*-\d*$/.test(range)) {
+              const [sStr, eStr] = range.slice(6).split("-");
+              let start;
+              let end;
+              if (sStr === "" && eStr === "") {
+                res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+                res.end();
+                return;
+              } else if (sStr === "") {
+                const suffix = Number(eStr);
+                if (!Number.isFinite(suffix) || suffix <= 0) {
+                  res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+                  res.end();
+                  return;
+                }
+                start = Math.max(0, bytes.length - suffix);
+                end = bytes.length - 1;
+              } else {
+                start = Number(sStr);
+                end = eStr ? Math.min(bytes.length - 1, Number(eStr)) : bytes.length - 1;
+                if (!Number.isFinite(start) || !Number.isFinite(end) || start >= bytes.length || start > end) {
+                  res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
+                  res.end();
+                  return;
+                }
+              }
+              const slice = bytes.subarray(start, end + 1);
+              res.writeHead(206, {
+                "Content-Type": mime,
+                "Content-Length": slice.length,
+                "Content-Range": `bytes ${start}-${end}/${bytes.length}`,
+              });
+              res.end(slice);
+              return;
+            }
           }
 
           res.writeHead(200, {
@@ -365,13 +516,15 @@ export function createPageMasterServer(options = {}) {
             sendJson(res, 404, { error: "Book not found." });
             return;
           }
-          const raw = fs.readFileSync(entry.fullPath);
+          const rawDisk = fs.readFileSync(entry.fullPath);
+          const payload = includePrivateNotes ? rawDisk : buildSafePublicationZip(rawDisk);
           res.writeHead(200, {
             "Content-Type": "application/octet-stream",
-            "Content-Length": raw.length,
+            "Content-Length": payload.length,
             "Content-Disposition": `attachment; filename="${entry.filename.replace(/"/g, "")}"`,
+            "Cache-Control": "no-store",
           });
-          res.end(raw);
+          res.end(payload);
           return;
         }
 
@@ -379,6 +532,18 @@ export function createPageMasterServer(options = {}) {
           if (!allowUpload) {
             sendJson(res, 403, { error: "Uploads are disabled on this server." });
             return;
+          }
+          const contentLenHeader = req.headers["content-length"];
+          if (contentLenHeader !== undefined) {
+            const declaredLen = Number(contentLenHeader);
+            if (!Number.isFinite(declaredLen) || declaredLen < 0) {
+              sendJson(res, 400, { error: "Invalid Content-Length header." });
+              return;
+            }
+            if (declaredLen > MAX_ARCHIVE_BYTES) {
+              sendJson(res, 413, { error: "Archive exceeds 150 MiB limit." });
+              return;
+            }
           }
           const chunks = [];
           let total = 0;
@@ -392,12 +557,50 @@ export function createPageMasterServer(options = {}) {
           }
           const raw = Buffer.concat(chunks);
           const manifest = readPagemasterManifest(raw, { includePrivateNotes: false });
-          const safeName = `${slugForFile(manifest.book.title || "uploaded-book")}.pagemaster`;
+          const sanitized = !includePrivateNotes;
+          const payloadToStore = sanitized ? buildSafePublicationZip(raw) : raw;
+          const replaceParam = url.searchParams.get("replace");
+          const replaceHeader = String(req.headers["x-pagemaster-replace"] ?? "").trim().toLowerCase();
+          const allowReplace =
+            replaceParam === "1" ||
+            replaceParam === "true" ||
+            replaceHeader === "1" ||
+            replaceHeader === "true";
+          const targetSlug = slugForFile(manifest.book.title || "uploaded-book");
+          const safeName = `${targetSlug}.pagemaster`;
           const dest = path.join(libraryDir, safeName);
+          const existingLib = scanLibrary();
+          const existingEntry = existingLib.get(targetSlug);
+          const fileExists = fs.existsSync(dest);
+          if ((existingEntry || fileExists) && !allowReplace) {
+            sendJson(res, 409, {
+              error: `A book with slug "${targetSlug}" already exists. Pass ?replace=1 to overwrite.`,
+              slug: targetSlug,
+            });
+            return;
+          }
           const tmp = `${dest}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-          fs.writeFileSync(tmp, raw);
-          fs.renameSync(tmp, dest);
-          sendJson(res, 201, { ok: true, slug: slugForFile(safeName), filename: safeName });
+          try {
+            fs.writeFileSync(tmp, payloadToStore);
+            fs.renameSync(tmp, dest);
+          } catch (writeErr) {
+            try {
+              if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+            } catch {}
+            throw writeErr;
+          }
+          if (existingEntry && path.resolve(existingEntry.fullPath) !== path.resolve(dest)) {
+            try {
+              fs.unlinkSync(existingEntry.fullPath);
+            } catch {}
+          }
+          sendJson(res, existingEntry || fileExists ? 200 : 201, {
+            ok: true,
+            slug: targetSlug,
+            filename: safeName,
+            replaced: Boolean(existingEntry || fileExists),
+            sanitized,
+          });
           return;
         }
 
@@ -438,17 +641,26 @@ export function createPageMasterServer(options = {}) {
     }
   });
 
+  server.requestTimeout = 60_000;
+  server.headersTimeout = 15_000;
+
   return server;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const opts = parseArgs(process.argv.slice(2));
-  const host = opts.lan ? "0.0.0.0" : "127.0.0.1";
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`Startup configuration error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
   const server = createPageMasterServer(opts);
-  server.listen(opts.port, host, () => {
+  server.listen(opts.port, opts.host, () => {
     console.log(`PageMaster Studio Web Server ready:`);
     console.log(`  Library: ${opts.libraryDir}`);
+    console.log(`  Bind:    ${opts.host}:${opts.port}`);
     console.log(`  Local:   http://127.0.0.1:${opts.port}`);
     if (opts.lan) {
       const nets = os.networkInterfaces();
@@ -459,8 +671,13 @@ if (isMain) {
           }
         }
       }
-      console.log(`  PIN:     ${opts.pin}`);
     }
+    if (opts.pin && !opts.railway) {
+      console.log(`  PIN:     ${opts.pin}`);
+    } else if (opts.pin) {
+      console.log(`  PIN:     [configured]`);
+    }
+    console.log(`  Proxy:   ${opts.trustProxy ? "trusted" : "direct"}`);
     console.log(`  Uploads: ${opts.allowUpload ? "ENABLED" : "read-only"}`);
   });
 }

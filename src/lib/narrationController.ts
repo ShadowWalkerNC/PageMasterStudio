@@ -8,7 +8,6 @@
  * - Preserves `PageNarrationStatus.freshness` (`current | stale | unverified | none`) verbatim.
  */
 import {
-  buildEstimatedWordTimings,
   buildSpokenWindow,
   resolveWordIndexAtCharOffset,
   resolveWordIndexAtTimeMs,
@@ -108,7 +107,6 @@ export function createNarrationController(deps: NarrationControllerDeps) {
   let currentWords: string[] = [];
   let activeWindow: SpokenWindow | null = null;
   let storedTimings: NarrationTimings | null = null;
-  let estimatedTimings: NarrationTimings | null = null;
 
   let snapshot: NarrationSnapshot = {
     status: "idle-not-generated",
@@ -158,8 +156,9 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     stopRecordedInternal();
     currentWords = [...input.words];
     storedTimings =
-      input.freshness === "stale" ? null : (input.timings ?? null);
-    estimatedTimings = null;
+      input.freshness === "current" && input.timings?.mode === "exact"
+        ? input.timings
+        : null;
 
     const audioFormat = detectAudioFormat(input.audioFile);
     const freshnessNotice = freshnessNoticeFor(input.freshness);
@@ -346,17 +345,10 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     });
   }
 
-  function resolveActiveTimings(durationSec: number): NarrationTimings | null {
-    if (snapshot.freshness === "stale") return null;
-    if (storedTimings) return storedTimings;
-    if (!Number.isFinite(durationSec) || durationSec <= 0 || currentWords.length === 0) {
-      return null;
-    }
-    const durMs = Math.round(durationSec * 1000);
-    if (!estimatedTimings || Math.abs(estimatedTimings.durationMs - durMs) > 150) {
-      estimatedTimings = buildEstimatedWordTimings(currentWords, durMs);
-    }
-    return estimatedTimings;
+  function resolveActiveTimings(_durationSec: number): NarrationTimings | null {
+    if (snapshot.freshness !== "current") return null;
+    if (!storedTimings || storedTimings.mode !== "exact") return null;
+    return storedTimings;
   }
 
   function syncRecordedPlaybackTime(currentTimeSec: number, durationSec: number): void {
@@ -382,7 +374,7 @@ export function createNarrationController(deps: NarrationControllerDeps) {
     }
     const timings = resolveActiveTimings(durationSec);
     if (!timings) {
-      speakFromWord(wordIndex);
+      // Exact word timings unavailable: never invent offsets or talk over recorded audio.
       return;
     }
     const cue = timings.cues.find((c) => c.i === wordIndex) ?? timings.cues[0];

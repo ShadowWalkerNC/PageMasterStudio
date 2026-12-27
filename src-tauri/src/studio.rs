@@ -27,7 +27,7 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -38,6 +38,8 @@ pub const SCENE_PROMPT_MAX_CHARS: usize = 1000;
 pub const CHARACTER_SHEET_MAX_CHARS: usize = 1000;
 pub const CONTENT_NOTICE_MAX_CHARS: usize = 400;
 pub const MODEL_ID_MAX_CHARS: usize = 120;
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 pub const MAX_STAGED_JOBS: usize = 32;
 pub const MAX_BUNDLE_DIR_ENTRIES: usize = 512;
 pub const MAX_BUNDLE_INPUT_BYTES: u64 = 64 * 1024 * 1024;
@@ -242,6 +244,8 @@ pub fn validate_scene_prompt(prompt_text: &str) -> Result<(), String> {
     validate_plain_optional_field(prompt_text, SCENE_PROMPT_MAX_CHARS, "Scene / artwork prompt")
 }
 
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssetProvenance {
     pub target_key: String,
@@ -263,6 +267,8 @@ pub struct AssetProvenance {
     pub created_at: String,
 }
 
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioBookSnapshot {
     pub settings: IllustrationSettings,
@@ -289,6 +295,8 @@ pub struct IllustrationEstimate {
     pub consent_label: String,
 }
 
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 pub struct ProviderGenerateRequest<'a> {
     pub trim: &'a str,
     pub target_key: &'a str,
@@ -299,6 +307,8 @@ pub struct ProviderGenerateRequest<'a> {
 
 pub trait IllustrationProvider: Send + Sync {
     fn estimate(&self, model: &str, target_count: usize) -> IllustrationEstimate;
+    /// Milestone 2 illustration-provider scaffold
+    #[allow(dead_code)]
     fn generate(
         &self,
         req: &ProviderGenerateRequest<'_>,
@@ -474,6 +484,8 @@ pub fn provider_for(id: &str) -> Result<Box<dyn IllustrationProvider>, String> {
     }
 }
 
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 pub struct GeneratedIllustrationPreview {
     pub job_id: String,
@@ -491,6 +503,8 @@ pub struct GeneratedIllustrationPreview {
     pub estimate_summary: String,
 }
 
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 pub struct StagedIllustrationEntry {
     pub book_id: String,
     pub target_key: String,
@@ -502,6 +516,8 @@ pub struct StagedIllustrationEntry {
     pub prompt_snapshot: String,
 }
 
+/// Milestone 2 illustration-provider scaffold
+#[allow(dead_code)]
 #[derive(Clone, Default)]
 pub struct IllustrationJobStore {
     pub cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
@@ -1801,6 +1817,7 @@ pub fn unique_page_hashes(report: &BundleInspectionReport) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn preserves_intentional_manuscript_edge_whitespace() {

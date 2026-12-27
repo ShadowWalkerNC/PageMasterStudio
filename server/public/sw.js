@@ -1,5 +1,19 @@
-const SHELL_CACHE = "pagemaster-shell-v1";
+const SHELL_CACHE = "pagemaster-shell-v4";
 const SHELL_ASSETS = ["/", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
+
+async function purgeBookCaches() {
+  const keys = await caches.keys();
+  await Promise.all(
+    keys.filter((k) => k.startsWith("pagemaster-book-")).map((k) => caches.delete(k)),
+  );
+}
+
+function isCacheableBookRead(pathname) {
+  return (
+    /^\/api\/books\/[a-z0-9-]+$/.test(pathname) ||
+    /^\/api\/books\/[a-z0-9-]+\/asset\/assets\/[A-Za-z0-9._-]+$/.test(pathname)
+  );
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -22,6 +36,16 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data) return;
+  if (data.type === "EVICT_BOOK" && typeof data.slug === "string" && data.slug) {
+    event.waitUntil(caches.delete(`pagemaster-book-${data.slug}`));
+  } else if (data.type === "PURGE_BOOK_CACHES") {
+    event.waitUntil(purgeBookCaches());
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
@@ -30,6 +54,43 @@ self.addEventListener("fetch", (event) => {
 
   // Never intercept range requests (let browser stream audio chunks directly when online).
   if (req.headers.has("range")) return;
+
+  if (url.pathname.startsWith("/api/")) {
+    // Non-cacheable auth/status/list/download API routes are strictly network-only.
+    if (!isCacheableBookRead(url.pathname)) {
+      event.respondWith(
+        fetch(req).catch(
+          () =>
+            new Response(JSON.stringify({ error: "Offline" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json; charset=utf-8" },
+            }),
+        ),
+      );
+      return;
+    }
+
+    // Protected/book API reads are strictly network-first. Never return cached data on 401/403.
+    event.respondWith(
+      fetch(req)
+        .then(async (res) => {
+          if (res.status === 401 || res.status === 403) {
+            await purgeBookCaches();
+          }
+          return res;
+        })
+        .catch(() =>
+          caches.match(req).then((cached) => {
+            if (cached) return cached;
+            return new Response(JSON.stringify({ error: "Offline" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json; charset=utf-8" },
+            }),
+          }),
+        ),
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(req).then((cached) => {

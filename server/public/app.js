@@ -1,11 +1,11 @@
 /**
  * PageMaster Studio Multi-Device PWA Reader (zero framework, zero innerHTML with untrusted text).
- * Features: LAN PIN unlock, bookshelf grid, touch-swipe & keyboard page turns,
- * real-time Follow-Along word highlighting synced to Kokoro timings (or estimated fallback),
- * tap-a-word seek, playback speed, auto-turn pages, Light/Sepia/Dark themes, and Save Offline.
+ * Features: LAN/Railway PIN unlock, bookshelf search & pagination, series management (upload/replace/delete),
+ * touch-swipe & keyboard page turns, real-time Follow-Along word highlighting synced to Kokoro timings
+ * (or estimated fallback), tap-a-word seek, playback speed, auto-turn pages, Light/Sepia/Dark themes, and Save Offline.
  */
-const mainEl = document.getElementById("main");
-const topbarActions = document.getElementById("topbar-actions");
+const mainEl = typeof document !== "undefined" ? document.getElementById("main") : null;
+const topbarActions = typeof document !== "undefined" ? document.getElementById("topbar-actions") : null;
 
 const state = {
   view: "shelf",
@@ -13,15 +13,24 @@ const state = {
   books: [],
   activeBook: null,
   pageIndex: 0,
+  searchQuery: "",
+  shelfPage: 1,
+  confirmDeleteSlug: null,
+  shelfError: "",
+  shelfNotice: "",
+  busySlug: null,
   theme: loadTheme(),
   followAlong: true,
   autoTurn: false,
   speed: 1.0,
   rafId: 0,
   pendingAutoPlay: false,
+  pendingSeek: null,
+  activeAudioSlideIdx: null,
   audioEl: null,
-  wordNodes: new Map(),
-  activeWordIdx: null,
+  wordNodesBySlide: new Map(),
+  wordsBySlide: new Map(),
+  activeWordKey: null,
   currentCues: null,
   currentTimingMode: null,
   touchStartX: null,
@@ -31,6 +40,7 @@ const state = {
 
 function loadTheme() {
   try {
+    if (typeof localStorage === "undefined") return "light";
     const t = localStorage.getItem("pm.pwa.theme");
     if (t === "sepia" || t === "dark" || t === "light") return t;
   } catch {}
@@ -39,9 +49,13 @@ function loadTheme() {
 
 function applyTheme(theme) {
   state.theme = theme;
-  document.documentElement.dataset.theme = theme;
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.theme = theme;
+  }
   try {
-    localStorage.setItem("pm.pwa.theme", theme);
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("pm.pwa.theme", theme);
+    }
   } catch {}
 }
 
@@ -75,21 +89,24 @@ function trimAspect(trim) {
   return "1 / 1";
 }
 
-function parseStoryBlocks(raw) {
+export function parseStoryBlocks(raw) {
   const blocks = [];
-  for (const chunk of String(raw || "").split(/\r?\n\s*\r?\n/)) {
-    const t = chunk.trim();
-    if (!t) continue;
-    if (t.startsWith("# ")) {
-      blocks.push({ kind: "heading", text: t.slice(2).trim() });
+  for (const rawLine of String(raw || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trimEnd();
+    if (!trimmed.trim()) continue;
+    if (trimmed.startsWith("# ")) {
+      const content = trimmed.slice(2).trim();
+      if (content) {
+        blocks.push({ kind: "heading", text: content });
+      }
     } else {
-      blocks.push({ kind: "para", text: t });
+      blocks.push({ kind: "para", text: trimmed });
     }
   }
   return blocks;
 }
 
-function parseInlineRuns(text) {
+export function parseInlineRuns(text) {
   const runs = [];
   const re = /(\*\*[^*]+\*\*|\*[^*]+\*)/g;
   let last = 0;
@@ -133,15 +150,17 @@ function resolveWordAtMs(cues, ms) {
   return ms <= last.e + 250 ? last.i : null;
 }
 
-function setActiveWord(idx) {
-  if (state.activeWordIdx === idx) return;
-  if (state.activeWordIdx !== null) {
-    const prev = state.wordNodes.get(state.activeWordIdx);
+function setActiveWord(idx, slideIdx = state.activeAudioSlideIdx) {
+  const nextKey = idx === null || slideIdx === null || slideIdx === undefined ? null : `${slideIdx}:${idx}`;
+  if (state.activeWordKey === nextKey) return;
+  if (state.activeWordKey !== null) {
+    const [prevSlideStr, prevIdxStr] = state.activeWordKey.split(":");
+    const prev = state.wordNodesBySlide.get(Number(prevSlideStr))?.get(Number(prevIdxStr));
     if (prev) prev.classList.remove("is-active");
   }
-  state.activeWordIdx = idx;
-  if (idx !== null) {
-    const next = state.wordNodes.get(idx);
+  state.activeWordKey = nextKey;
+  if (nextKey !== null) {
+    const next = state.wordNodesBySlide.get(slideIdx)?.get(idx);
     if (next) next.classList.add("is-active");
   }
 }
@@ -155,8 +174,8 @@ function stopSyncLoop() {
 
 function syncFromAudio() {
   const audio = state.audioEl;
-  if (!state.followAlong || !audio || !state.currentCues) return;
-  setActiveWord(resolveWordAtMs(state.currentCues, audio.currentTime * 1000));
+  if (!state.followAlong || !audio || !state.currentCues || state.activeAudioSlideIdx === null) return;
+  setActiveWord(resolveWordAtMs(state.currentCues, audio.currentTime * 1000), state.activeAudioSlideIdx);
 }
 
 function startSyncLoop() {
@@ -173,7 +192,72 @@ function startSyncLoop() {
   state.rafId = requestAnimationFrame(step);
 }
 
+async function evictBookCache(slug) {
+  try {
+    if (typeof caches !== "undefined") {
+      await caches.delete(`pagemaster-book-${slug}`);
+    }
+    if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "EVICT_BOOK", slug });
+    }
+  } catch {}
+}
+
+export async function purgeAllBookCaches() {
+  try {
+    if (typeof caches !== "undefined") {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.filter((k) => k.startsWith("pagemaster-book-")).map((k) => caches.delete(k)),
+      );
+    }
+    if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "PURGE_BOOK_CACHES" });
+    }
+  } catch {}
+}
+
+export function canSaveBookOffline(status) {
+  return Boolean(status && !status.authRequired);
+}
+
+export function hasSharedSpreadIllustration(leftSlide, rightSlide) {
+  if (!leftSlide || !rightSlide) return false;
+  if (leftSlide.kind !== "page" || rightSlide.kind !== "page") return false;
+  const lp = leftSlide.page;
+  const rp = rightSlide.page;
+  if (!lp || !rp) return false;
+  if (lp.layout === "text-only" || rp.layout === "text-only") return false;
+  const sameImage = Boolean(lp.image && rp.image && lp.image === rp.image);
+  const sameSha = Boolean(lp.image_sha256 && rp.image_sha256 && lp.image_sha256 === rp.image_sha256);
+  const sameUrl = Boolean(lp.image_url && rp.image_url && lp.image_url === rp.image_url);
+  return sameImage || sameSha || sameUrl;
+}
+
+function shelfPageSize() {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(max-width: 40rem)").matches ? 6 : 12;
+  }
+  return 12;
+}
+
+async function logout() {
+  stopSyncLoop();
+  if (state.audioEl) state.audioEl.pause();
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  await purgeAllBookCaches();
+  if (state.status) state.status.authenticated = false;
+  state.books = [];
+  state.activeBook = null;
+  state.confirmDeleteSlug = null;
+  state.shelfError = "";
+  state.shelfNotice = "";
+  state.offlineStatus = "";
+  renderPinPrompt();
+}
+
 function renderTopbar() {
+  if (!topbarActions) return;
   clear(topbarActions);
   const nextTheme = state.theme === "light" ? "sepia" : state.theme === "sepia" ? "dark" : "light";
   topbarActions.appendChild(
@@ -204,9 +288,21 @@ function renderTopbar() {
       }),
     );
   }
+  if (state.status?.authRequired && state.view !== "pin") {
+    topbarActions.appendChild(
+      el("button", {
+        class: "btn",
+        type: "button",
+        text: "Lock / Log out",
+        onclick: logout,
+      }),
+    );
+  }
 }
 
 function renderPinPrompt(errorMsg = "") {
+  state.view = "pin";
+  renderTopbar();
   clear(mainEl);
   const input = el("input", {
     type: "password",
@@ -232,12 +328,13 @@ function renderPinPrompt(errorMsg = "") {
           renderPinPrompt(data.error || "Incorrect PIN.");
           return;
         }
+        if (state.status) state.status.authenticated = true;
         await loadBooksAndRender();
       },
     },
     [
       el("h2", { text: "Family Shelf Locked" }),
-      el("p", { class: "meta", text: "Enter the PIN shown in the PageMaster web server terminal." }),
+      el("p", { class: "meta", text: "Enter the PIN to unlock this PageMaster Studio bookshelf." }),
       input,
       errorMsg ? el("p", { class: "error", role: "alert", text: errorMsg }) : null,
       el("button", { class: "btn btn-primary", type: "submit", text: "Unlock Bookshelf" }),
@@ -247,15 +344,302 @@ function renderPinPrompt(errorMsg = "") {
   input.focus();
 }
 
+async function uploadArchiveFile(file, { replace = false, expectedSlug = null } = {}) {
+  state.shelfError = "";
+  state.shelfNotice = "";
+  const url = replace ? "/api/upload?replace=1" : "/api/upload";
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: replace ? { "X-Pagemaster-Replace": "1" } : {},
+      body: await file.arrayBuffer(),
+    });
+    if (res.status === 401) {
+      await purgeAllBookCaches();
+      renderPinPrompt("Session expired. Enter PIN to continue.");
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      state.shelfError = data.error || `Upload failed (${res.status}).`;
+      renderShelfResults();
+      return;
+    }
+    if (expectedSlug) await evictBookCache(expectedSlug);
+    if (data.slug) await evictBookCache(data.slug);
+    state.shelfNotice = data.replaced
+      ? `Replaced "${data.slug}" successfully.`
+      : `Uploaded "${data.slug}" successfully.`;
+    await loadBooksAndRender();
+  } catch {
+    state.shelfError = "Upload failed due to a network or server error.";
+    renderShelfResults();
+  }
+}
+
+async function deleteBookBySlug(slug) {
+  state.shelfError = "";
+  state.shelfNotice = "";
+  state.busySlug = slug;
+  renderShelfResults();
+  try {
+    const res = await fetch(`/api/books/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    if (res.status === 401) {
+      state.busySlug = null;
+      await purgeAllBookCaches();
+      renderPinPrompt("Session expired. Enter PIN to continue.");
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    state.busySlug = null;
+    if (!res.ok) {
+      state.shelfError = data.error || `Could not delete "${slug}".`;
+      renderShelfResults();
+      return;
+    }
+    state.confirmDeleteSlug = null;
+    await evictBookCache(slug);
+    state.shelfNotice = `Deleted "${slug}".`;
+    await loadBooksAndRender();
+  } catch {
+    state.busySlug = null;
+    state.shelfError = `Could not delete "${slug}".`;
+    renderShelfResults();
+  }
+}
+
+let shelfResultsEl = null;
+let shelfCountEl = null;
+
+function filteredBooks() {
+  const q = state.searchQuery.trim().toLowerCase();
+  if (!q) return state.books;
+  return state.books.filter(
+    (b) =>
+      String(b.title || "").toLowerCase().includes(q) ||
+      String(b.author || "").toLowerCase().includes(q),
+  );
+}
+
+function renderShelfResults() {
+  if (!shelfResultsEl) return;
+  clear(shelfResultsEl);
+
+  if (state.shelfError) {
+    shelfResultsEl.appendChild(
+      el("div", { class: "alert-banner", role: "alert" }, [
+        el("span", { text: state.shelfError }),
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: "Dismiss",
+          onclick: () => {
+            state.shelfError = "";
+            renderShelfResults();
+          },
+        }),
+      ]),
+    );
+  }
+  if (state.shelfNotice) {
+    shelfResultsEl.appendChild(
+      el("div", { class: "notice-banner", role: "status" }, [
+        el("span", { text: state.shelfNotice }),
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: "Dismiss",
+          onclick: () => {
+            state.shelfNotice = "";
+            renderShelfResults();
+          },
+        }),
+      ]),
+    );
+  }
+
+  const matched = filteredBooks();
+  const perPage = shelfPageSize();
+  const totalPages = Math.max(1, Math.ceil(matched.length / perPage));
+  state.shelfPage = Math.max(1, Math.min(totalPages, state.shelfPage));
+  const startIdx = (state.shelfPage - 1) * perPage;
+  const pageItems = matched.slice(startIdx, startIdx + perPage);
+
+  if (shelfCountEl) {
+    if (state.searchQuery.trim()) {
+      shelfCountEl.textContent = `${matched.length} of ${state.books.length} books matching "${state.searchQuery.trim()}"`;
+    } else {
+      shelfCountEl.textContent = `${state.books.length} ${state.books.length === 1 ? "book" : "books"} available`;
+    }
+  }
+
+  if (state.books.length === 0) {
+    shelfResultsEl.appendChild(
+      el("p", {
+        class: "status-msg",
+        text: "No .pagemaster books found in the server library folder yet.",
+      }),
+    );
+    return;
+  }
+
+  if (matched.length === 0) {
+    shelfResultsEl.appendChild(
+      el("p", {
+        class: "status-msg",
+        role: "status",
+        text: `No books match "${state.searchQuery.trim()}".`,
+      }),
+    );
+    return;
+  }
+
+  const canManage = Boolean(state.status?.allowUpload && (!state.status?.authRequired || state.status?.authenticated));
+
+  const grid = el("ul", { class: "shelf-grid" });
+  for (const b of pageItems) {
+    const coverBox = el("div", {
+      class: "cover-box",
+      style: `--cover-color:${b.cover_color || "#8c3f1d"};--trim-aspect:${trimAspect(b.trim)}`,
+    });
+    if (b.cover_url) {
+      coverBox.appendChild(el("img", { src: b.cover_url, alt: b.cover_alt || `${b.title} cover` }));
+    } else {
+      coverBox.appendChild(el("strong", { text: b.title }));
+    }
+
+    const cardChildren = [
+      coverBox,
+      el("h3", { text: b.title }),
+      el("p", { class: "meta", style: "margin:0", text: `by ${b.author}` }),
+      el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem" }, [
+        el("span", { class: "badge", text: ageLabel(b.age_band) }),
+        el("span", { class: "badge", text: `${b.page_count} pages` }),
+        b.has_audio ? el("span", { class: "badge", text: "Audio" }) : null,
+      ]),
+      el("div", { class: "card-actions" }, [
+        el("button", {
+          class: "btn btn-primary",
+          type: "button",
+          text: "Read Book",
+          onclick: () => openBook(b.slug),
+        }),
+      ]),
+    ];
+
+    if (canManage) {
+      const replaceInput = el("input", {
+        type: "file",
+        accept: ".pagemaster",
+        hidden: true,
+        onchange: async () => {
+          const f = replaceInput.files?.[0];
+          replaceInput.value = "";
+          if (!f) return;
+          await uploadArchiveFile(f, { replace: true, expectedSlug: b.slug });
+        },
+      });
+      if (state.confirmDeleteSlug === b.slug) {
+        cardChildren.push(
+          el("div", { class: "card-manage", role: "group", "aria-label": `Confirm deleting ${b.title}` }, [
+            el("button", {
+              class: "btn btn-danger",
+              type: "button",
+              disabled: state.busySlug === b.slug,
+              text: state.busySlug === b.slug ? "Deleting…" : "Confirm delete",
+              onclick: () => deleteBookBySlug(b.slug),
+            }),
+            el("button", {
+              class: "btn",
+              type: "button",
+              disabled: state.busySlug === b.slug,
+              text: "Cancel",
+              onclick: () => {
+                state.confirmDeleteSlug = null;
+                renderShelfResults();
+              },
+            }),
+          ]),
+        );
+      } else {
+        cardChildren.push(
+          el("div", { class: "card-manage" }, [
+            replaceInput,
+            el("button", {
+              class: "btn",
+              type: "button",
+              text: "Replace",
+              "aria-label": `Replace ${b.title}`,
+              onclick: () => replaceInput.click(),
+            }),
+            el("button", {
+              class: "btn",
+              type: "button",
+              text: "Delete",
+              "aria-label": `Delete ${b.title}`,
+              onclick: () => {
+                state.confirmDeleteSlug = b.slug;
+                renderShelfResults();
+              },
+            }),
+          ]),
+        );
+      }
+    }
+
+    const card = el("li", {}, [el("article", { class: "book-card" }, cardChildren)]);
+    grid.appendChild(card);
+  }
+  shelfResultsEl.appendChild(grid);
+
+  if (totalPages > 1) {
+    shelfResultsEl.appendChild(
+      el("nav", { class: "pagination-bar", "aria-label": "Bookshelf pages" }, [
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: "← Previous",
+          disabled: state.shelfPage <= 1,
+          onclick: () => {
+            state.shelfPage = Math.max(1, state.shelfPage - 1);
+            renderShelfResults();
+          },
+        }),
+        el("span", {
+          class: "meta",
+          role: "status",
+          text: `Page ${state.shelfPage} of ${totalPages} (${matched.length} books)`,
+        }),
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: "Next →",
+          disabled: state.shelfPage >= totalPages,
+          onclick: () => {
+            state.shelfPage = Math.min(totalPages, state.shelfPage + 1);
+            renderShelfResults();
+          },
+        }),
+      ]),
+    );
+  }
+}
+
 function renderShelf() {
   clear(mainEl);
+  shelfCountEl = el("p", {
+    class: "meta",
+    style: "margin:0.15rem 0 0",
+    text: `${state.books.length} ${state.books.length === 1 ? "book" : "books"} available`,
+  });
   const bar = el("div", { class: "shelf-bar" }, [
     el("div", {}, [
       el("h2", { style: "margin:0", text: "Bookshelf" }),
+      shelfCountEl,
       el("p", {
         class: "meta",
         style: "margin:0.15rem 0 0",
-        text: `${state.books.length} ${state.books.length === 1 ? "book" : "books"} available`,
+        text: "Optional local/LAN reader · Single-PIN explicit export/upload (no user accounts or automatic sync)",
       }),
     ]),
   ]);
@@ -266,10 +650,9 @@ function renderShelf() {
       hidden: true,
       onchange: async () => {
         const f = fileInput.files?.[0];
+        fileInput.value = "";
         if (!f) return;
-        const res = await fetch("/api/upload", { method: "POST", body: await f.arrayBuffer() });
-        if (res.ok) await loadBooksAndRender();
-        else alert((await res.json().catch(() => ({}))).error || "Upload failed.");
+        await uploadArchiveFile(f, { replace: false });
       },
     });
     bar.appendChild(
@@ -286,52 +669,26 @@ function renderShelf() {
   }
   mainEl.appendChild(bar);
 
-  if (state.books.length === 0) {
-    mainEl.appendChild(
-      el("p", {
-        class: "status-msg",
-        text: "No .pagemaster books found in the server library folder yet.",
-      }),
-    );
-    return;
-  }
+  const searchInput = el("input", {
+    type: "search",
+    class: "shelf-search",
+    "aria-label": "Search books by title or author",
+    placeholder: "Search books by title or author…",
+    value: state.searchQuery,
+    oninput: (e) => {
+      state.searchQuery = e.target.value;
+      state.shelfPage = 1;
+      renderShelfResults();
+    },
+  });
+  mainEl.appendChild(el("div", { class: "shelf-controls" }, [searchInput]));
 
-  const grid = el("ul", { class: "shelf-grid" });
-  for (const b of state.books) {
-    const coverBox = el("div", {
-      class: "cover-box",
-      style: `--cover-color:${b.cover_color || "#8c3f1d"};--trim-aspect:${trimAspect(b.trim)}`,
-    });
-    if (b.cover_url) {
-      coverBox.appendChild(el("img", { src: b.cover_url, alt: b.cover_alt || `${b.title} cover` }));
-    } else {
-      coverBox.appendChild(el("strong", { text: b.title }));
-    }
-    const card = el("li", {}, [
-      el("article", { class: "book-card" }, [
-        coverBox,
-        el("h3", { style: "margin:0;font-size:1.05rem", text: b.title }),
-        el("p", { class: "meta", style: "margin:0", text: `by ${b.author}` }),
-        el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem" }, [
-          el("span", { class: "badge", text: ageLabel(b.age_band) }),
-          el("span", { class: "badge", text: `${b.page_count} pages` }),
-          b.has_audio ? el("span", { class: "badge", text: "Audio" }) : null,
-        ]),
-        el("button", {
-          class: "btn btn-primary",
-          type: "button",
-          style: "margin-top:auto",
-          text: "Read Book",
-          onclick: () => openBook(b.slug),
-        }),
-      ]),
-    ]);
-    grid.appendChild(card);
-  }
-  mainEl.appendChild(grid);
+  shelfResultsEl = el("div");
+  mainEl.appendChild(shelfResultsEl);
+  renderShelfResults();
 }
 
-function buildReaderSlides(data) {
+export function buildReaderSlides(data) {
   const slides = [{ kind: "cover" }];
   if (data.book.dedication?.trim()) slides.push({ kind: "dedication", text: data.book.dedication });
   for (const p of data.pages) slides.push({ kind: "page", page: p });
@@ -339,7 +696,101 @@ function buildReaderSlides(data) {
   return slides;
 }
 
+export function shouldWrapPageIllustration(page) {
+  if (!page) return false;
+  const hasImage = page.layout !== "text-only" && Boolean(page.image_url);
+  if (!hasImage || page.layout === "full-bleed") return false;
+  return String(page.text || "").trim().length > 120;
+}
+
+export function isSpreadViewport() {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(min-width: 52rem)").matches;
+  }
+  return false;
+}
+
+function slideLabel(slide, totalPages) {
+  if (!slide) return "";
+  if (slide.kind === "cover") return "Cover";
+  if (slide.kind === "page") return `Page ${slide.page.position} of ${totalPages}`;
+  return slide.kind[0].toUpperCase() + slide.kind.slice(1);
+}
+
+export function computeSpreadView(slides, pageIndex, spreadMode = isSpreadViewport(), totalPages = null) {
+  if (!slides || slides.length === 0) {
+    return {
+      kind: "empty",
+      slideIndex: 0,
+      leftIdx: null,
+      rightIdx: null,
+      prevIndex: null,
+      nextIndex: null,
+      label: "",
+    };
+  }
+  const pageCount =
+    totalPages ?? slides.reduce((acc, s) => (s.kind === "page" ? acc + 1 : acc), 0);
+  if (pageIndex < 0 || slides[Math.max(0, Math.min(slides.length - 1, pageIndex))]?.kind === "cover") {
+    return {
+      kind: "cover",
+      slideIndex: 0,
+      leftIdx: 0,
+      rightIdx: null,
+      prevIndex: null,
+      nextIndex: slides.length > 1 ? 1 : null,
+      label: `Cover (1/${slides.length})`,
+    };
+  }
+  const idx = Math.max(0, Math.min(slides.length - 1, pageIndex));
+  if (!spreadMode) {
+    return {
+      kind: "single",
+      slideIndex: idx,
+      leftIdx: idx,
+      rightIdx: null,
+      prevIndex: idx > 0 ? idx - 1 : null,
+      nextIndex: idx < slides.length - 1 ? idx + 1 : null,
+      label: `${slideLabel(slides[idx], pageCount)} (${idx + 1}/${slides.length})`,
+    };
+  }
+  const interiorOffset = idx - 1;
+  const spreadStart = 1 + (interiorOffset - (interiorOffset % 2));
+  const leftIdx = spreadStart;
+  const rightIdx = spreadStart + 1 < slides.length ? spreadStart + 1 : null;
+  const prevIndex = leftIdx >= 3 ? leftIdx - 2 : 0;
+  const nextIndex = leftIdx + 2 < slides.length ? leftIdx + 2 : null;
+
+  const leftSlide = slides[leftIdx];
+  const rightSlide = rightIdx !== null ? slides[rightIdx] : null;
+  let label;
+  if (leftSlide?.kind === "page" && rightSlide?.kind === "page") {
+    label = `Pages ${leftSlide.page.position}–${rightSlide.page.position} of ${pageCount}`;
+  } else if (leftSlide?.kind === "page" && !rightSlide) {
+    label = `Page ${leftSlide.page.position} of ${pageCount}`;
+  } else if (rightSlide) {
+    label = `${slideLabel(leftSlide, pageCount)} · ${slideLabel(rightSlide, pageCount)}`;
+  } else {
+    label = slideLabel(leftSlide, pageCount);
+  }
+
+  return {
+    kind: "spread",
+    slideIndex: leftIdx,
+    leftIdx,
+    rightIdx,
+    prevIndex,
+    nextIndex,
+    label,
+  };
+}
+
 async function saveBookOffline(data) {
+  if (!canSaveBookOffline(state.status)) {
+    state.offlineStatus = "Offline caching is disabled when PIN protection is enabled.";
+    renderReader();
+    return;
+  }
   if (!("caches" in window)) {
     state.offlineStatus = "Offline caching is unavailable in this browser.";
     renderReader();
@@ -362,10 +813,167 @@ async function saveBookOffline(data) {
   renderReader();
 }
 
+function buildStoryTextNode(p, slideIdx) {
+  const textBox = el("div", {
+    class: "story-text",
+    style: `text-align:${p.text_align || "left"};font-size:${p.font_size === "lg" ? "1.35rem" : p.font_size === "sm" ? "0.95rem" : "1.12rem"}`,
+  });
+  const allWords = [];
+  const wordNodes = new Map();
+  state.wordNodesBySlide.set(slideIdx, wordNodes);
+  state.wordsBySlide.set(slideIdx, allWords);
+  let wIdx = 0;
+
+  const appendWords = (parent, str) => {
+    for (const chunk of str.split(/(\s+)/)) {
+      if (!chunk) continue;
+      if (/^\s+$/.test(chunk)) {
+        parent.appendChild(document.createTextNode(chunk));
+      } else {
+        const myIdx = wIdx++;
+        allWords.push(chunk);
+        const span = el("span", {
+          class: "story-word",
+          text: chunk,
+          onclick: () => seekToWord(slideIdx, myIdx),
+        });
+        wordNodes.set(myIdx, span);
+        parent.appendChild(span);
+      }
+    }
+  };
+
+  for (const block of parseStoryBlocks(p.text)) {
+    const node = el(block.kind === "heading" ? "h2" : "p");
+    for (const run of parseInlineRuns(block.text)) {
+      if (run.kind === "bold") {
+        const s = el("strong");
+        appendWords(s, run.text);
+        node.appendChild(s);
+      } else if (run.kind === "italic") {
+        const s = el("em");
+        appendWords(s, run.text);
+        node.appendChild(s);
+      } else {
+        appendWords(node, run.text);
+      }
+    }
+    textBox.appendChild(node);
+  }
+  return textBox;
+}
+
+function renderBookPageCard(slide, slideIdx, sideClass, data, totalPages, sharedSpread = false) {
+  if (!slide) {
+    return el("article", { class: `book-page ${sideClass} book-verso-leaf`, "aria-label": "End of book leaf" }, [
+      el("div", { class: "book-verso-inner" }, [
+        el("div", { class: "book-verso-ornament", "aria-hidden": "true", text: "❦" }),
+        el("p", { style: "margin:0 0 0.35rem;font-weight:700", text: data.book.title }),
+        el("p", { class: "meta", style: "margin:0", text: `by ${data.book.author}` }),
+      ]),
+    ]);
+  }
+
+  const isAudioActive = state.activeAudioSlideIdx === slideIdx;
+  const pageEl = el("article", {
+    class: `book-page ${sideClass}${isAudioActive ? " is-audio-active" : ""}${sharedSpread ? " is-shared-spread-leaf" : ""}`,
+  });
+
+  if (slide.kind === "dedication" || slide.kind === "credits") {
+    pageEl.appendChild(
+      el("div", { class: "book-page-body", style: "display:flex;flex-direction:column;justify-content:center;text-align:center;padding:1.5rem 0.5rem" }, [
+        slide.kind === "credits" ? el("h2", { text: "Credits" }) : null,
+        el("p", {
+          style: slide.kind === "dedication" ? "font-style:italic;font-size:1.2rem" : "",
+          text: slide.text,
+        }),
+      ]),
+    );
+    pageEl.appendChild(
+      el("footer", { class: "book-page-footer" }, [
+        el("span", { class: "page-number", text: slide.kind === "dedication" ? "Dedication" : "Credits" }),
+      ]),
+    );
+    return pageEl;
+  }
+
+  const p = slide.page;
+  const hasImage = p.layout !== "text-only" && Boolean(p.image_url) && !sharedSpread;
+  const wrapArt = !sharedSpread && shouldWrapPageIllustration(p);
+  const bodyEl = el("div", { class: "book-page-body" });
+
+  if (wrapArt) {
+    const flow = el("div", { class: "page-flow" }, [
+      el("figure", { class: "page-art page-art-wrap" }, [
+        el("img", { src: p.image_url, alt: p.image_alt || "Page illustration" }),
+        p.caption ? el("figcaption", { class: "page-caption", text: p.caption }) : null,
+      ]),
+      buildStoryTextNode(p, slideIdx),
+    ]);
+    bodyEl.appendChild(flow);
+  } else {
+    const layoutClass =
+      p.layout === "side-by-side"
+        ? "layout-side-by-side"
+        : p.layout === "full-bleed"
+          ? "layout-full-bleed"
+          : p.layout === "text-only"
+            ? "layout-text-only"
+            : "layout-art-top";
+    const wrap = el("div", { class: layoutClass });
+    if (hasImage) {
+      wrap.appendChild(
+        el("figure", { class: "page-art" }, [
+          el("img", { src: p.image_url, alt: p.image_alt || "Page illustration" }),
+          p.caption ? el("figcaption", { class: "page-caption", text: p.caption }) : null,
+        ]),
+      );
+    }
+    wrap.appendChild(buildStoryTextNode(p, slideIdx));
+    bodyEl.appendChild(wrap);
+  }
+  pageEl.appendChild(bodyEl);
+
+  const footerChildren = [
+    el("span", {
+      class: "page-number",
+      "aria-label": `Page ${p.position} of ${totalPages}`,
+      text: `${p.position}`,
+    }),
+  ];
+  if (p.audio_url) {
+    footerChildren.push(
+      el("button", {
+        class: "btn page-listen-btn",
+        type: "button",
+        "aria-pressed": String(isAudioActive),
+        "aria-label": `Listen to page ${p.position}`,
+        text: isAudioActive ? "🔊 Listening" : "▶ Listen",
+        onclick: () => toggleSlideAudio(slideIdx),
+      }),
+    );
+  }
+  pageEl.appendChild(el("footer", { class: "book-page-footer" }, footerChildren));
+  return pageEl;
+}
+
+function toggleSlideAudio(slideIdx) {
+  if (state.activeAudioSlideIdx === slideIdx && state.audioEl) {
+    if (state.audioEl.paused) state.audioEl.play().catch(() => {});
+    else state.audioEl.pause();
+    return;
+  }
+  state.activeAudioSlideIdx = slideIdx;
+  state.pendingSeek = null;
+  state.pendingAutoPlay = true;
+  renderReader();
+}
+
 function renderReader() {
   stopSyncLoop();
-  state.wordNodes = new Map();
-  state.activeWordIdx = null;
+  state.wordNodesBySlide = new Map();
+  state.wordsBySlide = new Map();
+  state.activeWordKey = null;
   state.currentCues = null;
   state.currentTimingMode = null;
   state.audioEl = null;
@@ -373,34 +981,51 @@ function renderReader() {
   clear(mainEl);
   const data = state.activeBook;
   const slides = buildReaderSlides(data);
-  state.pageIndex = Math.max(0, Math.min(slides.length - 1, state.pageIndex));
-  const slide = slides[state.pageIndex];
+  const spreadMode = isSpreadViewport();
+  const view = computeSpreadView(slides, state.pageIndex, spreadMode, data.pages.length);
+  state.pageIndex = view.slideIndex;
+
+  const visibleIndices =
+    view.kind === "spread"
+      ? [view.leftIdx, view.rightIdx].filter((i) => i !== null)
+      : [view.leftIdx].filter((i) => i !== null);
+
+  if (
+    state.activeAudioSlideIdx === null ||
+    !visibleIndices.includes(state.activeAudioSlideIdx) ||
+    !slides[state.activeAudioSlideIdx]?.page?.audio_url
+  ) {
+    const firstAudioIdx = visibleIndices.find((i) => slides[i]?.kind === "page" && slides[i].page.audio_url);
+    state.activeAudioSlideIdx = firstAudioIdx ?? null;
+  }
 
   const toolbar = el("div", { class: "reader-toolbar" }, [
     el("button", {
       class: "btn",
       type: "button",
       text: "← Prev",
-      disabled: state.pageIndex === 0,
+      disabled: view.prevIndex === null,
       onclick: () => turnPage(-1),
     }),
     el("span", {
       class: "meta",
       role: "status",
-      text: `${slide.kind === "cover" ? "Cover" : slide.kind === "page" ? `Page ${slide.page.position} of ${data.pages.length}` : slide.kind[0].toUpperCase() + slide.kind.slice(1)} (${state.pageIndex + 1}/${slides.length})`,
+      text: view.label,
     }),
     el("div", { style: "display:flex;gap:0.4rem;flex-wrap:wrap" }, [
-      el("button", {
-        class: "btn",
-        type: "button",
-        text: "Save Offline",
-        onclick: () => saveBookOffline(data),
-      }),
+      canSaveBookOffline(state.status)
+        ? el("button", {
+            class: "btn",
+            type: "button",
+            text: "Save Offline",
+            onclick: () => saveBookOffline(data),
+          })
+        : null,
       el("button", {
         class: "btn btn-primary",
         type: "button",
         text: "Next →",
-        disabled: state.pageIndex >= slides.length - 1,
+        disabled: view.nextIndex === null,
         onclick: () => turnPage(1),
       }),
     ]),
@@ -412,7 +1037,7 @@ function renderReader() {
   }
 
   const stage = el("section", {
-    class: "reader-stage",
+    class: view.kind === "cover" ? "reader-stage" : "reader-stage is-spread",
     ontouchstart: (e) => {
       const t = e.touches?.[0];
       if (t) {
@@ -433,7 +1058,7 @@ function renderReader() {
     },
   });
 
-  if (slide.kind === "cover") {
+  if (view.kind === "cover") {
     const cover = el("div", {
       class: "reader-cover",
       style: `--cover-color:${data.book.cover_color || "#8c3f1d"}`,
@@ -445,207 +1070,233 @@ function renderReader() {
     cover.appendChild(el("p", { text: `by ${data.book.author}` }));
     cover.appendChild(el("p", { text: ageLabel(data.book.age_band) }));
     stage.appendChild(cover);
-  } else if (slide.kind === "dedication" || slide.kind === "credits") {
-    stage.appendChild(
-      el("div", { style: "text-align:center;padding:3rem 1rem" }, [
-        slide.kind === "credits" ? el("h2", { text: "Credits" }) : null,
-        el("p", {
-          style: slide.kind === "dedication" ? "font-style:italic;font-size:1.25rem" : "",
-          text: slide.text,
-        }),
+    mainEl.appendChild(stage);
+    return;
+  }
+
+  const leftSlide = slides[view.leftIdx] ?? null;
+  const rightSlide = view.kind === "spread" && view.rightIdx !== null ? slides[view.rightIdx] : null;
+  const sharedSpread =
+    view.kind === "spread" && hasSharedSpreadIllustration(leftSlide, rightSlide);
+
+  const spreadEl = el("div", {
+    class: `open-book-spread${sharedSpread ? " is-shared-spread-art" : ""}`,
+    role: "region",
+    "aria-label": view.kind === "spread" ? "Two-page book spread" : "Book page",
+  });
+
+  if (sharedSpread) {
+    const sharedUrl = leftSlide.page.image_url || rightSlide.page.image_url;
+    const sharedAlt =
+      leftSlide.page.image_alt ||
+      rightSlide.page.image_alt ||
+      `${data.book.title} spread illustration`;
+    spreadEl.appendChild(
+      el("div", { class: "spread-shared-backdrop" }, [
+        el("img", { src: sharedUrl, alt: sharedAlt }),
       ]),
     );
+  }
+
+  if (view.kind === "spread") {
+    spreadEl.appendChild(
+      renderBookPageCard(leftSlide, view.leftIdx, "book-page-left", data, data.pages.length, sharedSpread),
+    );
+    spreadEl.appendChild(
+      renderBookPageCard(rightSlide, view.rightIdx, "book-page-right", data, data.pages.length, sharedSpread),
+    );
   } else {
-    const p = slide.page;
-    const layoutClass =
-      p.layout === "side-by-side"
-        ? "layout-side-by-side"
-        : p.layout === "full-bleed"
-          ? "layout-full-bleed"
-          : p.layout === "text-only"
-            ? "layout-text-only"
-            : "layout-art-top";
-    const wrap = el("div", { class: layoutClass });
+    spreadEl.appendChild(
+      renderBookPageCard(leftSlide, view.leftIdx, "book-page-single", data, data.pages.length, false),
+    );
+  }
 
-    if (p.layout !== "text-only" && p.image_url) {
-      const fig = el("figure", { class: "page-art" }, [
-        el("img", { src: p.image_url, alt: p.image_alt || "Page illustration" }),
-        p.caption ? el("figcaption", { class: "page-caption", text: p.caption }) : null,
-      ]);
-      wrap.appendChild(fig);
-    }
+  stage.appendChild(spreadEl);
+  mainEl.appendChild(stage);
 
-    const textBox = el("div", {
-      class: "story-text",
-      style: `text-align:${p.text_align || "left"};font-size:${p.font_size === "lg" ? "1.35rem" : p.font_size === "sm" ? "0.95rem" : "1.12rem"}`,
+  const activeSlideIdx = state.activeAudioSlideIdx;
+  const activeSlide = activeSlideIdx !== null ? slides[activeSlideIdx] : null;
+  if (activeSlide?.kind === "page" && activeSlide.page.audio_url) {
+    const p = activeSlide.page;
+    const allWords = state.wordsBySlide.get(activeSlideIdx) || [];
+    const audio = el("audio", {
+      controls: true,
+      preload: "metadata",
+      src: p.audio_url,
+      "aria-label": `Narration for page ${p.position}`,
     });
-    const allWords = [];
-    let wIdx = 0;
+    audio.playbackRate = state.speed;
+    state.audioEl = audio;
 
-    const appendWords = (parent, str) => {
-      for (const chunk of str.split(/(\s+)/)) {
-        if (!chunk) continue;
-        if (/^\s+$/.test(chunk)) {
-          parent.appendChild(document.createTextNode(chunk));
-        } else {
-          const myIdx = wIdx++;
-          allWords.push(chunk);
-          const span = el("span", {
-            class: "story-word",
-            text: chunk,
-            onclick: () => seekToWord(myIdx),
-          });
-          state.wordNodes.set(myIdx, span);
-          parent.appendChild(span);
+    const badge = el("span", { class: "badge", role: "status" });
+    const applyPendingSeek = () => {
+      if (
+        state.pendingSeek &&
+        state.pendingSeek.slideIdx === activeSlideIdx &&
+        state.currentCues &&
+        audio.readyState >= 1
+      ) {
+        const { wordIdx } = state.pendingSeek;
+        const cue = state.currentCues.find((c) => c.i === wordIdx);
+        state.pendingSeek = null;
+        if (cue) {
+          audio.currentTime = Math.max(0, cue.s / 1000);
+          setActiveWord(wordIdx, activeSlideIdx);
         }
       }
     };
-
-    for (const block of parseStoryBlocks(p.text)) {
-      const node = el(block.kind === "heading" ? "h2" : "p");
-      for (const run of parseInlineRuns(block.text)) {
-        if (run.kind === "bold") {
-          const s = el("strong");
-          appendWords(s, run.text);
-          node.appendChild(s);
-        } else if (run.kind === "italic") {
-          const s = el("em");
-          appendWords(s, run.text);
-          node.appendChild(s);
-        } else {
-          appendWords(node, run.text);
-        }
-      }
-      textBox.appendChild(node);
-    }
-    wrap.appendChild(textBox);
-    stage.appendChild(wrap);
-
-    if (p.audio_url) {
-      const audio = el("audio", {
-        controls: true,
-        preload: "metadata",
-        src: p.audio_url,
-        "aria-label": `Narration for page ${p.position}`,
-      });
+    const initCues = () => {
       audio.playbackRate = state.speed;
-      state.audioEl = audio;
-
-      const badge = el("span", { class: "badge", role: "status" });
-      const initCues = () => {
-        if (p.timings?.cues?.length) {
-          state.currentCues = p.timings.cues;
-          state.currentTimingMode = p.timings.mode || "sentence-aligned";
-          badge.textContent = "Synced";
-        } else if (Number.isFinite(audio.duration) && audio.duration > 0) {
-          state.currentCues = buildEstimatedCues(allWords, audio.duration * 1000);
-          state.currentTimingMode = "estimated";
-          badge.textContent = "Estimated sync";
-        } else {
-          badge.textContent = "Audio ready";
-        }
-      };
-      initCues();
-      audio.addEventListener("loadedmetadata", initCues);
-      audio.addEventListener("play", () => {
-        initCues();
-        startSyncLoop();
-      });
-      audio.addEventListener("timeupdate", syncFromAudio);
-      audio.addEventListener("pause", stopSyncLoop);
-      audio.addEventListener("ended", () => {
-        stopSyncLoop();
-        setActiveWord(null);
-        if (state.autoTurn && state.pageIndex < slides.length - 1) {
-          state.pendingAutoPlay = true;
-          turnPage(1);
-        }
-      });
-
-      const speedSel = el(
-        "select",
-        {
-          "aria-label": "Playback speed",
-          onchange: () => {
-            state.speed = Number(speedSel.value);
-            audio.playbackRate = state.speed;
-          },
-        },
-        [
-          el("option", { value: "0.85", text: "0.85×", selected: state.speed === 0.85 }),
-          el("option", { value: "1", text: "1.0×", selected: state.speed === 1 }),
-          el("option", { value: "1.15", text: "1.15×", selected: state.speed === 1.15 }),
-        ],
-      );
-
-      mainEl.appendChild(stage);
-      mainEl.appendChild(
-        el("div", { class: "audio-bar", role: "region", "aria-label": "Read-aloud narration" }, [
-          audio,
-          el("button", {
-            class: "btn",
-            type: "button",
-            "aria-pressed": String(state.followAlong),
-            text: "Follow-along",
-            onclick: () => {
-              state.followAlong = !state.followAlong;
-              if (!state.followAlong) setActiveWord(null);
-              renderReader();
-            },
-          }),
-          speedSel,
-          badge,
-          el("button", {
-            class: "btn",
-            type: "button",
-            "aria-pressed": String(state.autoTurn),
-            text: "Auto-turn",
-            onclick: () => {
-              state.autoTurn = !state.autoTurn;
-              renderReader();
-            },
-          }),
-        ]),
-      );
-
-      if (state.pendingAutoPlay) {
-        state.pendingAutoPlay = false;
-        audio.play().catch(() => {});
+      if (p.timings?.cues?.length) {
+        state.currentCues = p.timings.cues;
+        state.currentTimingMode = p.timings.mode || "sentence-aligned";
+        badge.textContent = `Page ${p.position} · Synced`;
+      } else if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        state.currentCues = buildEstimatedCues(allWords, audio.duration * 1000);
+        state.currentTimingMode = "estimated";
+        badge.textContent = `Page ${p.position} · Estimated sync`;
+      } else {
+        badge.textContent = `Page ${p.position} · Audio ready`;
       }
-      return;
+      applyPendingSeek();
+    };
+    initCues();
+    if (state.pendingSeek && state.pendingSeek.slideIdx === activeSlideIdx) {
+      setActiveWord(state.pendingSeek.wordIdx, activeSlideIdx);
+    }
+    audio.addEventListener("loadedmetadata", initCues);
+    audio.addEventListener("play", () => {
+      initCues();
+      startSyncLoop();
+    });
+    audio.addEventListener("timeupdate", syncFromAudio);
+    audio.addEventListener("pause", stopSyncLoop);
+    audio.addEventListener("ended", () => {
+      stopSyncLoop();
+      setActiveWord(null);
+      if (!state.autoTurn) return;
+      if (
+        view.kind === "spread" &&
+        activeSlideIdx === view.leftIdx &&
+        view.rightIdx !== null &&
+        slides[view.rightIdx]?.kind === "page" &&
+        slides[view.rightIdx].page.audio_url
+      ) {
+        state.activeAudioSlideIdx = view.rightIdx;
+        state.pendingSeek = null;
+        state.pendingAutoPlay = true;
+        renderReader();
+        return;
+      }
+      if (view.nextIndex !== null) {
+        state.pendingAutoPlay = true;
+        turnPage(1);
+      }
+    });
+
+    const speedSel = el(
+      "select",
+      {
+        "aria-label": "Playback speed",
+        onchange: () => {
+          state.speed = Number(speedSel.value);
+          audio.playbackRate = state.speed;
+        },
+      },
+      [
+        el("option", { value: "0.85", text: "0.85×", selected: state.speed === 0.85 }),
+        el("option", { value: "1", text: "1.0×", selected: state.speed === 1 }),
+        el("option", { value: "1.15", text: "1.15×", selected: state.speed === 1.15 }),
+      ],
+    );
+
+    mainEl.appendChild(
+      el("div", { class: "audio-bar", role: "region", "aria-label": "Read-aloud narration" }, [
+        audio,
+        el("button", {
+          class: "btn",
+          type: "button",
+          "aria-pressed": String(state.followAlong),
+          text: "Follow-along",
+          onclick: () => {
+            state.followAlong = !state.followAlong;
+            if (!state.followAlong) setActiveWord(null);
+            renderReader();
+          },
+        }),
+        speedSel,
+        badge,
+        el("button", {
+          class: "btn",
+          type: "button",
+          "aria-pressed": String(state.autoTurn),
+          text: "Auto-turn",
+          onclick: () => {
+            state.autoTurn = !state.autoTurn;
+            renderReader();
+          },
+        }),
+      ]),
+    );
+
+    if (state.pendingAutoPlay) {
+      state.pendingAutoPlay = false;
+      audio.play().catch(() => {});
     }
   }
-  mainEl.appendChild(stage);
 }
 
-function seekToWord(wordIdx) {
+function seekToWord(slideIdx, wordIdx) {
+  if (!state.followAlong) return;
+  if (state.activeAudioSlideIdx !== slideIdx || !state.audioEl) {
+    state.activeAudioSlideIdx = slideIdx;
+    state.pendingSeek = { slideIdx, wordIdx };
+    state.pendingAutoPlay = true;
+    renderReader();
+    return;
+  }
   const audio = state.audioEl;
-  if (!audio || !state.currentCues || !state.followAlong) return;
+  if (!state.currentCues) {
+    state.pendingSeek = { slideIdx, wordIdx };
+    state.pendingAutoPlay = true;
+    return;
+  }
   const cue = state.currentCues.find((c) => c.i === wordIdx);
   if (!cue) return;
   audio.currentTime = Math.max(0, cue.s / 1000);
-  setActiveWord(wordIdx);
+  setActiveWord(wordIdx, slideIdx);
   audio.play().catch(() => {});
 }
 
 function turnPage(delta) {
   if (!state.activeBook) return;
   const slides = buildReaderSlides(state.activeBook);
-  const next = Math.max(0, Math.min(slides.length - 1, state.pageIndex + delta));
-  if (next === state.pageIndex) return;
-  state.pageIndex = next;
+  const view = computeSpreadView(slides, state.pageIndex, isSpreadViewport(), state.activeBook.pages.length);
+  const target = delta < 0 ? view.prevIndex : view.nextIndex;
+  if (target === null || target === undefined) return;
+  state.pageIndex = target;
+  state.activeAudioSlideIdx = null;
+  state.pendingSeek = null;
   renderReader();
 }
 
 async function openBook(slug) {
   const res = await fetch(`/api/books/${encodeURIComponent(slug)}`);
   if (res.status === 401) {
+    await purgeAllBookCaches();
     renderPinPrompt();
+    return;
+  }
+  if (!res.ok) {
+    state.shelfError = "Could not open book.";
+    renderShelfResults();
     return;
   }
   const data = await res.json();
   state.activeBook = data;
   state.pageIndex = 0;
+  state.activeAudioSlideIdx = null;
+  state.pendingSeek = null;
   state.offlineStatus = "";
   state.view = "reader";
   render();
@@ -660,6 +1311,7 @@ function render() {
 async function loadBooksAndRender() {
   const res = await fetch("/api/books");
   if (res.status === 401) {
+    await purgeAllBookCaches();
     renderPinPrompt();
     return;
   }
@@ -669,33 +1321,50 @@ async function loadBooksAndRender() {
   render();
 }
 
-document.addEventListener("keydown", (e) => {
-  if (state.view !== "reader") return;
-  if (e.key === "ArrowLeft") turnPage(-1);
-  else if (e.key === "ArrowRight") turnPage(1);
-  else if (e.key === "Escape") {
-    stopSyncLoop();
-    if (state.audioEl) state.audioEl.pause();
-    state.view = "shelf";
-    state.activeBook = null;
-    render();
-  }
-});
-
-applyTheme(state.theme);
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
-
-fetch("/api/status")
-  .then((r) => r.json())
-  .then((s) => {
-    state.status = s;
-    renderTopbar();
-    if (s.authRequired && !s.authenticated) renderPinPrompt();
-    else return loadBooksAndRender();
-  })
-  .catch(() => {
-    clear(mainEl);
-    mainEl.appendChild(el("p", { class: "error", role: "alert", text: "Could not reach the local PageMaster server." }));
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => {
+    if (state.view !== "reader") return;
+    if (e.key === "ArrowLeft") turnPage(-1);
+    else if (e.key === "ArrowRight") turnPage(1);
+    else if (e.key === "Escape") {
+      stopSyncLoop();
+      if (state.audioEl) state.audioEl.pause();
+      state.view = "shelf";
+      state.activeBook = null;
+      render();
+    }
   });
+
+  applyTheme(state.theme);
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mq = window.matchMedia("(min-width: 52rem)");
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", () => {
+        if (state.view === "reader" && state.activeBook) {
+          state.activeAudioSlideIdx = null;
+          renderReader();
+        }
+      });
+    }
+  }
+  if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
+  fetch("/api/status")
+    .then((r) => r.json())
+    .then((s) => {
+      state.status = s;
+      renderTopbar();
+      if (s.authRequired && !s.authenticated) renderPinPrompt();
+      else return loadBooksAndRender();
+    })
+    .catch(() => {
+      if (mainEl) {
+        clear(mainEl);
+        mainEl.appendChild(
+          el("p", { class: "error", role: "alert", text: "Could not reach the local PageMaster Studio server." }),
+        );
+      }
+    });
+}

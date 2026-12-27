@@ -1,13 +1,23 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import * as api from "./lib/api";
+  import {
+    exportPdf,
+    getBook,
+    preflightPdf,
+    undoEpubImport,
+  } from "./lib/api";
+  import { toastError, toastSuccess } from "./lib/toast.svelte";
   import ArtworkLibrary from "./lib/components/ArtworkLibrary.svelte";
+  import EpubImportModal from "./lib/components/EpubImportModal.svelte";
+  import PdfPreflightModal from "./lib/components/PdfPreflightModal.svelte";
   import Shelf from "./lib/components/Shelf.svelte";
   import Reader from "./lib/components/Reader.svelte";
   import LongformReader from "./lib/components/LongformReader.svelte";
   import Storyboard from "./lib/components/Storyboard.svelte";
   import NewBookForm from "./lib/components/NewBookForm.svelte";
   import ToastHost from "./lib/components/ToastHost.svelte";
-  import type { Book, BookWithPages } from "./lib/types";
+  import { trimLabel, type Book, type BookWithPages, type PdfPreflightReport } from "./lib/types";
 
   type BuilderTab = "spread" | "studio" | "narration";
   type View =
@@ -18,9 +28,30 @@
     | { name: "artwork"; returnTo?: { bookId: string; pageId: string | null; tab: BuilderTab }; initialReferenceMode?: boolean }
     | { name: "longform" };
 
+  function readRuntimeModeFn(): (() => Promise<boolean>) | null {
+    try {
+      const fn = (api as unknown as { getRuntimeMode?: () => Promise<boolean> }).getRuntimeMode;
+      return typeof fn === "function" ? fn : null;
+    } catch {
+      return null;
+    }
+  }
+
   let view = $state<View>({ name: "shelf" });
   let viewMode = $state<"spine" | "3d" | "list">("spine");
   let shelfKey = $state(0);
+  let isReviewMode = $state(readRuntimeModeFn() === null);
+
+  let showEpubImportModal = $state(false);
+  let lastEpubImport = $state<{ bookId: string; title: string } | null>(null);
+  let undoingEpub = $state(false);
+  let epubUndoTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let preflightBook = $state<Book | null>(null);
+  let preflightReport = $state<PdfPreflightReport | null>(null);
+  let preflightIncludeBleed = $state(false);
+  let preflightBusy = $state(false);
+  let preflightExporting = $state(false);
 
   const REDUCE_MOTION_KEY="pagemaster.reduceMotion.v1";
   function loadMotionPreference():boolean {
@@ -30,6 +61,16 @@
   let systemReduced=$state(false);
   let reduceMotion=$derived(reduceMotionPreference||systemReduced);
   onMount(()=>{
+    const runtimeFn = readRuntimeModeFn();
+    if (runtimeFn) {
+      runtimeFn()
+        .then((mode) => {
+          isReviewMode = mode;
+        })
+        .catch(() => {
+          isReviewMode = false;
+        });
+    }
     if(typeof window.matchMedia!=="function")return;
     const media=window.matchMedia("(prefers-reduced-motion: reduce)");
     const update=()=>{systemReduced=media.matches;};
@@ -63,6 +104,105 @@
     shelfKey += 1;
     view = { name: "storyboard", bookId: created.book.id };
   }
+
+  function dismissEpubUndo() {
+    if (epubUndoTimer) {
+      clearTimeout(epubUndoTimer);
+      epubUndoTimer = null;
+    }
+    lastEpubImport = null;
+  }
+
+  function handleEpubImported(imported: BookWithPages, openInBuilder = false) {
+    showEpubImportModal = false;
+    shelfKey += 1;
+    if (epubUndoTimer) clearTimeout(epubUndoTimer);
+    lastEpubImport = { bookId: imported.book.id, title: imported.book.title };
+    epubUndoTimer = setTimeout(() => {
+      lastEpubImport = null;
+      epubUndoTimer = null;
+    }, 15000);
+    toastSuccess(`Imported EPUB “${imported.book.title}”.`);
+    if (openInBuilder) {
+      view = { name: "storyboard", bookId: imported.book.id };
+    }
+  }
+
+  async function handleUndoEpubImport() {
+    if (!lastEpubImport || undoingEpub) return;
+    const target = lastEpubImport;
+    undoingEpub = true;
+    try {
+      await undoEpubImport(target.bookId);
+      dismissEpubUndo();
+      shelfKey += 1;
+      if (
+        (view.name === "reader" || view.name === "storyboard") &&
+        view.bookId === target.bookId
+      ) {
+        view = { name: "shelf" };
+      }
+      toastSuccess(`Undid EPUB import of “${target.title}”.`);
+    } catch (e: unknown) {
+      toastError(e instanceof Error ? e.message : String(e));
+    } finally {
+      undoingEpub = false;
+    }
+  }
+
+  async function runShelfPdfPreflight(bookId: string, includeBleed: boolean) {
+    preflightIncludeBleed = includeBleed;
+    preflightBusy = true;
+    try {
+      preflightReport = await preflightPdf(bookId, includeBleed);
+    } catch (e: unknown) {
+      preflightReport = null;
+      toastError(e instanceof Error ? e.message : String(e));
+    } finally {
+      preflightBusy = false;
+    }
+  }
+
+  function openShelfPdfPreflight(book: Book) {
+    preflightBook = book;
+    preflightReport = null;
+    preflightIncludeBleed = false;
+    void runShelfPdfPreflight(book.id, false);
+  }
+
+  async function confirmShelfPdfExport() {
+    if (!preflightBook || preflightBusy || preflightExporting || !preflightReport?.ok_to_export) {
+      return;
+    }
+    preflightExporting = true;
+    try {
+      const fileName = await exportPdf(preflightBook.id, preflightIncludeBleed);
+      if (fileName) {
+        preflightBook = null;
+        preflightReport = null;
+        toastSuccess(`Exported PDF: ${fileName}`);
+      }
+    } catch (e: unknown) {
+      toastError(e instanceof Error ? e.message : String(e));
+    } finally {
+      preflightExporting = false;
+    }
+  }
+
+  async function jumpFromShelfPreflight(position: number) {
+    const target = preflightBook;
+    preflightBook = null;
+    preflightReport = null;
+    if (!target) return;
+    let initialPageId: string | null = null;
+    try {
+      const loaded = await getBook(target.id);
+      initialPageId = loaded.pages.find((p) => p.position === position)?.id ?? null;
+    } catch {
+      initialPageId = null;
+    }
+    view = { name: "storyboard", bookId: target.id, initialPageId };
+  }
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -71,10 +211,10 @@
   <a class="skip-link" href="#main">Skip to main content</a>
   <header class="app-header">
     <div class="header-inner">
-      <button type="button" class="brand-btn" onclick={goShelf} disabled={view.name==="storyboard"} title={view.name==="storyboard"?"Use Builder Back to leave safely":"Return to your library"} aria-label="Pagemaster home">
+      <button type="button" class="brand-btn" onclick={goShelf} disabled={view.name==="storyboard"} title={view.name==="storyboard"?"Use Builder Back to leave safely":"Return to your library"} aria-label="PageMaster Studio home">
         <span class="brand-mark" aria-hidden="true">PM</span>
         <span class="brand-text">
-          <span class="brand-title">Pagemaster</span>
+          <span class="brand-title">PageMaster Studio</span>
           <span class="brand-sub">Offline Book Studio</span>
         </span>
       </button>
@@ -103,20 +243,21 @@
         }}
       />
     {:else if view.name === "shelf"}
-      <nav class="library-links" aria-label="Other library views">
-        <button type="button" class="btn btn-secondary" onclick={()=>{view={name:"artwork"};}}>Illustrations library (review)</button>
-        <button type="button" class="btn btn-secondary" onclick={()=>{view={name:"longform"};}}>Long-form library / read EPUB</button>
-      </nav>
       {#key shelfKey}
         <Shelf
           {viewMode}
           {reduceMotion}
           {systemReduced}
+          {isReviewMode}
           onToggleMotion={toggleMotion}
           onViewModeChange={(mode) => (viewMode = mode)}
           onOpen={openBook}
           onEdit={editBook}
           onNew={() => (view = { name: "new" })}
+          onOpenLongform={() => (view = { name: "longform" })}
+          onOpenArtwork={() => (view = { name: "artwork" })}
+          onImportEpub={() => (showEpubImportModal = true)}
+          onPreflightPdf={openShelfPdfPreflight}
         />
       {/key}
     {:else if view.name === "longform"}
@@ -125,9 +266,9 @@
       <Reader
         bookId={view.bookId}
         onBack={goShelf}
-        onEdit={() => {
+        onEdit={(pageId) => {
           if (view.name === "reader") {
-            view = { name: "storyboard", bookId: view.bookId };
+            view = { name: "storyboard", bookId: view.bookId, initialPageId: pageId ?? null };
           }
         }}
       />
@@ -145,6 +286,7 @@
             };
           }
         }}
+        onEpubImported={(imported) => handleEpubImported(imported, true)}
         onBack={goShelf}
         onRead={() => {
           if (view.name === "storyboard") {
@@ -156,6 +298,61 @@
       <NewBookForm onCreated={handleCreated} onCancel={goShelf} />
     {/if}
   </main>
+
+  {#if showEpubImportModal}
+    <EpubImportModal
+      onImported={(imported) => handleEpubImported(imported, false)}
+      onClose={() => (showEpubImportModal = false)}
+    />
+  {/if}
+
+  {#if preflightBook}
+    <PdfPreflightModal
+      bookTitle={preflightBook.title}
+      trimLabelText={trimLabel(preflightBook.trim)}
+      report={preflightReport}
+      busy={preflightBusy}
+      exporting={preflightExporting}
+      includeBleed={preflightIncludeBleed}
+      onToggleBleed={(bleed) => {
+        if (preflightBook) void runShelfPdfPreflight(preflightBook.id, bleed);
+      }}
+      onConfirm={confirmShelfPdfExport}
+      onClose={() => {
+        preflightBook = null;
+        preflightReport = null;
+      }}
+      onJumpToPage={(pos) => {
+        void jumpFromShelfPreflight(pos);
+      }}
+    />
+  {/if}
+
+  {#if lastEpubImport}
+    <div class="toast-region toast-undo-region" aria-label="EPUB import undo">
+      <div class="toast toast-success" role="status">
+        <span class="toast-icon" aria-hidden="true">&#10003;</span>
+        <span class="toast-message">Imported &ldquo;{lastEpubImport.title}&rdquo;.</span>
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact toast-undo-btn"
+          onclick={handleUndoEpubImport}
+          disabled={undoingEpub}
+        >
+          {undoingEpub ? "Undoing…" : "Undo Import"}
+        </button>
+        <button
+          type="button"
+          class="toast-dismiss"
+          onclick={dismissEpubUndo}
+          aria-label="Dismiss undo notification"
+          disabled={undoingEpub}
+        >
+          &times;
+        </button>
+      </div>
+    </div>
+  {/if}
 
   <ToastHost />
 </div>

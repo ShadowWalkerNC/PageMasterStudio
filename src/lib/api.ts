@@ -4,6 +4,8 @@ import type {
   Book,
   BookWithPages,
   BundleInspectionReport,
+  EpubCommitOverrides,
+  EpubFidelityReport,
   IllustrationEstimate,
   IllustrationSettings,
   NewBookInput,
@@ -91,6 +93,13 @@ export async function readPageAudio(id: string, pageId: string): Promise<string 
 
 export async function listOfflineVoices(): Promise<OfflineVoice[]> {
   return invoke<OfflineVoice[]>("list_offline_voices");
+}
+
+export async function previewOfflineVoice(
+  voice: string | null = null,
+  rate = 0,
+): Promise<string> {
+  return invoke<string>("preview_offline_voice", { voice, rate });
 }
 
 export async function generatePageTts(
@@ -211,7 +220,7 @@ export async function exportPublication(id: string): Promise<string | null> {
   return invoke<string | null>("export_publication", { id });
 }
 
-/** Export a .pagemaster v2 ZIP backup (book, pages, media & private reader notes/ink; excludes studio config, scene references, artwork catalog provenance & narration revision metadata). */
+/** Export a .pagemaster v3 (v2 compatible) ZIP backup (book, pages, media & private reader notes/ink; excludes studio config, scene references, artwork catalog provenance & narration revision metadata). */
 export async function exportBackup(id: string): Promise<string | null> {
   return invoke<string | null>("export_backup", { id });
 }
@@ -287,4 +296,65 @@ export async function commitContentBundle(
 /** Discard a staged local content bundle preview token. */
 export async function discardContentBundle(bundleToken: string): Promise<void> {
   return invoke<void>("discard_content_bundle", { bundleToken });
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/** Open native file picker to inspect a local .epub file (read-only fidelity preview). */
+export async function pickAndInspectEpubForImport(): Promise<EpubFidelityReport | null> {
+  return invoke<EpubFidelityReport | null>("pick_and_inspect_epub_for_import");
+}
+
+/** Inspect a local .epub file by path (read-only fidelity preview). */
+export async function inspectEpubForImport(path: string): Promise<EpubFidelityReport | null> {
+  return invoke<EpubFidelityReport | null>("inspect_epub_for_import", { path });
+}
+
+/** Inspect dropped .epub file bytes (read-only fidelity preview). */
+export async function inspectEpubBytesForImport(
+  fileName: string,
+  bytesOrBase64: string | Uint8Array,
+): Promise<EpubFidelityReport | null> {
+  const bytesBase64 =
+    typeof bytesOrBase64 === "string" ? bytesOrBase64 : uint8ArrayToBase64(bytesOrBase64);
+  return invoke<EpubFidelityReport | null>("inspect_epub_bytes_for_import", {
+    fileName,
+    bytesBase64,
+  });
+}
+
+/** Commit a previously staged EPUB fidelity preview into local SQLite. */
+export async function commitEpubImport(
+  importToken: string,
+  expectedSha256: string,
+  overrides: EpubCommitOverrides = {},
+): Promise<BookWithPages> {
+  return invoke<BookWithPages>("commit_epub_import", {
+    importToken,
+    expectedSha256,
+    overrides,
+  });
+}
+
+/** Discard a staged EPUB import preview token without writing to SQLite. */
+export async function discardEpubImport(importToken: string): Promise<void> {
+  return invoke<void>("discard_epub_import", { importToken });
+}
+
+/** Undo an EPUB import by removing the newly created book and its local assets. */
+export async function undoEpubImport(bookId: string): Promise<void> {
+  return invoke<void>("undo_epub_import", { bookId });
+}
+
+/** Check whether the app is running in isolated review mode (defaults to true when unstubbed in unit tests). */
+export async function getRuntimeMode(): Promise<boolean> {
+  const mode = await invoke<boolean | undefined>("get_runtime_mode");
+  return mode === undefined ? true : Boolean(mode);
 }

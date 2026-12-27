@@ -56,7 +56,7 @@ describe("ephemeral longform reader",()=>{
     // Svelte sets the boolean DOM property in jsdom; in a browser it also reflects the attribute.
     expect(flow.inert || flow.hasAttribute("inert")).toBe(true);
     expect(flow.getAttribute("aria-hidden")).toBe("true");
-    expect(host.querySelector(".screen-nav")?.contains(art)).toBe(false);
+    expect(host.querySelector(".screen-nav")).toBeNull();
     expect(host.querySelector("script")).toBeNull();
     expect(ipc).toHaveBeenCalledWith("longform_art",{session:header.session,chapter:0,resourceId:0});
     expect(host.textContent).toContain("no link is active");
@@ -139,6 +139,13 @@ describe("ephemeral longform reader",()=>{
     app=mount(LongformReader,{target:host,props:{onBack:vi.fn()}});
     await vi.waitFor(()=>expect(host.textContent).toContain("Open saved edition"));
     expect(host.textContent).toContain("stored source metadata, not a fresh verification");
+    const savedCard = host.querySelector(".saved-edition-card")!;
+    expect(savedCard).not.toBeNull();
+    expect(savedCard.querySelector(".saved-edition-cover")).not.toBeNull();
+    expect(savedCard.textContent).toContain("Fictional preview");
+    expect(savedCard.textContent).toContain("Test writer");
+    expect(savedCard.textContent).toContain("en");
+    expect(savedCard.textContent).toContain("MiB");
     click("Open saved edition");
     await vi.waitFor(()=>expect(host.textContent).toContain("Original text"));
     expect(ipc).toHaveBeenCalledWith("open_longform_library",{owner:expect.any(String),id:sha});
@@ -165,25 +172,58 @@ describe("ephemeral longform reader",()=>{
 });
 
 
-it("pages a long original chapter without truncating its text or moving chapter controls",async()=>{
-  const text=Array.from({length:140},(_,i)=>"Original paragraph "+i);
-  ipc.mockImplementation(async(command)=>{
-    if(command==="list_longform_library")return emptyShelf as never;
-    if(command==="open_longform_preview")return header as never;
-    if(command==="longform_chapter")return {index:0,start:0,next:null,total_blocks:140,heading:"First",text_blocks:text,art:[],stripped_external_links:0} as never;
+it("renders a long original chapter in vertical-only bounded flow without horizontal paging or truncating text", async () => {
+  const text = Array.from({ length: 140 }, (_, i) => "Original paragraph " + i);
+  const onBack = vi.fn();
+  ipc.mockImplementation(async (command) => {
+    if (command === "list_longform_library") return emptyShelf as never;
+    if (command === "open_longform_preview") return header as never;
+    if (command === "longform_chapter") {
+      return {
+        index: 0,
+        start: 0,
+        next: null,
+        total_blocks: 140,
+        heading: "First",
+        text_blocks: text,
+        art: [{ resource_id: 0, after_text_blocks: 0, alt: "Exact art", internal_name: "art.png" }],
+        stripped_external_links: 0,
+      } as never;
+    }
+    if (command === "longform_art") {
+      return {
+        data_uri: png,
+        width: 2,
+        height: 3,
+        source_width: 2,
+        source_height: 3,
+        source_sha256: "b".repeat(64),
+        edition_sha256: sha,
+      } as never;
+    }
     return undefined as never;
   });
-  app=mount(LongformReader,{target:host,props:{onBack:vi.fn()}});
+  app = mount(LongformReader, { target: host, props: { onBack } });
   click("Choose local EPUB");
-  await vi.waitFor(()=>expect(host.querySelectorAll(".chapter-text").length).toBe(140));
-  const flow=host.querySelector(".lf-screen-flow") as HTMLDivElement;
-  Object.defineProperties(flow,{clientWidth:{configurable:true,value:300},scrollWidth:{configurable:true,value:1272}});
-  flow.dispatchEvent(new Event("scroll"));flushSync();
-  click("Next screen");
-  expect(flow.scrollLeft).toBe(324);
-  expect(host.querySelector(".screen-nav")?.textContent).toContain("Screen 2 / 4");
+  await vi.waitFor(() => expect(host.querySelectorAll(".chapter-text").length).toBe(140));
+  const flow = host.querySelector(".lf-screen-flow") as HTMLDivElement;
+  expect(flow.scrollWidth).toBeLessThanOrEqual(flow.clientWidth);
+  expect(flow.scrollLeft).toBe(0);
+  expect(host.querySelector(".screen-nav")).toBeNull();
   expect(host.querySelectorAll(".chapter-text").length).toBe(140);
   expect(host.querySelector(".chapter-text:last-of-type")?.textContent).toBe("Original paragraph 139");
-  expect(flow.contains(host.querySelector(".screen-nav"))).toBe(false);
   expect(flow.contains(host.querySelector(".chapter-paper footer"))).toBe(false);
+
+  // Escape closes open artwork preview and restores focus to the marker button; second Escape exits.
+  const markerBtn = host.querySelector('button[data-resource-id="0"]') as HTMLButtonElement;
+  markerBtn.click();
+  flushSync();
+  await vi.waitFor(() => expect(host.querySelector(".lf-art-preview img")).not.toBeNull());
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  await vi.waitFor(() => expect(host.querySelector(".lf-art-preview")).toBeNull());
+  expect(document.activeElement).toBe(markerBtn);
+  expect(onBack).not.toHaveBeenCalled();
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+  expect(onBack).toHaveBeenCalledTimes(1);
 });

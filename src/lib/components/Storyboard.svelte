@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import * as api from "../api";
   import {
     addPage,
     confirmClose,
@@ -16,6 +17,7 @@
     movePage,
     listNarrationStatus,
     listOfflineVoices,
+    previewOfflineVoice,
     listScenePrompts,
     pickCoverImage,
     pickPageAudio,
@@ -74,7 +76,10 @@
     validateUpdateBookInput,
     type UpdateBookErrors,
   } from "../validation";
+  import { parseStoryBlocks } from "../richtext";
+  import EpubImportModal from "./EpubImportModal.svelte";
   import GuidedIntakeModal from "./GuidedIntakeModal.svelte";
+  import PdfPreflightModal from "./PdfPreflightModal.svelte";
   import WysiwygEditor, { type FormatState, type HistoryState } from "./WysiwygEditor.svelte";
 
   type BuilderTab = "spread" | "studio" | "narration";
@@ -91,6 +96,7 @@
     initialPageId?: string | null;
     initialTab?: BuilderTab;
     onOpenArtwork?: (request: OpenArtworkRequest) => void;
+    onEpubImported?: (book: BookWithPages) => void;
   }
 
   const LAYOUT_LABELS: Record<PageLayout, string> = {
@@ -116,15 +122,19 @@
     initialPageId = null,
     initialTab = "spread",
     onOpenArtwork,
+    onEpubImported,
   }: Props = $props();
 
   let headingEl = $state<HTMLHeadingElement | null>(null);
   let editorRef = $state<WysiwygEditor | null>(null);
   let leaveAlertEl = $state<HTMLDivElement | null>(null);
+  let menuWrapEl = $state<HTMLDivElement | null>(null);
+  let menuTriggerEl = $state<HTMLButtonElement | null>(null);
   let coverTriggerEl = $state<HTMLButtonElement | null>(null);
   let coverTitleEl = $state<HTMLInputElement | null>(null);
   let coverAuthorEl = $state<HTMLInputElement | null>(null);
   let coverAltEl = $state<HTMLInputElement | null>(null);
+  let previewAudioEl = $state<HTMLAudioElement | null>(null);
 
   let loaded = $state<BookWithPages | null>(null);
   let loadError = $state<string | null>(null);
@@ -141,7 +151,10 @@
   let audioUri = $state<string | null>(null);
   let offlineVoices = $state<OfflineVoice[]>([]);
   let voiceDiscovery = $state<"loading" | "available" | "empty" | "error">("loading");
+  let voiceDiscoveryError = $state<string | null>(null);
   let voiceDiscoveryAttempt = $state(0);
+  let previewSampleUri = $state<string | null>(null);
+  let previewSampleEl = $state<HTMLAudioElement | null>(null);
   let selectedVoice = $state<string>("");
   let voiceRate = $state<number>(0);
   let narrationStatuses = $state<PageNarrationStatus[]>([]);
@@ -151,7 +164,15 @@
     studio: null,
     narration: null,
   });
-  let showStudioPanel = $derived(activeTab === "studio");
+  function readRuntimeModeFn(): (() => Promise<boolean>) | null {
+    try {
+      const fn = (api as unknown as { getRuntimeMode?: () => Promise<boolean> }).getRuntimeMode;
+      return typeof fn === "function" ? fn : null;
+    } catch {
+      return null;
+    }
+  }
+  let isReviewMode = $state(readRuntimeModeFn() === null);
   let studioConfig = $state<IllustrationSettings>({
     enabled: false,
     provider: "disabled",
@@ -188,10 +209,16 @@
   let exporting = $state<string | null>(null);
   let confirmingDelete = $state(false);
   let pendingLeaveAction = $state<(() => void) | null>(null);
+  let menuOpen = $state(false);
+  let showLivePreview = $state(true);
+  let previewingVoice = $state(false);
 
   // Cover & Book Settings Modal state
   let showCoverModal = $state(false);
+  let coverDialogEl = $state<HTMLDialogElement | null>(null);
+  let coverOpener: HTMLElement | null = null;
   let showIntakeModal = $state(false);
+  let showEpubModal = $state(false);
   let showPdfPreflight = $state(false);
   let includePdfBleed = $state(false);
   let pdfPreflight = $state<PdfPreflightReport | null>(null);
@@ -240,7 +267,7 @@
 
   $effect(() => {
     let active = true;
-    const preferredPageId = untrack(() => initialPageId);
+    const preferredPageId = initialPageId;
     loaded = null;
     loadError = null;
     getBook(bookId)
@@ -261,6 +288,18 @@
     return () => {
       active = false;
     };
+  });
+
+  $effect(() => {
+    if (!menuOpen) return;
+    function onDocPointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (target && menuWrapEl && !menuWrapEl.contains(target)) {
+        menuOpen = false;
+      }
+    }
+    document.addEventListener("pointerdown", onDocPointerDown);
+    return () => document.removeEventListener("pointerdown", onDocPointerDown);
   });
 
   let selectedPage = $derived(
@@ -366,6 +405,7 @@
     void voiceDiscoveryAttempt;
     let active = true;
     voiceDiscovery = "loading";
+    voiceDiscoveryError = null;
     offlineVoices = [];
     Promise.resolve()
       .then(() => listOfflineVoices())
@@ -373,15 +413,17 @@
         if (!active) return;
         if (!Array.isArray(voices)) throw new Error("Invalid voice discovery response");
         offlineVoices = voices;
-        if (!voices.some(voice => voice.name === selectedVoice)) {
-          selectedVoice = voices[0]?.name ?? "";
+        if (!voices.some((voice) => voice.name === selectedVoice)) {
+          selectedVoice =
+            voices.find((v) => v.name === "kokoro:af_heart")?.name ?? voices[0]?.name ?? "";
         }
         voiceDiscovery = voices.length > 0 ? "available" : "empty";
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (!active) return;
         offlineVoices = [];
         selectedVoice = "";
+        voiceDiscoveryError = e instanceof Error ? e.message : String(e);
         voiceDiscovery = "error";
       });
     return () => {
@@ -390,6 +432,7 @@
   });
 
   async function refreshNarrationStatuses(id: string) {
+    if (!isReviewMode) return;
     try {
       const fn = listNarrationStatus;
       if (typeof fn === "function") {
@@ -400,7 +443,7 @@
     }
   }
 
-  // Load studio config, scene prompts, and narration status whenever the book changes.
+  // Resolve runtime mode and load review-only studio config, scene prompts, and narration status.
   $effect(() => {
     const book = loaded;
     if (!book) {
@@ -410,31 +453,45 @@
     }
     const id = book.book.id;
     let active = true;
-    if (typeof listNarrationStatus === "function") {
-      listNarrationStatus(id)
-        .then((rows) => {
-          if (active) narrationStatuses = rows ?? [];
-        })
-        .catch(() => {
-          if (active) narrationStatuses = [];
-        });
-    }
-    if (typeof getStudioConfig === "function") {
-      getStudioConfig(id)
-        .then((cfg) => {
-          if (active && cfg) studioConfig = cfg;
-        })
-        .catch(() => {});
-    }
-    if (typeof listScenePrompts === "function") {
-      listScenePrompts(id)
-        .then((rows) => {
-          if (active) scenePrompts = rows ?? [];
-        })
-        .catch(() => {
-          if (active) scenePrompts = [];
-        });
-    }
+    const runtimeFn = readRuntimeModeFn();
+    const resolveMode = runtimeFn ? runtimeFn().catch(() => false) : Promise.resolve(true);
+
+    void resolveMode.then((reviewMode) => {
+      if (!active || loaded?.book.id !== id) return;
+      isReviewMode = reviewMode;
+      if (!reviewMode) {
+        narrationStatuses = [];
+        scenePrompts = [];
+        if (activeTab === "studio") activeTab = "spread";
+        return;
+      }
+      if (typeof listNarrationStatus === "function") {
+        listNarrationStatus(id)
+          .then((rows) => {
+            if (active && loaded?.book.id === id) narrationStatuses = rows ?? [];
+          })
+          .catch(() => {
+            if (active && loaded?.book.id === id) narrationStatuses = [];
+          });
+      }
+      if (typeof getStudioConfig === "function") {
+        getStudioConfig(id)
+          .then((cfg) => {
+            if (active && loaded?.book.id === id && cfg) studioConfig = cfg;
+          })
+          .catch(() => {});
+      }
+      if (typeof listScenePrompts === "function") {
+        listScenePrompts(id)
+          .then((rows) => {
+            if (active && loaded?.book.id === id) scenePrompts = rows ?? [];
+          })
+          .catch(() => {
+            if (active && loaded?.book.id === id) scenePrompts = [];
+          });
+      }
+    });
+
     return () => {
       active = false;
     };
@@ -444,7 +501,7 @@
   $effect(() => {
     const book = loaded;
     const page = selectedPage;
-    if (!book || !page) {
+    if (!book || !page || !isReviewMode) {
       currentScenePrompt = "";
       sceneRefBoard = null;
       return;
@@ -628,8 +685,31 @@
     }
   }
 
+  $effect(() => {
+    if (!showCoverModal || !coverDialogEl) return;
+    const dialog = coverDialogEl;
+    if (!dialog.open) {
+      try {
+        dialog.showModal();
+        coverTitleEl?.focus();
+      } catch {
+        showCoverModal = false;
+        return;
+      }
+    }
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  });
+
   function openCoverModal() {
     if (!loaded || isSample) return;
+    menuOpen = false;
+    coverOpener =
+      document.activeElement instanceof HTMLElement &&
+      (!menuWrapEl || !menuWrapEl.contains(document.activeElement))
+        ? document.activeElement
+        : menuTriggerEl ?? coverTriggerEl;
     bookTitle = loaded.book.title;
     bookAuthor = loaded.book.author;
     bookAgeBand = loaded.book.age_band;
@@ -641,13 +721,19 @@
     coverErrors = {};
     coverSaved = false;
     showCoverModal = true;
-    requestAnimationFrame(() => coverTitleEl?.focus());
   }
 
   function closeCoverModal() {
     if (coverBusy) return;
     showCoverModal = false;
-    requestAnimationFrame(() => coverTriggerEl?.focus());
+    if (coverDialogEl?.open) coverDialogEl.close();
+    const target = coverOpener?.isConnected
+      ? coverOpener
+      : coverTriggerEl?.isConnected
+        ? coverTriggerEl
+        : menuTriggerEl;
+    coverOpener = null;
+    requestAnimationFrame(() => target?.focus());
   }
 
   async function handleSaveCoverSettings(event?: SubmitEvent) {
@@ -1065,6 +1151,35 @@
     }
   }
 
+  async function handlePreviewVoice() {
+    if (busy || audioBusy || previewingVoice || isRecording) {
+      return;
+    }
+    if (voiceDiscovery !== "available" || !selectedVoice) {
+      toastError(
+        voiceDiscoveryError ??
+          "Local Kokoro voice-over is unavailable. Install verified Kokoro assets (Heart, Sarah, Michael) first.",
+      );
+      return;
+    }
+    const targetVoice = selectedVoice;
+    previewingVoice = true;
+    try {
+      const sampleUri = await previewOfflineVoice(targetVoice, voiceRate);
+      previewSampleUri = sampleUri;
+      if (previewSampleEl) {
+        previewSampleEl.src = sampleUri;
+        previewSampleEl.currentTime = 0;
+        void previewSampleEl.play().catch(() => {});
+      }
+      toastSuccess("Playing local Kokoro voice preview (no page audio changed).");
+    } catch (e: unknown) {
+      toastError(e instanceof Error ? e.message : String(e));
+    } finally {
+      previewingVoice = false;
+    }
+  }
+
   // Whole-book voice-over state (reuses generatePageTts per page with live progress & cancel).
   let batchNarrationActive = $state(false);
   let batchSkipCurrent = $state(true);
@@ -1096,6 +1211,7 @@
     let generated = 0;
     let skipped = 0;
     let errors = 0;
+    let firstError: { position: number; message: string } | null = null;
     let cancelled = false;
 
     try {
@@ -1111,6 +1227,7 @@
           continue;
         }
         if (
+          isReviewMode &&
           batchSkipCurrent &&
           page.audio_file &&
           narrationStatuses.find((s) => s.page_id === page.id)?.freshness === "current"
@@ -1138,13 +1255,22 @@
               audioUri = nextUri;
             }
           }
-        } catch {
+        } catch (e: unknown) {
           errors += 1;
+          if (!firstError) {
+            firstError = {
+              position: page.position,
+              message: e instanceof Error ? e.message : String(e),
+            };
+          }
         }
       }
       void refreshNarrationStatuses(targetBookId);
       const prefix = cancelled ? "Cancelled — " : "";
-      batchSummary = `${prefix}Narrated ${generated} ${generated === 1 ? "page" : "pages"} (${skipped} skipped, ${errors} ${errors === 1 ? "error" : "errors"}).`;
+      const errorDetail = firstError
+        ? ` First error (Page ${firstError.position}): ${firstError.message}`
+        : "";
+      batchSummary = `${prefix}Narrated ${generated} ${generated === 1 ? "page" : "pages"} (${skipped} skipped, ${errors} ${errors === 1 ? "error" : "errors"}).${errorDetail}`;
       if (errors > 0) {
         toastError(batchSummary);
       } else {
@@ -1342,9 +1468,12 @@
     }
   }
 
-  const BUILDER_TABS: BuilderTab[] = ["spread", "studio", "narration"];
+  let availableTabs = $derived<BuilderTab[]>(
+    isReviewMode ? ["spread", "studio", "narration"] : ["spread", "narration"],
+  );
 
   function setBuilderTab(next: BuilderTab, focusTab = false) {
+    if (next === "studio" && !isReviewMode) return;
     activeTab = next;
     if (focusTab) {
       requestAnimationFrame(() => tabRefs[next]?.focus());
@@ -1352,13 +1481,13 @@
   }
 
   function handleToolTabKeydown(event: KeyboardEvent, current: BuilderTab) {
-    const idx = BUILDER_TABS.indexOf(current);
+    const idx = availableTabs.indexOf(current);
     if (idx < 0) return;
     let next: BuilderTab | null = null;
-    if (event.key === "ArrowRight") next = BUILDER_TABS[(idx + 1) % BUILDER_TABS.length];
-    else if (event.key === "ArrowLeft") next = BUILDER_TABS[(idx - 1 + BUILDER_TABS.length) % BUILDER_TABS.length];
-    else if (event.key === "Home") next = BUILDER_TABS[0];
-    else if (event.key === "End") next = BUILDER_TABS[BUILDER_TABS.length - 1];
+    if (event.key === "ArrowRight") next = availableTabs[(idx + 1) % availableTabs.length];
+    else if (event.key === "ArrowLeft") next = availableTabs[(idx - 1 + availableTabs.length) % availableTabs.length];
+    else if (event.key === "Home") next = availableTabs[0];
+    else if (event.key === "End") next = availableTabs[availableTabs.length - 1];
     if (next) {
       event.preventDefault();
       setBuilderTab(next, true);
@@ -1407,7 +1536,7 @@
         setBuilderTab("spread", true);
         return;
       }
-      if (event.key === "2") {
+      if (event.key === "2" && isReviewMode) {
         event.preventDefault();
         setBuilderTab("studio", true);
         return;
@@ -1419,16 +1548,20 @@
       }
     }
     if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (menuOpen) {
+      menuOpen = false;
+      menuTriggerEl?.focus();
+      return;
+    }
     if (showPdfPreflight) {
       showPdfPreflight = false;
       return;
     }
-    if (showIntakeModal) {
-      showIntakeModal = false;
+    if (showEpubModal || showIntakeModal || showCoverModal) {
       return;
     }
-    if (showCoverModal) {
-      closeCoverModal();
+    if (confirmingDelete) {
+      confirmingDelete = false;
       return;
     }
     if (pendingLeaveAction) {
@@ -1516,25 +1649,6 @@
       </div>
 
       <div class="builder-topbar-actions">
-        {#if !isSample}
-          <button
-            type="button"
-            class="btn btn-secondary btn-compact"
-            onclick={() => guardNavigation(() => (showIntakeModal = true))}
-            disabled={busy || exporting !== null || coverBusy}
-          >
-            Import Story &amp; Art
-          </button>
-          <button
-            bind:this={coverTriggerEl}
-            type="button"
-            class="btn btn-secondary btn-compact"
-            onclick={openCoverModal}
-            disabled={busy || exporting !== null || coverBusy}
-          >
-            Cover &amp; Settings
-          </button>
-        {/if}
         <button
           type="button"
           class="btn btn-secondary btn-compact"
@@ -1543,110 +1657,135 @@
         >
           Read
         </button>
-        <button
-          type="button"
-          class="btn btn-secondary btn-compact"
-          onclick={() => handleExport("pdf")}
-          disabled={busy || exporting !== null || pageCount === 0}
-        >
-          {exporting === "pdf" ? "Exporting…" : "Export PDF"}
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary btn-compact"
-          onclick={() => handleExport("epub")}
-          disabled={busy || exporting !== null || pageCount === 0}
-        >
-          {exporting === "epub" ? "Exporting…" : "Export EPUB"}
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary btn-compact"
-          onclick={() => handleExport("backup")}
-          disabled={busy || exporting !== null || pageCount === 0}
-          title="Export .pagemaster backup (book, media & private notes; excludes studio settings, scene references, artwork provenance & narration metadata)"
-        >
-          {exporting === "backup" ? "…" : "Backup"}
-        </button>
+        <div class="action-menu-wrap" bind:this={menuWrapEl}>
+          <button
+            bind:this={menuTriggerEl}
+            type="button"
+            class="btn btn-secondary btn-compact"
+            aria-expanded={menuOpen}
+            aria-controls="builder-menu"
+            onclick={() => (menuOpen = !menuOpen)}
+            disabled={busy || exporting !== null || coverBusy}
+          >
+            Menu &#9662;
+          </button>
+          {#if menuOpen}
+            <div id="builder-menu" class="action-menu-popover builder-menu-popover" role="menu">
+              {#if !isSample}
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-compact"
+                  role="menuitem"
+                  onclick={() => {
+                    menuOpen = false;
+                    guardNavigation(() => (showIntakeModal = true));
+                  }}
+                  disabled={busy || exporting !== null || coverBusy}
+                >
+                  Import Story &amp; Art
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact"
+                role="menuitem"
+                onclick={() => {
+                  menuOpen = false;
+                  guardNavigation(() => (showEpubModal = true));
+                }}
+                disabled={busy || exporting !== null || coverBusy}
+              >
+                Import EPUB
+              </button>
+              {#if !isSample}
+                <button
+                  bind:this={coverTriggerEl}
+                  type="button"
+                  class="btn btn-secondary btn-compact"
+                  role="menuitem"
+                  onclick={openCoverModal}
+                  disabled={busy || exporting !== null || coverBusy}
+                >
+                  Cover &amp; Settings
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact"
+                role="menuitem"
+                onclick={() => {
+                  menuOpen = false;
+                  void handleExport("pdf");
+                }}
+                disabled={busy || exporting !== null || pageCount === 0}
+              >
+                {exporting === "pdf" ? "Exporting…" : "Export PDF"}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact"
+                role="menuitem"
+                onclick={() => {
+                  menuOpen = false;
+                  void handleExport("epub");
+                }}
+                disabled={busy || exporting !== null || pageCount === 0}
+              >
+                {exporting === "epub" ? "Exporting…" : "Export EPUB"}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact"
+                role="menuitem"
+                onclick={() => {
+                  menuOpen = false;
+                  void handleExport("backup");
+                }}
+                disabled={busy || exporting !== null || pageCount === 0}
+                title="Export .pagemaster backup (book, media & private notes; excludes studio settings, scene references, artwork provenance & narration metadata)"
+              >
+                {exporting === "backup" ? "…" : "Backup"}
+              </button>
+              {#if !isSample && selectedPage}
+                <button
+                  type="button"
+                  class="btn btn-danger btn-compact"
+                  role="menuitem"
+                  onclick={() => {
+                    menuOpen = false;
+                    confirmingDelete = true;
+                  }}
+                  disabled={busy || pageCount <= PAGE_COUNT_MIN}
+                >
+                  Delete Page
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </div>
       </div>
     {/if}
   </header>
 
-  {#if showPdfPreflight && loaded}
-    <div
-      class="pdf-preflight-bar"
-      role="region"
-      aria-label="Print PDF Preflight"
-    >
-      <div class="preflight-header">
-        <div>
-          <strong>Print PDF Preflight</strong>
-          <span class="preflight-meta">
-            {trimLabel(loaded.book.trim)} &middot; Safe margin 0.75 in
-          </span>
-        </div>
-        <label class="preflight-bleed-toggle">
-          <input
-            type="checkbox"
-            checked={includePdfBleed}
-            disabled={preflightBusy || exporting !== null}
-            onchange={(e) => runPdfPreflight((e.currentTarget as HTMLInputElement).checked)}
-          />
-          <span>Include 0.125 in print bleed</span>
-        </label>
-      </div>
-
-      {#if preflightBusy}
-        <p class="preflight-status">Checking text overflow, margins, and image DPI&hellip;</p>
-      {:else if pdfPreflight}
-        {#if pdfPreflight.overflow_errors.length > 0}
-          <ul class="preflight-list preflight-errors" role="alert">
-            {#each pdfPreflight.overflow_errors as issue}
-              <li>
-                <span>{issue.message}</span>
-                {#if issue.page_position !== null}
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-compact"
-                    onclick={() => jumpToPreflightPage(issue.page_position!)}
-                  >
-                    Go to Page {issue.page_position}
-                  </button>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-
-        {#if pdfPreflight.warnings.length > 0}
-          <ul class="preflight-list preflight-warnings">
-            {#each pdfPreflight.warnings as warn}
-              <li>{warn.message}</li>
-            {/each}
-          </ul>
-        {:else if pdfPreflight.ok_to_export}
-          <p class="preflight-status preflight-ok">
-            Ready for print (300 DPI &amp; margins checked)
-          </p>
-        {/if}
-      {/if}
-
-      <div class="preflight-actions">
+  {#if confirmingDelete && selectedPage && !isSample}
+    <div class="status status-error builder-banner" role="alert">
+      <p><strong>Delete Page {selectedPage.position}?</strong> This removes the page text and illustration link.</p>
+      <div class="form-actions">
         <button
           type="button"
-          class="btn btn-primary btn-compact"
-          onclick={confirmSavePdf}
-          disabled={!pdfPreflight?.ok_to_export || exporting !== null || preflightBusy}
+          class="btn btn-danger btn-compact"
+          onclick={handleDeletePage}
+          disabled={busy || pageCount <= PAGE_COUNT_MIN}
         >
-          {exporting === "pdf" ? "Exporting…" : "Save Print PDF"}
+          Confirm Delete
         </button>
         <button
           type="button"
           class="btn btn-secondary btn-compact"
-          onclick={() => (showPdfPreflight = false)}
-          disabled={exporting !== null}
+          onclick={() => (confirmingDelete = false)}
+          disabled={busy}
         >
-          Close
+          Cancel
         </button>
       </div>
     </div>
@@ -1703,24 +1842,26 @@
           <span class="tab-badge tab-badge-warn" aria-label="Unsaved changes">*</span>
         {/if}
       </button>
-      <button
-        id="builder-tab-studio"
-        bind:this={tabRefs.studio}
-        type="button"
-        role="tab"
-        aria-selected={activeTab === "studio"}
-        aria-controls="builder-panel-studio"
-        tabindex={activeTab === "studio" ? 0 : -1}
-        class="builder-tab-btn"
-        class:is-active={activeTab === "studio"}
-        onclick={() => setBuilderTab("studio")}
-        onkeydown={(e) => handleToolTabKeydown(e, "studio")}
-      >
-        Scene &amp; Studio
-        {#if sceneRefBoard && sceneRefBoard.slots.length > 0}
-          <span class="tab-badge">{sceneRefBoard.slots.length}</span>
-        {/if}
-      </button>
+      {#if isReviewMode}
+        <button
+          id="builder-tab-studio"
+          bind:this={tabRefs.studio}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "studio"}
+          aria-controls="builder-panel-studio"
+          tabindex={activeTab === "studio" ? 0 : -1}
+          class="builder-tab-btn"
+          class:is-active={activeTab === "studio"}
+          onclick={() => setBuilderTab("studio")}
+          onkeydown={(e) => handleToolTabKeydown(e, "studio")}
+        >
+          Scene &amp; Studio
+          {#if sceneRefBoard && sceneRefBoard.slots.length > 0}
+            <span class="tab-badge">{sceneRefBoard.slots.length}</span>
+          {/if}
+        </button>
+      {/if}
       <button
         id="builder-tab-narration"
         bind:this={tabRefs.narration}
@@ -1742,7 +1883,7 @@
       </button>
     </div>
 
-    <!-- Zone 2A: Viewport-locked Book Spread (4 live layouts) -->
+    <!-- Zone 2A: Viewport-locked Book Spread (4 live layouts + Live Reader Preview) -->
     <div
       id="builder-panel-spread"
       role="tabpanel"
@@ -1750,6 +1891,7 @@
       hidden={activeTab !== "spread"}
       class="builder-tabpanel"
     >
+    <div class="builder-workspace" class:has-live-preview={showLivePreview}>
     <div class={`builder-spread layout-${pageLayout}`}>
       <!-- Illustration Panel -->
       <section class="spread-pane art-pane" aria-label="Page illustration">
@@ -1759,22 +1901,12 @@
             <button
               type="button"
               class="btn btn-secondary btn-compact"
-              class:is-pressed={showStudioPanel}
-              aria-expanded={showStudioPanel}
-              onclick={() => (activeTab = activeTab === "studio" ? "spread" : "studio")}
-              disabled={busy}
-            >
-              Art Direction &amp; Provider
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary btn-compact"
               onclick={handlePickImage}
               disabled={busy}
             >
               {imageUri ? "Replace" : "+ Add image"}
             </button>
-            {#if onOpenArtwork}
+            {#if onOpenArtwork && isReviewMode}
               <button
                 type="button"
                 class="btn btn-secondary btn-compact"
@@ -2008,6 +2140,45 @@
               {/each}
             </select>
           </div>
+
+          <div class="tool-group">
+            <button
+              type="button"
+              class="tool-btn"
+              class:is-active={showLivePreview}
+              aria-pressed={showLivePreview}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={() => (showLivePreview = !showLivePreview)}
+              title="Toggle live reader spread preview"
+              disabled={busy}
+            >
+              Preview
+            </button>
+          </div>
+        </div>
+
+        <div class="layout-thumb-strip" role="group" aria-label="Visual layout thumbnails">
+          {#each PAGE_LAYOUTS as layoutOption (layoutOption)}
+            <button
+              type="button"
+              class="layout-thumb-btn"
+              class:is-active={pageLayout === layoutOption}
+              aria-pressed={pageLayout === layoutOption}
+              onclick={() => (pageLayout = layoutOption)}
+              disabled={busy}
+            >
+              <span class={`layout-thumb-diagram diagram-${layoutOption}`} aria-hidden="true">
+                {#if layoutOption !== "text-only"}
+                  <span class="diagram-art"></span>
+                {/if}
+                <span class="diagram-lines">
+                  <span></span>
+                  <span></span>
+                </span>
+              </span>
+              <span class="layout-thumb-label">{LAYOUT_LABELS[layoutOption]}</span>
+            </button>
+          {/each}
         </div>
 
         <div class="editor-body">
@@ -2079,9 +2250,55 @@
       </section>
     </div>
 
+    {#if showLivePreview}
+      {@const previewBlocks = parseStoryBlocks(draft)}
+      <aside class="spread-live-preview" aria-label="Live reader spread preview">
+        <div class="spread-preview-header">
+          <span class="pane-label">Reader Preview</span>
+          <span class="badge">{LAYOUT_LABELS[pageLayout]} &middot; {trimLabel(loaded.book.trim)}</span>
+        </div>
+        <div
+          class={`spread-preview-sheet quiet-sheet reader-layout-${pageLayout} ${imageUri && pageLayout !== "text-only" ? "has-art wrap-art" : ""}`}
+          style={`--trim-aspect: ${trimAspectRatio(loaded.book.trim)}`}
+        >
+          {#if imageUri && pageLayout !== "text-only"}
+            <figure class="spread-preview-plate quiet-plate">
+              <img
+                src={imageUri}
+                class={imageFit === "cover" ? "fit-cover" : "fit-contain"}
+                alt={imageAlt || `Page ${selectedPage.position} illustration preview`}
+              />
+              {#if imageCaption.trim()}
+                <figcaption>{imageCaption.trim()}</figcaption>
+              {/if}
+            </figure>
+          {/if}
+          <div class={`spread-preview-prose story-render align-${textAlign} size-${fontSize}`}>
+            {#if previewBlocks.length === 0}
+              <p class="page-empty">Start typing to preview how this page reads.</p>
+            {:else}
+              {#each previewBlocks as block}
+                {#if block.type === "heading"}
+                  <h3>
+                    {#each block.runs as run}{#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}{/each}
+                  </h3>
+                {:else}
+                  <p>
+                    {#each block.runs as run}{#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}{/each}
+                  </p>
+                {/if}
+              {/each}
+            {/if}
+          </div>
+        </div>
+      </aside>
+    {/if}
+    </div>
+
     </div>
 
     <!-- Zone 2B: Bounded Scene, Character & Optional Provider Panel -->
+    {#if isReviewMode}
     <div
       id="builder-panel-studio"
       role="tabpanel"
@@ -2279,6 +2496,7 @@
         </div>
       </section>
     </div>
+    {/if}
 
     <!-- Zone 2C: Bounded Read-Aloud Narration Panel -->
     <div
@@ -2346,10 +2564,27 @@
           <button
             type="button"
             class="btn btn-secondary btn-compact"
+            onclick={handlePreviewVoice}
+            disabled={busy || audioBusy || previewingVoice || isRecording}
+          >
+            {previewingVoice ? "Previewing…" : "Preview voice"}
+          </button>
+          {#if previewSampleUri}
+            <audio
+              bind:this={previewSampleEl}
+              class="voice-preview-audio"
+              controls
+              src={previewSampleUri}
+              aria-label="Kokoro voice preview sample"
+            ></audio>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
             onclick={handleGenerateVoice}
             disabled={busy || audioBusy || isRecording}
           >
-            {audioBusy && !batchNarrationActive ? "Generating…" : "Generate Voice"}
+            {audioBusy && !batchNarrationActive && !previewingVoice ? "Generating…" : "Generate Voice"}
           </button>
           {#if !isSample}
             {#if batchNarrationActive}
@@ -2369,26 +2604,34 @@
               >
                 Narrate Entire Book
               </button>
-              <label class="batch-skip-label">
-                <input type="checkbox" bind:checked={batchSkipCurrent} disabled={busy || audioBusy} />
-                Skip current pages
-              </label>
+              {#if isReviewMode}
+                <label class="batch-skip-label">
+                  <input type="checkbox" bind:checked={batchSkipCurrent} disabled={busy || audioBusy} />
+                  Skip current pages
+                </label>
+              {/if}
             {/if}
           {/if}
         {:else if !isRecording}
           {#if voiceDiscovery === "loading"}
-            <span class="narration-hint" role="status">Checking offline system voices… Record and Import Audio remain available.</span>
+            <span class="narration-hint" role="status">Checking local Kokoro voices (Heart, Sarah, Michael)… Record, Import Audio, and existing playback remain available.</span>
           {:else if voiceDiscovery === "error"}
-            <span class="narration-hint" role="alert">Could not check offline system voices. Retry or use Record or Import Audio.</span>
+            <span class="narration-hint narration-stale-alert" role="alert">
+              {voiceDiscoveryError
+                ? voiceDiscoveryError.includes("Import Audio")
+                  ? voiceDiscoveryError
+                  : `${voiceDiscoveryError} Record, Import Audio, and existing playback remain available.`
+                : "Local Kokoro voice-over is unavailable. Record, Import Audio, and existing playback remain available."}
+            </span>
           {:else if voiceDiscovery === "empty"}
-            <span class="narration-hint" role="status">No offline system voices detected — use Record or Import Audio.</span>
+            <span class="narration-hint narration-stale-alert" role="alert">No approved local Kokoro voices (Heart, Sarah, Michael) found. Legacy Windows generation is disabled; use Record or Import Audio.</span>
           {/if}
           {#if voiceDiscovery === "error" || voiceDiscovery === "empty"}
             <button type="button" class="btn btn-secondary btn-compact" disabled={busy || audioBusy || isRecording} onclick={() => voiceDiscoveryAttempt += 1}>Retry voices</button>
           {/if}
         {/if}
         {#if audioUri}
-          <audio controls src={audioUri} aria-label="Page narration preview"></audio>
+          <audio bind:this={previewAudioEl} controls src={audioUri} aria-label="Page narration preview"></audio>
           <button
             type="button"
             class="btn btn-danger btn-compact"
@@ -2419,7 +2662,7 @@
         </p>
       {/if}
       <p class="narration-disclosure">
-        Audio stays local &amp; in .pagemaster backups &middot; PDF &amp; standard EPUB are visual-only.
+        New generation: local Kokoro-82M (Heart, Sarah, Michael) &middot; Apache 2.0 &middot; 100% offline CPU (no cloud fallback). Audio stays local &amp; in .pagemaster backups.
       </p>
     </section>
     </div>
@@ -2533,33 +2776,6 @@
         >
           + Page
         </button>
-        {#if confirmingDelete}
-          <button
-            type="button"
-            class="btn btn-danger btn-compact"
-            onclick={handleDeletePage}
-            disabled={busy}
-          >
-            Confirm
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary btn-compact"
-            onclick={() => (confirmingDelete = false)}
-            disabled={busy}
-          >
-            Cancel
-          </button>
-        {:else}
-          <button
-            type="button"
-            class="btn btn-danger btn-compact"
-            onclick={() => (confirmingDelete = true)}
-            disabled={busy || pageCount <= PAGE_COUNT_MIN}
-          >
-            Delete
-          </button>
-        {/if}
       </div>
     </footer>
   {/if}
@@ -2572,24 +2788,66 @@
     hasCoverImage={loaded.book.cover_image !== null}
     disabled={busy || exporting !== null || coverBusy}
     onBookUpdated={handleIntakeUpdated}
-    onClose={() => (showIntakeModal = false)}
+    onClose={() => {
+      showIntakeModal = false;
+      requestAnimationFrame(() => menuTriggerEl?.focus());
+    }}
+  />
+{/if}
+
+{#if showEpubModal}
+  <EpubImportModal
+    onImported={(imported) => {
+      showEpubModal = false;
+      if (onEpubImported) {
+        onEpubImported(imported);
+      } else {
+        toastSuccess(`Imported EPUB “${imported.book.title}”.`);
+      }
+    }}
+    onClose={() => {
+      showEpubModal = false;
+      requestAnimationFrame(() => menuTriggerEl?.focus());
+    }}
+  />
+{/if}
+
+{#if showPdfPreflight && loaded}
+  <PdfPreflightModal
+    bookTitle={loaded.book.title}
+    trimLabelText={trimLabel(loaded.book.trim)}
+    report={pdfPreflight}
+    busy={preflightBusy}
+    exporting={exporting === "pdf"}
+    includeBleed={includePdfBleed}
+    onToggleBleed={(bleed) => {
+      void runPdfPreflight(bleed);
+    }}
+    onConfirm={confirmSavePdf}
+    onClose={() => {
+      showPdfPreflight = false;
+      requestAnimationFrame(() => menuTriggerEl?.focus());
+    }}
+    onJumpToPage={(pos) => {
+      jumpToPreflightPage(pos);
+    }}
   />
 {/if}
 
 {#if showCoverModal && loaded && !isSample}
-  <div
-    class="cover-modal-backdrop"
-    role="presentation"
+  <dialog
+    class="cover-modal"
+    aria-labelledby="cover-modal-title"
+    bind:this={coverDialogEl}
+    oncancel={(e) => {
+      e.preventDefault();
+      closeCoverModal();
+    }}
     onclick={(e) => {
-      if (e.target === e.currentTarget) closeCoverModal();
+      if (e.target === coverDialogEl) closeCoverModal();
     }}
   >
-    <div
-      class="cover-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="cover-modal-title"
-    >
+    <div class="cover-modal-surface">
       <div class="cover-modal-header">
         <h3 id="cover-modal-title">Cover &amp; Book Settings</h3>
         <button
@@ -2599,7 +2857,7 @@
           disabled={coverBusy}
           aria-label="Close cover settings"
         >
-          Close
+          &times;
         </button>
       </div>
 
@@ -2832,7 +3090,7 @@
             onclick={closeCoverModal}
             disabled={coverBusy}
           >
-            Close
+            Cancel
           </button>
           <button
             type="submit"
@@ -2852,7 +3110,7 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 {/if}
 
 

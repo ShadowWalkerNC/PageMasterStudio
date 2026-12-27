@@ -42,6 +42,9 @@ jobs:
       - name: Frontend tests
         run: npm test
 
+      - name: Server tests
+        run: npm run test:server
+
       - name: Svelte type check
         run: npm run check
 

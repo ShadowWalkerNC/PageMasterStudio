@@ -1,4 +1,8 @@
 import "./app.css";
+import "./styles/shelf.css";
+import "./styles/reader.css";
+import "./styles/reader-themes.css";
+import "./styles/animations.css";
 import { mount } from "svelte";
 import App from "./App.svelte";
 

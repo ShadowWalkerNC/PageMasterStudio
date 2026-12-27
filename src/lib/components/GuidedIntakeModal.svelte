@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import {
     applyManuscriptPages,
     assignArtFromTray,
@@ -46,6 +47,27 @@
   let trayAssigned = $state<Record<string, string>>({});
   let confirmReplaceTrayId = $state<string | null>(null);
   let confirmReplaceAll = $state(false);
+  let dialogEl: HTMLDialogElement;
+  let titleEl = $state<HTMLHeadingElement | null>(null);
+  let opener: HTMLElement | null = null;
+  let closed = false;
+
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    try {
+      dialogEl.showModal();
+      titleEl?.focus();
+    } catch {
+      closed = true;
+      onClose();
+    }
+    return () => {
+      closed = true;
+      if (dialogEl?.open) dialogEl.close();
+      if (opener?.isConnected) opener.focus();
+      void clearArtTray(bookId).catch(() => {});
+    };
+  });
 
   let splitPreview = $derived(previewManuscriptSplit(rawText, splitMode));
   let previewPages = $derived(splitPreview.pages);
@@ -72,16 +94,17 @@
   }
 
   function closeDialog() {
-    if (busy) return;
+    if (busy || closed) return;
+    closed = true;
     void clearArtTray(bookId).catch(() => {});
+    if (dialogEl?.open) dialogEl.close();
+    if (opener?.isConnected) opener.focus();
     onClose();
   }
 
-  function handleKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && !busy) {
-      event.preventDefault();
-      closeDialog();
-    }
+  function handleCancel(event: Event) {
+    event.preventDefault();
+    closeDialog();
   }
 
   async function handleLoadFile() {
@@ -215,32 +238,18 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-
-<div
-  class="cover-modal-backdrop"
-  role="presentation"
+<dialog
+  class="cover-modal intake-modal"
+  aria-labelledby="intake-modal-title"
+  bind:this={dialogEl}
+  oncancel={handleCancel}
   onclick={(e) => {
-    if (e.target === e.currentTarget && !busy) closeDialog();
+    if (e.target === dialogEl && !busy) closeDialog();
   }}
 >
-  <div
-    class="cover-modal intake-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="intake-modal-title"
-  >
+  <div class="cover-modal-surface">
     <div class="cover-modal-header">
-      <h3 id="intake-modal-title">Import Story &amp; Art</h3>
-      <button
-        type="button"
-        class="btn btn-secondary btn-compact"
-        onclick={closeDialog}
-        disabled={busy}
-        aria-label="Close import dialog"
-      >
-        Close
-      </button>
+      <h3 id="intake-modal-title" tabindex="-1" bind:this={titleEl}>Import Story &amp; Art</h3>
     </div>
 
     <div class="intake-tabs view-toggle" role="tablist" aria-label="Import section">
@@ -474,7 +483,7 @@
       </div>
     {/if}
   </div>
-</div>
+</dialog>
 
 <style>
   .intake-page-excerpt { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }

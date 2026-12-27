@@ -1,0 +1,182 @@
+/* PageMaster Studio — Sequenced & subtle UI animations (Slice 6).
+ * Strictly gated behind @media (prefers-reduced-motion: no-preference) and
+ * :not(.reduce-motion) so reduced motion disables all transitions/animations cleanly. */
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes pm-shelf-row-enter {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pm-view-enter {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pm-notes-slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(14px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes pm-notes-slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pm-page-turn-fade {
+    from {
+      opacity: 0.72;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pm-focus-pill-fade {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 0.92;
+      transform: translateY(0);
+    }
+  }
+
+  /* Bookcase shelf row staggered entrance */
+  .app-shell:not(.reduce-motion) .bookcase-row,
+  .spine-shelf-wrap:not(.reduce-motion) .bookcase-row:not(.reduce-motion) {
+    animation: pm-shelf-row-enter 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(min(var(--shelf-row-index, 0), 8) * 55ms);
+  }
+
+  /* Book spine hover & active lift */
+  .app-shell:not(.reduce-motion) .bookcase-frame .book-spine,
+  .app-shell:not(.reduce-motion) .book-spine,
+  .spine-shelf-wrap:not(.reduce-motion) .book-spine:not(.reduce-motion) {
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.18s ease;
+  }
+
+  .app-shell:not(.reduce-motion) .bookcase-frame .book-spine:hover:not(:disabled),
+  .app-shell:not(.reduce-motion) .bookcase-frame .book-spine:focus-visible:not(:disabled) {
+    transform: translateY(-6px);
+  }
+
+  /* Reader & Builder view entrance fade-slide */
+  .app-shell:not(.reduce-motion) .app-main.reader-enter,
+  .app-shell:not(.reduce-motion) .quiet-reader-shell,
+  .app-shell:not(.reduce-motion) .builder-shell,
+  .quiet-reader-shell:not(.reduce-motion),
+  .builder-shell:not(.reduce-motion) {
+    animation: pm-view-enter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* Docked Study Notes slide-in */
+  .app-shell:not(.reduce-motion) .quiet-notes-docked,
+  .quiet-notes-docked:not(.reduce-motion) {
+    animation: pm-notes-slide-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @media (max-width: 44rem) {
+    .app-shell:not(.reduce-motion) .quiet-notes-docked,
+    .quiet-notes-docked:not(.reduce-motion) {
+      animation: pm-notes-slide-up 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+  }
+
+  /* Reader page-turn subtle transition */
+  .app-shell:not(.reduce-motion) .quiet-open-book,
+  .app-shell:not(.reduce-motion) .quiet-reader-shell .reader-cover,
+  .quiet-open-book:not(.reduce-motion),
+  .quiet-reader-shell:not(.reduce-motion) .reader-cover:not(.reduce-motion) {
+    animation: pm-page-turn-fade 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* Focus-controls pill fade */
+  .app-shell:not(.reduce-motion) .reader-show-controls-pill,
+  .reader-show-controls-pill:not(.reduce-motion) {
+    animation: pm-focus-pill-fade 0.18s ease-out both;
+    transition: opacity 0.16s ease, background-color 0.16s ease,
+      border-color 0.16s ease;
+  }
+}
+
+/* Explicit .reduce-motion disablement (overrides any standalone or app-shell animations) */
+.reduce-motion .bookcase-row,
+.reduce-motion .bookcase-frame .book-spine,
+.reduce-motion .book-spine,
+.reduce-motion .app-main.reader-enter,
+.reduce-motion .quiet-reader-shell,
+.reduce-motion .builder-shell,
+.reduce-motion .quiet-notes-docked,
+.reduce-motion .quiet-open-book,
+.reduce-motion .reader-cover,
+.reduce-motion .reader-show-controls-pill,
+.reduce-motion .reader-tools-popover,
+.reduce-motion .action-menu-popover,
+.reduce-motion .voice-player-bar,
+.reduce-motion .voice-player-bar * {
+  animation: none !important;
+  transition: none !important;
+}
+
+.reduce-motion .bookcase-frame .book-spine:hover:not(:disabled),
+.reduce-motion .bookcase-frame .book-spine:focus-visible:not(:disabled),
+.reduce-motion .book-spine:hover:not(:disabled),
+.reduce-motion .book-spine:focus-visible:not(:disabled) {
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bookcase-row,
+  .bookcase-frame .book-spine,
+  .book-spine,
+  .app-main.reader-enter,
+  .quiet-reader-shell,
+  .builder-shell,
+  .quiet-notes-docked,
+  .quiet-open-book,
+  .reader-cover,
+  .reader-show-controls-pill,
+  .reader-tools-popover,
+  .action-menu-popover,
+  .voice-player-bar,
+  .voice-player-bar * {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .bookcase-frame .book-spine:hover:not(:disabled),
+  .bookcase-frame .book-spine:focus-visible:not(:disabled),
+  .book-spine:hover:not(:disabled),
+  .book-spine:focus-visible:not(:disabled) {
+    transform: none !important;
+  }
+}

@@ -12,6 +12,7 @@ vi.mock("svelte/internal/init-operations", () =>
 
 vi.mock("../api", () => ({
   listBooks: vi.fn(),
+  getRuntimeMode: vi.fn(() => Promise.resolve(true)),
   readCoverImage: vi.fn(),
   deleteBook: vi.fn(),
   exportPdf: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock("../api", () => ({
 
 import * as api from "../api";
 import BookCard from "./BookCard.svelte";
+import NewBookForm from "./NewBookForm.svelte";
 import Shelf from "./Shelf.svelte";
 import SpineShelf from "./SpineShelf.svelte";
 
@@ -65,6 +67,7 @@ function mountComponent<Props extends Record<string, any>>(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockedApi.getRuntimeMode.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -158,7 +161,15 @@ describe("SpineShelf cover showcase", () => {
     expect(spines[0].getAttribute("style")).toContain("--spine-color: #2a5c4f");
     expect(spines[1].getAttribute("style")).toContain("--spine-color: #4e3f6b");
 
-    // First book selected by default -> cloth mini fallback
+    // No auto-select on mount: shows non-intrusive prompt bar
+    expect(host.querySelector(".spine-prompt-bar")?.textContent).toContain(
+      "Select a book on the shelf to read, edit, or export.",
+    );
+    expect(host.querySelector(".spine-cover-thumb")).toBeNull();
+
+    // Select first book -> cloth mini fallback
+    (spines[0] as HTMLButtonElement).click();
+    flushSync();
     expect(host.querySelector(".spine-cover-thumb .cover-cloth-mini")).not.toBeNull();
     expect(host.querySelector(".spine-cover-thumb img")).toBeNull();
 
@@ -171,6 +182,54 @@ describe("SpineShelf cover showcase", () => {
     expect(img.src).toBe("data:image/png;base64,SPINE2");
     expect(img.alt).toBe("Purple sky cover");
     expect(host.querySelector(".spine-details .progress-fill.is-complete")).not.toBeNull();
+  });
+
+  it("does not silently auto-select when filtering or sorting removes the active book, and keeps selection if still present", async () => {
+    localStorage.clear();
+    const books = [
+      makeBook({ id: "b1", title: "Alpha Tale", author: "Alice" }),
+      makeBook({ id: "b2", title: "Zebra Tale", author: "Zed" }),
+    ];
+    mockedApi.listBooks.mockResolvedValue(books);
+
+    const host = mountComponent(Shelf, {
+      viewMode: "spine",
+      onViewModeChange: vi.fn(),
+      onOpen: vi.fn(),
+      onEdit: vi.fn(),
+      onNew: vi.fn(),
+    });
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelectorAll("button.book-spine").length).toBe(2);
+    });
+
+    // Initially no book selected
+    expect(host.querySelector(".spine-prompt-bar")).not.toBeNull();
+    expect(host.querySelector(".spine-details h3")).toBeNull();
+
+    // Click second spine (Zebra Tale)
+    const spines = host.querySelectorAll<HTMLButtonElement>("button.book-spine");
+    spines[1].click();
+    flushSync();
+    expect(host.querySelector(".spine-details h3")?.textContent?.trim()).toBe("Zebra Tale");
+
+    // Sort by title: Zebra Tale stays selected even though Alpha Tale is first
+    const sortSel = host.querySelector<HTMLSelectElement>('select[aria-label="Sort books"]')!;
+    sortSel.value = "title";
+    sortSel.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(host.querySelector(".spine-details h3")?.textContent?.trim()).toBe("Zebra Tale");
+
+    // Filter to Alpha only: Zebra Tale is filtered out -> shows prompt bar instead of auto-selecting Alpha Tale
+    const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = "Alpha";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(host.querySelectorAll("button.book-spine").length).toBe(1);
+    expect(host.querySelector(".spine-details h3")).toBeNull();
+    expect(host.querySelector(".spine-prompt-bar")).not.toBeNull();
   });
 });
 
@@ -208,8 +267,14 @@ describe("Shelf cover loading and Import Backup wiring", () => {
     expect(mockedApi.readCoverImage).toHaveBeenCalledTimes(1);
     expect(mockedApi.readCoverImage).toHaveBeenCalledWith("b1");
 
-    const importBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Import Backup"),
+    const importMenuBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Import Book"),
+    )!;
+    expect(importMenuBtn).toBeDefined();
+    importMenuBtn.click();
+    flushSync();
+    const importBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("#library-import-menu button")).find((b) =>
+      b.textContent?.includes("Import Backup (.pagemaster)"),
     )!;
     expect(importBtn).toBeDefined();
     importBtn.click();
@@ -220,6 +285,17 @@ describe("Shelf cover loading and Import Backup wiring", () => {
       expect(host.querySelectorAll(".book-card").length).toBe(3);
       expect(host.textContent).toContain("Imported Tale");
     });
+
+    const menuBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Menu"),
+    )!;
+    menuBtn.click();
+    flushSync();
+    expect(
+      Array.from(host.querySelectorAll("#library-menu button")).some((b) =>
+        b.textContent?.includes("Import Backup"),
+      ),
+    ).toBe(false);
   });
 
   it("uses trim-accurate --trim-aspect, unified Complete badge, and non-destructive QA filter", async () => {
@@ -248,6 +324,8 @@ describe("Shelf cover loading and Import Backup wiring", () => {
       onExportEpub: vi.fn(),
       onDelete: vi.fn(),
     });
+    (spineHost.querySelector("button.book-spine") as HTMLButtonElement).click();
+    flushSync();
     expect(spineHost.querySelector(".spine-cover-thumb")?.getAttribute("style")).toContain(
       "--trim-aspect: 8.5 / 11",
     );
@@ -285,6 +363,11 @@ describe("Shelf cover loading and Import Backup wiring", () => {
     });
     expect(mockedApi.deleteBook).not.toHaveBeenCalled();
 
+    const menuBtn = Array.from(shelfHost.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Menu"),
+    )!;
+    menuBtn.click();
+    flushSync();
     const showQaBtn = Array.from(shelfHost.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Show 2 QA test books"),
     ) as HTMLButtonElement;
@@ -330,6 +413,8 @@ describe("animated shelf changed interaction gates",()=>{
     const host=mountComponent(SpineShelf,{
       books:[book],coverUris:{one:"data:image/png;base64,BROKEN"},deletingId:null,exportingId:null,onOpen,onEdit:vi.fn(),onExportPdf:vi.fn(),onExportEpub:vi.fn(),onDelete:vi.fn(),
     });
+    (host.querySelector("button.book-spine") as HTMLButtonElement).click();
+    flushSync();
     host.querySelector(".shelf-book-art img")!.dispatchEvent(new Event("error"));flushSync();
     expect(host.querySelector(".shelf-book-art img")).toBeNull();
     expect(host.querySelector(".spine-cover-thumb img")).toBeNull();
@@ -348,8 +433,10 @@ describe("animated shelf changed interaction gates",()=>{
     await vi.waitFor(()=>{flushSync();expect(host.querySelector(".book-spine")).not.toBeNull();});
     expect(host.querySelector(".shelf3d-stage")).toBeNull();
     expect(host.textContent).toContain("Reduced motion is on");
+    const menuBtn=Array.from(host.querySelectorAll("button")).find((b)=>b.textContent?.includes("Menu"))!;
+    menuBtn.click();flushSync();
     const toggleBtn=Array.from(host.querySelectorAll("button")).find((b)=>b.textContent?.trim()==="Motion reduced")!;
-    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(toggleBtn.getAttribute("aria-checked")).toBe("true");
     toggleBtn.click();expect(toggle).toHaveBeenCalledTimes(1);
     const stylesheet=readFileSync("src/app.css","utf8");
     expect(stylesheet).toContain(".reduce-motion .reader-enter {animation:none;}");
@@ -357,21 +444,418 @@ describe("animated shelf changed interaction gates",()=>{
     expect(stylesheet).toContain(".reduce-motion .book-spine.is-active {transition:none!important;transform:none!important;}");
   });
 });
-describe("bounded shelf viewport pages",()=>{
- it("shows a bounded page of 13 books, and keyboard-operable next/previous expose every book",async()=>{
+describe("full multi-shelf bookcase and search/filter/sort",()=>{
+ it("renders all 14 books across multiple wooden bookcase rows with More action menu",async()=>{
   localStorage.clear();
-  mockedApi.listBooks.mockResolvedValue(Array.from({length:13},(_,i)=>makeBook({id:"p"+i,title:"Edition "+(i+1)})));
+  mockedApi.listBooks.mockResolvedValue(Array.from({length:14},(_,i)=>makeBook({id:"p"+i,title:"Edition "+(i+1)})));
   const host=mountComponent(Shelf,{viewMode:"spine",onViewModeChange:vi.fn(),onOpen:vi.fn(),onEdit:vi.fn(),onNew:vi.fn()});
-  await vi.waitFor(()=>{flushSync();expect(host.querySelectorAll(".book-spine").length).toBeGreaterThan(0);});
-  const seen=new Set<string>();
-  const read=()=>{const books=Array.from(host.querySelectorAll(".book-spine"));expect(books.length).toBeLessThanOrEqual(5);books.forEach(b=>seen.add(b.getAttribute("aria-label")!));};
-  read();
-  const next=()=>host.querySelector<HTMLButtonElement>('[aria-label="Next shelf page"]')!;
-  expect(next()).not.toBeNull();
-  while(!next().disabled){next().click();flushSync();read();}
-  expect(seen.size).toBe(13);
-  expect(host.querySelector(".spine-details .card-actions")).not.toBeNull();
-  const prev=host.querySelector<HTMLButtonElement>('[aria-label="Previous shelf page"]')!;
-  expect(prev.disabled).toBe(false);prev.click();flushSync();expect(next().disabled).toBe(false);
+  await vi.waitFor(()=>{flushSync();expect(host.querySelectorAll(".book-spine").length).toBe(14);});
+  expect(host.querySelectorAll(".bookcase-row").length).toBeGreaterThanOrEqual(2);
+  expect(host.querySelector(".shelf-pagination")).toBeNull();
+  (host.querySelector("button.book-spine") as HTMLButtonElement).click();
+  flushSync();
+  const moreBtn=Array.from(host.querySelectorAll<HTMLButtonElement>(".spine-details button")).find(b=>b.textContent?.includes("More"))!;
+  moreBtn.click();flushSync();
+  expect(host.querySelector(".spine-details .action-menu-popover")?.textContent).toContain("Delete");
+ });
+
+ it("filters 24 books by title, author, audience, sorts by title, and hides Import Bundle in normal mode", async () => {
+  localStorage.clear();
+  const twentyFour = Array.from({ length: 24 }, (_, i) =>
+    makeBook({
+      id: "b" + i,
+      title: i === 23 ? "Lantern Fox" : i === 0 ? "Alpha Tale" : `Storybook ${i + 1}`,
+      author: i === 17 ? "Beatrix Potter" : "Nate",
+      age_band: i === 5 ? "14-18" : "4-7",
+      written_pages: i === 0 ? 8 : 3,
+      page_count: 8,
+    }),
+  );
+  mockedApi.listBooks.mockResolvedValue(twentyFour);
+  mockedApi.getRuntimeMode.mockResolvedValue(false);
+
+  const host = mountComponent(Shelf, {
+    viewMode: "list",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew: vi.fn(),
+  });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.querySelectorAll(".book-card").length).toBe(24);
+  });
+  const importMenuBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent?.includes("Import Book"))!;
+  importMenuBtn.click();
+  flushSync();
+  expect(Array.from(host.querySelectorAll("#library-import-menu button")).some((b) => b.textContent?.includes("Import Bundle"))).toBe(false);
+  const menuBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent?.includes("Menu"))!;
+  menuBtn.click();
+  flushSync();
+  expect(Array.from(host.querySelectorAll("#library-menu button")).some((b) => /Import (Backup|EPUB|Bundle)/.test(b.textContent ?? ""))).toBe(false);
+
+  const badges = Array.from(host.querySelectorAll(".book-card .badge")).map((b) => b.textContent?.trim());
+  expect(badges).toContain("Complete");
+  expect(badges).toContain("In progress");
+
+  // Sort by title places Alpha Tale first
+  const sortSel = host.querySelector<HTMLSelectElement>('select[aria-label="Sort books"]')!;
+  sortSel.value = "title";
+  sortSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  expect(host.querySelector(".book-card h3")?.textContent?.trim()).toBe("Alpha Tale");
+
+  // Audience filter isolates Teen & Adult book
+  const audSel = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by audience"]')!;
+  audSel.value = "older";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll(".book-card").length).toBe(1);
+  expect(host.textContent).toContain("Storybook 6");
+  audSel.value = "all";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+
+  const search = host.querySelector<HTMLInputElement>('input[type="search"][aria-label="Search books by title or author"]')!;
+  search.value = "beatrix";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll(".book-card").length).toBe(1);
+  expect(host.textContent).toContain("Storybook 18");
+
+  search.value = "no-such-title";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll(".book-card").length).toBe(0);
+  const clearBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Clear search")!;
+  clearBtn.click();
+  flushSync();
+  expect(host.querySelectorAll(".book-card").length).toBe(24);
+ });
+
+ it("wires optional onImportEpub in Import Book popover next to + New Book, avoids duplicates in Menu, and keeps BookCard clean", async () => {
+  localStorage.clear();
+  const sampleBook = makeBook({ id: "b1", title: "Lantern Tale", author: "Clara Bell" });
+  mockedApi.listBooks.mockResolvedValue([sampleBook]);
+  const onImportEpub = vi.fn();
+  const onPreflightPdf = vi.fn();
+
+  const host = mountComponent(Shelf, {
+    viewMode: "list",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew: vi.fn(),
+    onImportEpub,
+    onPreflightPdf,
+  });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.querySelectorAll(".book-card").length).toBe(1);
+  });
+
+  // Author is shown once on BookCard and Delete is inside More menu, not top-level
+  const card = host.querySelector(".book-card")!;
+  expect(card.textContent?.match(/Clara Bell/g)?.length).toBe(1);
+  const topButtons = Array.from(card.querySelectorAll(".card-actions > button")).map((b) =>
+    b.textContent?.trim(),
+  );
+  expect(topButtons).toEqual(["Read", "Builder"]);
+
+  // Import Book sits right beside + New Book in hero-actions
+  const heroActions = host.querySelector(".hero-actions")!;
+  const newBtn = Array.from(heroActions.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("+ New Book"),
+  )!;
+  const importMenuWrap = newBtn.nextElementSibling!;
+  const importMenuBtn = importMenuWrap.querySelector("button")!;
+  expect(importMenuBtn.textContent).toContain("Import Book");
+  importMenuBtn.click();
+  flushSync();
+  const importEpubBtn = Array.from(host.querySelectorAll('#library-import-menu [role="menuitem"]')).find(
+    (b) => b.textContent?.trim() === "Import EPUB (.epub)",
+  ) as HTMLButtonElement;
+  expect(importEpubBtn).toBeDefined();
+  importEpubBtn.click();
+  flushSync();
+  expect(onImportEpub).toHaveBeenCalledTimes(1);
+
+  // Menu popover does not duplicate Import EPUB or Import Backup
+  const menuBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("Menu"),
+  )!;
+  menuBtn.click();
+  flushSync();
+  expect(
+    Array.from(host.querySelectorAll('#library-menu [role="menuitem"]')).some((b) =>
+      /Import (Backup|EPUB)/.test(b.textContent ?? ""),
+    ),
+  ).toBe(false);
+
+  // BookCard More -> Export PDF calls onPreflightPdf instead of direct exportPdf
+  const moreBtn = card.querySelector<HTMLButtonElement>('button[aria-label*="More actions"]')!;
+  moreBtn.click();
+  flushSync();
+  const exportPdfBtn = Array.from(card.querySelectorAll('[role="menuitem"]')).find(
+    (b) => b.textContent?.trim() === "Export PDF",
+  ) as HTMLButtonElement;
+  exportPdfBtn.click();
+  flushSync();
+  expect(onPreflightPdf).toHaveBeenCalledWith(sampleBook);
+  expect(mockedApi.exportPdf).not.toHaveBeenCalled();
+ });
+
+ it("renders live cover, spine, trim, and layout preview in NewBookForm with one Back/Cancel button", () => {
+  const onCancel = vi.fn();
+  const host = mountComponent(NewBookForm, {
+    onCreated: vi.fn(),
+    onCancel,
+  });
+
+  // Single Back/Cancel button
+  const cancelButtons = Array.from(host.querySelectorAll("button")).filter((b) =>
+    /Library|Cancel/i.test(b.textContent ?? ""),
+  );
+  expect(cancelButtons.length).toBe(1);
+
+  const preview = host.querySelector(".newbook-preview-card")!;
+  expect(preview).not.toBeNull();
+  expect(preview.textContent).toContain("Untitled Book");
+  expect(preview.textContent).toContain("Art Top");
+  expect(preview.textContent).toContain("Square 8×8 in");
+
+  const titleInput = host.querySelector("#book-title") as HTMLInputElement;
+  titleInput.value = "River Lantern";
+  titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+  const authorInput = host.querySelector("#book-author") as HTMLInputElement;
+  authorInput.value = "M. Fox";
+  authorInput.dispatchEvent(new Event("input", { bubbles: true }));
+  const ageSelect = host.querySelector("#book-age") as HTMLSelectElement;
+  ageSelect.value = "7-9";
+  ageSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+
+  expect(preview.textContent).toContain("River Lantern");
+  expect(preview.textContent).toContain("M. Fox");
+  expect(preview.textContent).toContain("Side-by-Side");
+  expect(preview.textContent).toContain("Trade 6×9 in");
+  expect(preview.querySelector(".newbook-mini-cover")?.getAttribute("style")).toContain(
+    "--trim-aspect: 6 / 9",
+  );
+  expect(preview.querySelector(".newbook-spread-diagram.layout-side-by-side")).not.toBeNull();
+ });
+
+ it("renders discoverable Create, Import Backup, and Import EPUB actions on the empty shelf", async () => {
+  localStorage.clear();
+  mockedApi.listBooks.mockResolvedValue([]);
+  mockedApi.importBackup.mockResolvedValue(null);
+  const onNew = vi.fn();
+  const onImportEpub = vi.fn();
+
+  const host = mountComponent(Shelf, {
+    viewMode: "spine",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew,
+    onImportEpub,
+  });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.querySelector(".empty-shelf-actions")).not.toBeNull();
+  });
+
+  const actionButtons = Array.from(host.querySelectorAll<HTMLButtonElement>(".empty-shelf-actions button"));
+  expect(actionButtons.map((b) => b.textContent?.trim())).toEqual([
+    "+ Create Your First Book",
+    "Import Backup (.pagemaster)",
+    "Import EPUB",
+  ]);
+
+  actionButtons[0].click();
+  expect(onNew).toHaveBeenCalledTimes(1);
+
+  actionButtons[2].click();
+  expect(onImportEpub).toHaveBeenCalledTimes(1);
+
+  actionButtons[1].click();
+  await vi.waitFor(() => {
+    expect(mockedApi.importBackup).toHaveBeenCalledTimes(1);
+  });
+  localStorage.clear();
+ });
+
+ it("auto-hides built-in sample book when real books exist, labels it clearly when shown, and keeps it visible when solo", async () => {
+  localStorage.clear();
+  const sample = makeBook({
+    id: "sample-bramble",
+    title: "Bramble the Brave Bunny",
+    author: "Sample Storybook",
+    is_sample: true,
+    written_pages: 8,
+    page_count: 8,
+  });
+  const realBooks = [
+    makeBook({ id: "r1", title: "Real One" }),
+    makeBook({ id: "r2", title: "Real Two" }),
+    makeBook({ id: "r3", title: "Real Three" }),
+    makeBook({ id: "r4", title: "Real Four" }),
+  ];
+
+  // Populated library: sample auto-hides non-destructively
+  mockedApi.listBooks.mockResolvedValue([sample, ...realBooks]);
+  const populatedHost = mountComponent(Shelf, {
+    viewMode: "spine",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew: vi.fn(),
+  });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(populatedHost.querySelectorAll("button.book-spine").length).toBe(4);
+  });
+  expect(populatedHost.querySelector(".hero-sub")?.textContent).toContain("4 books");
+  expect(mockedApi.deleteBook).not.toHaveBeenCalled();
+
+  const menuBtn = Array.from(populatedHost.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+    b.textContent?.includes("Menu"),
+  )!;
+  menuBtn.click();
+  flushSync();
+  const showSampleBtn = Array.from(populatedHost.querySelectorAll<HTMLButtonElement>("#library-menu button")).find(
+    (b) => b.textContent?.trim() === "Show built-in sample book",
+  )!;
+  expect(showSampleBtn).toBeDefined();
+  showSampleBtn.click();
+  flushSync();
+
+  expect(populatedHost.querySelectorAll("button.book-spine").length).toBe(5);
+  expect(populatedHost.querySelector(".hero-sub")?.textContent).toContain("4 books");
+  expect(populatedHost.querySelector(".hero-sub")?.textContent).toContain("+ 1 optional sample");
+  expect(populatedHost.querySelector(".hero-sub")?.textContent).not.toContain("5 books");
+  const sampleShelf = populatedHost.querySelector(".bookcase-section.is-sample-shelf");
+  expect(sampleShelf).not.toBeNull();
+  expect(sampleShelf?.textContent).toContain("Optional Sample Shelf");
+  const sampleBadge = sampleShelf?.querySelector(".spine-sample-badge");
+  expect(sampleBadge?.textContent?.trim()).toBe("Sample");
+
+  // Reopen Menu to verify label flipped to Hide built-in sample book
+  menuBtn.click();
+  flushSync();
+  expect(
+    Array.from(populatedHost.querySelectorAll("#library-menu button")).some(
+      (b) => b.textContent?.trim() === "Hide built-in sample book",
+    ),
+  ).toBe(true);
+
+  // Solo library with only sample book: remains visible and clearly labeled
+  localStorage.clear();
+  mockedApi.listBooks.mockResolvedValue([sample]);
+  const soloHost = mountComponent(Shelf, {
+    viewMode: "spine",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew: vi.fn(),
+  });
+  await vi.waitFor(() => {
+    flushSync();
+    expect(soloHost.querySelectorAll("button.book-spine").length).toBe(1);
+  });
+  expect(soloHost.querySelector(".spine-sample-badge")?.textContent?.trim()).toBe("Sample");
+  expect(soloHost.querySelector('button.book-spine')?.getAttribute("aria-label")).toContain("sample book");
+  localStorage.clear();
+ });
+
+ it("matches en-dash age_band values like 7–9 under the kids audience filter without mutating stored labels", async () => {
+  localStorage.clear();
+  const enDashBook = makeBook({ id: "en-1", title: "En Dash Tale", age_band: "7\u20139" });
+  const adultBook = makeBook({ id: "ad-1", title: "Adult Tale", age_band: "Adult" });
+  mockedApi.listBooks.mockResolvedValue([enDashBook, adultBook]);
+
+  const host = mountComponent(Shelf, {
+    viewMode: "list",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew: vi.fn(),
+  });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.querySelectorAll(".book-card").length).toBe(2);
+  });
+
+  const audSel = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by audience"]')!;
+  audSel.value = "kids";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+
+  expect(host.querySelectorAll(".book-card").length).toBe(1);
+  expect(host.textContent).toContain("En Dash Tale");
+  expect(enDashBook.age_band).toBe("7\u20139");
+  localStorage.clear();
+ });
+
+ it("groups books into collection shelves (Faith & Family, Picture, Middle, Teen & Adult), renders upright full-bleed covers, and filters Faith & Family", async () => {
+  localStorage.clear();
+  const books = [
+    makeBook({
+      id: "cow-04",
+      title: "Lantern Family Story",
+      age_band: "4-6",
+      trim: "square-8x8",
+      cover_image: "seat.png",
+      credits: "Scripture theme: Romans 12:10",
+    }),
+    makeBook({ id: "pic-1", title: "Peter Rabbit", age_band: "4-7", trim: "trade-6x9" }),
+    makeBook({ id: "mid-1", title: "Basket of Flowers", age_band: "10-13", trim: "trade-6x9" }),
+    makeBook({ id: "old-1", title: "Classic Essay", age_band: "Adult", trim: "portrait-8.5x11" }),
+  ];
+  mockedApi.listBooks.mockResolvedValue(books);
+  mockedApi.readCoverImage.mockResolvedValue("data:image/png;base64,SEATCOVER");
+
+  const host = mountComponent(Shelf, {
+    viewMode: "spine",
+    onViewModeChange: vi.fn(),
+    onOpen: vi.fn(),
+    onEdit: vi.fn(),
+    onNew: vi.fn(),
+  });
+
+  await vi.waitFor(() => {
+    flushSync();
+    expect(host.querySelectorAll("button.book-spine").length).toBe(4);
+    expect(host.querySelector("button.book-spine.has-cover-art")).not.toBeNull();
+  });
+
+  const sectionLabels = Array.from(host.querySelectorAll(".bookcase-shelf-label")).map((el) =>
+    el.textContent?.trim(),
+  );
+  expect(sectionLabels).toEqual([
+    "Faith & Family",
+    "Picture Books (Ages 0–9)",
+    "Middle Grade & Classics (Ages 8–13)",
+    "Teen & Adult",
+  ]);
+
+  const coverSpine = host.querySelector("button.book-spine.has-cover-art")!;
+  expect(coverSpine.getAttribute("style")).toContain("--trim-aspect: 1 / 1");
+  expect(coverSpine.querySelector(".spine-jacket-label .spine-title")?.textContent?.trim()).toBe(
+    "Lantern Family Story",
+  );
+
+  const audSel = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by audience"]')!;
+  audSel.value = "faith-family";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll("button.book-spine").length).toBe(1);
+  expect(host.querySelector(".bookcase-shelf-label")?.textContent?.trim()).toBe("Faith & Family");
+  localStorage.clear();
  });
 });

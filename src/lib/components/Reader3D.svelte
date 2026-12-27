@@ -11,7 +11,7 @@
   interface Props {
     publication: Publication;
     onBack: () => void;
-    onEdit?: () => void;
+    onEdit?: (pageId?: string | null) => void;
     onSwitchFlat?: () => void;
     /** Page to open on (cover = 0); lets the parent preserve position across reader modes. */
     initialIndex?: number;
@@ -296,27 +296,32 @@
     pivot.visible = false;
     scene.add(pivot);
 
-    const texCache: THREE.CanvasTexture[] = [];
+    const texCache = new Map<number, THREE.CanvasTexture>();
+    let blankTex: THREE.CanvasTexture | null = null;
     let disposed = false;
 
     function textureForPageIdx(pageIdx: number): THREE.CanvasTexture {
+      const normalized = pageIdx <= 0 ? 0 : pageIdx;
+      const existing = texCache.get(normalized);
+      if (existing) return existing;
       let canvas: HTMLCanvasElement;
-      if (pageIdx <= 0) {
+      if (normalized === 0) {
         canvas = drawCoverCanvas(pub, loadedImgs["cover:"]);
       } else {
-        const p = pub.pages[pageIdx - 1] ?? null;
-        canvas = drawPageCanvas(p, pageIdx, p ? loadedImgs[`page:${p.id}`] : undefined);
+        const p = pub.pages[normalized - 1] ?? null;
+        canvas = drawPageCanvas(p, normalized, p ? loadedImgs[`page:${p.id}`] : undefined);
       }
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
-      texCache.push(tex);
+      texCache.set(normalized, tex);
       return tex;
     }
 
     function blankTexture(): THREE.CanvasTexture {
+      if (blankTex) return blankTex;
       const bt = new THREE.CanvasTexture(drawPageCanvas(null, 0));
       bt.colorSpace = THREE.SRGBColorSpace;
-      texCache.push(bt);
+      blankTex = bt;
       return bt;
     }
 
@@ -394,7 +399,7 @@
 
     const ro = new ResizeObserver(() => {
       if (disposed) return;
-      const nw = Math.max(320, container.clientWidth || 860);
+      const nw = Math.max(240, container.clientWidth || 860);
       const nh = Math.max(300, container.clientHeight || 460);
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
@@ -434,7 +439,10 @@
       renderer.domElement.removeEventListener("pointerdown", onCanvasPointerDown);
       renderer.domElement.removeEventListener("pointerup", onCanvasPointerUp);
       renderer.domElement.removeEventListener("pointercancel", onCanvasPointerCancel);
-      for (const tex of texCache) tex.dispose();
+      for (const tex of texCache.values()) tex.dispose();
+      texCache.clear();
+      blankTex?.dispose();
+      blankTex = null;
       pageGeo.dispose();
       leftMat.dispose();
       rightMat.dispose();
@@ -515,6 +523,8 @@
     {publication}
     {onBack}
     {onEdit}
+    readerMode="3d"
+    onModeChange={onSwitchFlat ? (m) => { if (m === "flat") onSwitchFlat(); } : undefined}
     initialIndex={index}
     onIndexChange={(i) => {
       index = i;
@@ -528,8 +538,13 @@
     </button>
     <h2>{publication.title}</h2>
     <div class="form-actions">
+      {#if onSwitchFlat}
+        <button type="button" class="btn btn-secondary" onclick={() => { stopAudio(); onSwitchFlat(); }}>
+          Quiet Page
+        </button>
+      {/if}
       {#if onEdit}
-        <button type="button" class="btn btn-secondary" onclick={() => { stopAudio(); onEdit?.(); }}>
+        <button type="button" class="btn btn-secondary" onclick={() => { stopAudio(); onEdit?.(current?.id ?? null); }}>
           Open Builder
         </button>
       {/if}

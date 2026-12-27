@@ -4,10 +4,24 @@
   import LongformArtwork from "./LongformArtwork.svelte";
 
   type Summary = { heading: string | null; linear: boolean; blocks: number; art: number };
+  type FidelityReport = {
+    chapter_count: number;
+    heading_count: number;
+    text_block_count: number;
+    inline_art_count: number;
+    stripped_external_links: number;
+    has_title: boolean;
+    has_creators: boolean;
+    has_language: boolean;
+    has_rights: boolean;
+    preserved: string[];
+    changed_or_stripped: string[];
+  };
   type Preview = {
     session: string; sha256: string; bytes: number; title: string | null;
     creators: string[]; language: string | null; identifier: string | null;
     rights_statement: string | null; chapters: Summary[];
+    fidelity?: FidelityReport;
   };
   type ArtMarker = { resource_id: number; after_text_blocks: number; alt: string | null; internal_name: string };
   type Chunk = {
@@ -28,6 +42,21 @@
     artQueue = task.then(() => undefined, () => undefined);
     return task;
   }
+  const EDITION_COVER_COLORS = [
+    "#8c3f1d",
+    "#2a5c4f",
+    "#334b76",
+    "#7a3647",
+    "#6b5825",
+    "#4e3f6b",
+  ];
+  function editionCoverColor(sha: string): string {
+    let hash = 0;
+    for (let i = 0; i < Math.min(sha.length, 16); i += 1) {
+      hash = (hash * 31 + sha.charCodeAt(i)) >>> 0;
+    }
+    return EDITION_COVER_COLORS[hash % EDITION_COVER_COLORS.length];
+  }
   type SavedEdition = {sha256:string;bytes:number;title:string|null;creators:string[];language:string|null;identifier:string|null;rights_statement:string|null;age_suggestion:string|null};
   type Listing = {books:SavedEdition[];used_bytes:number;max_bytes:number;max_books:number;pending_count:number};
   let shelf = $state<Listing|null>(null);
@@ -43,6 +72,47 @@
   let shownSaved = $derived((shelf?.books??[]).slice(currentSavedPage*savedSize,(currentSavedPage+1)*savedSize));
   function moveSavedPage(delta:number){savedPage=Math.max(0,Math.min(savedPages-1,currentSavedPage+delta));}
   let saving = $state(false);
+  let confirmingImport = $state(false);
+  let importingEditable = $state(false);
+  let importedBookId = $state<string | null>(null);
+  let importedBookTitle = $state<string | null>(null);
+  async function importAsEditableBook() {
+    if (!preview || importingEditable || busy) return;
+    const current = preview;
+    importingEditable = true; shelfError = ""; shelfNotice = "";
+    try {
+      const created = await invoke<{ book: { id: string; title: string } }>("import_longform_as_book", {
+        owner,
+        session: current.session,
+      });
+      if (!alive || preview?.session !== current.session) return;
+      confirmingImport = false;
+      importedBookId = created.book.id;
+      importedBookTitle = created.book.title;
+      shelfNotice = `Imported editable book “${created.book.title}”.`;
+    } catch (e) {
+      if (alive) shelfError = String(e);
+    } finally {
+      if (alive) importingEditable = false;
+    }
+  }
+  async function undoEditableImport() {
+    if (!importedBookId || importingEditable) return;
+    const id = importedBookId;
+    const title = importedBookTitle ?? "imported book";
+    importingEditable = true; shelfError = ""; shelfNotice = "";
+    try {
+      await invoke("delete_book", { id });
+      if (!alive) return;
+      importedBookId = null;
+      importedBookTitle = null;
+      shelfNotice = `Undid import of “${title}”.`;
+    } catch (e) {
+      if (alive) shelfError = String(e);
+    } finally {
+      if (alive) importingEditable = false;
+    }
+  }
   async function refreshShelf(){
     if(shelfBusy)return;
     shelfBusy=true;shelfError="";
@@ -76,16 +146,24 @@
   let priorStarts = $state<number[]>([]);
   let article = $state<HTMLElement | undefined>(undefined);
   let flow = $state<HTMLDivElement|null>(null);
-  let viewWidth=$state(0);let spread=$state(0);let spreads=$state(1);let resizeSeq=0;
-  function measureFlow(){if(!flow||flow.clientWidth<=0)return;const oldWidth=viewWidth,w=flow.clientWidth,oldSpread=oldWidth>0?Math.round(flow.scrollLeft/(oldWidth+24)):0;viewWidth=w;if(oldWidth>0&&oldWidth!==w){const el=flow,seq=++resizeSeq;void tick().then(()=>{if(flow===el&&seq===resizeSeq){el.scrollLeft=oldSpread*(w+24);measureFlow();}});}spreads=Math.max(1,Math.ceil((flow.scrollWidth+24)/(viewWidth+24)-0.01));spread=Math.min(spreads-1,Math.round(flow.scrollLeft/(viewWidth+24)));}
-  function moveSpread(delta:number){if(flow){flow.scrollLeft=Math.max(0,Math.min(spreads-1,spread+delta))*(viewWidth+24);measureFlow();}}
-  $effect(()=>{const el=flow;void chunk;void font;void selectedArt;if(!el)return;const obs=typeof ResizeObserver==="undefined"?null:new ResizeObserver(measureFlow);obs?.observe(el);if(el.firstElementChild)obs?.observe(el.firstElementChild);const mutation=typeof MutationObserver==="undefined"?null:new MutationObserver(measureFlow);mutation?.observe(el,{childList:true,subtree:true});el.addEventListener("load",measureFlow,true);void tick().then(measureFlow);return()=>{obs?.disconnect();mutation?.disconnect();el.removeEventListener("load",measureFlow,true);};});
   const owner = crypto.randomUUID();
   let selectedArt = $state<number | null>(null);
   let selectedMarker=$derived(chunk?.art.find(m=>m.resource_id===selectedArt)??null);
   async function hideArt(){
     const id=selectedArt;selectedArt=null;await tick();
     if(id!==null)flow?.querySelector<HTMLButtonElement>(`button[data-resource-id="${id}"]`)?.focus({preventScroll:true});
+  }
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.key !== "Escape") return;
+    if (selectedMarker !== null) {
+      event.preventDefault();
+      void hideArt();
+      return;
+    }
+    if (!busy && !saving) {
+      event.preventDefault();
+      onBack();
+    }
   }
   let alive = true;
   let request = 0;
@@ -118,7 +196,7 @@
       if (result.index !== index || result.start !== start) throw new Error("Chapter response did not match the request.");
       chunk = result; activeIndex = index;
       await tick();
-      if(flow){flow.scrollLeft=0;flow.scrollTop=0;} spread=0;measureFlow();
+      if (flow) { flow.scrollLeft = 0; flow.scrollTop = 0; }
     } catch (e) {
       if (alive && seq === request) error = String(e);
     } finally {
@@ -153,7 +231,7 @@
   });
 </script>
 
-<svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
+<svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} onkeydown={handleKeydown} />
 <section class="longform" class:is-landing={!preview} aria-label="Local EPUB reader">
   <header class="lf-toolbar">
     <button type="button" class="btn" onclick={onBack}>Back to library</button>
@@ -171,8 +249,55 @@
   {#if preview}
     <div class="lf-toolbar">
       <button type="button" class="btn" disabled={saved||saving||busy||shelfBusy} onclick={addToShelf}>{saving?"Saving original":saved?"Saved in local library":"Add to local library"}</button>
+      {#if !confirmingImport && !importedBookId}
+        <button type="button" class="btn btn-secondary" disabled={busy || importingEditable} onclick={() => (confirmingImport = true)}>
+          Import as Editable Book
+        </button>
+      {:else if confirmingImport}
+        <button type="button" class="btn btn-primary" disabled={importingEditable} onclick={importAsEditableBook}>
+          {importingEditable ? "Importing…" : "Confirm import"}
+        </button>
+        <button type="button" class="btn btn-secondary" disabled={importingEditable} onclick={() => (confirmingImport = false)}>
+          Cancel
+        </button>
+      {/if}
+      {#if importedBookId}
+        <button type="button" class="btn btn-danger" disabled={importingEditable} onclick={undoEditableImport}>
+          Undo import
+        </button>
+      {/if}
       <span>Local exact copy only; publisher rights metadata is not redistribution clearance.</span>
     </div>
+    {#if preview.fidelity}
+      <section class="lf-fidelity-card" aria-label="EPUB Format Fidelity Report">
+        <h3>Format Fidelity Report</h3>
+        <div class="lf-fidelity-metrics">
+          <span>{preview.fidelity.chapter_count} chapters</span>
+          <span>{preview.fidelity.heading_count} headings</span>
+          <span>{preview.fidelity.text_block_count} text blocks</span>
+          <span>{preview.fidelity.inline_art_count} inline images</span>
+          <span>{preview.fidelity.stripped_external_links} stripped links</span>
+        </div>
+        <div class="lf-fidelity-lists">
+          <div>
+            <strong>Preserved</strong>
+            <ul>
+              {#each preview.fidelity.preserved as item (item)}
+                <li>{item}</li>
+              {/each}
+            </ul>
+          </div>
+          <div>
+            <strong>Changed or stripped</strong>
+            <ul>
+              {#each preview.fidelity.changed_or_stripped as item (item)}
+                <li>{item}</li>
+              {/each}
+            </ul>
+          </div>
+        </div>
+      </section>
+    {/if}
     <div class="lf-layout">
       <aside class="chapter-list" aria-label="Chapters in original spine order">
         <h2>{preview.title ?? "Untitled edition"}</h2>
@@ -202,7 +327,7 @@
       </aside>
 
       <article class="chapter-paper" bind:this={article} tabindex="-1" style:--lf-font={font + "px"}>
-        <div class="lf-reading-area"><div class="lf-screen-flow" bind:this={flow} onscroll={measureFlow} inert={selectedMarker!==null} aria-hidden={selectedMarker!==null?"true":undefined} class:art-open={selectedMarker!==null} style:--screen-width={viewWidth+"px"}><div class="lf-flow-content">
+        <div class="lf-reading-area"><div class="lf-screen-flow" bind:this={flow} inert={selectedMarker!==null} aria-hidden={selectedMarker!==null?"true":undefined} class:art-open={selectedMarker!==null}><div class="lf-flow-content">
         <p class="chapter-kicker">Chapter entry {activeIndex + 1} of {preview.chapters.length}</p>
         {#if chunk}
           <h1>{chunk.heading ?? "Spine entry " + (activeIndex + 1)}</h1>
@@ -236,7 +361,6 @@
         {/if}
         </div>
         {#if chunk}
-          <nav class="lf-nav screen-nav" aria-label="Reading screen pages"><button type="button" class="btn" onclick={()=>moveSpread(-1)} disabled={selectedMarker!==null||spread===0}>Previous screen</button><span role="status">Screen {spread+1} / {spreads}</span><button type="button" class="btn" onclick={()=>moveSpread(1)} disabled={selectedMarker!==null||spread>=spreads-1}>Next screen</button></nav>
           <footer class="lf-nav">
             <button type="button" class="btn" disabled={busy || priorStarts.length === 0} onclick={previousSection}>Earlier text</button>
             <span>{chunk.total_blocks === 0 ? "Artwork entry" : "Text blocks " + (chunk.start + 1) + "–" + (chunk.start + chunk.text_blocks.length) + " of " + chunk.total_blocks}</span>
@@ -260,67 +384,110 @@
           <button type="button" class="btn btn-secondary" aria-label="Next saved editions page" onclick={()=>moveSavedPage(1)} disabled={currentSavedPage+1===savedPages}>Next</button>
         </nav>
         {#if shelf.books.length===0}<p>No saved editions yet. Choose an EPUB and explicitly add it after previewing.</p>{/if}
-        {#each shownSaved as book (book.sha256)}
-          <article class="saved-edition">
-            <div><h3>{book.title??"Untitled edition"}</h3><p>{book.creators.join(", ")||"Creator not supplied"}</p><p>{(book.bytes/1048576).toFixed(2)} MiB / {book.language??"Language not supplied"}</p><details><summary>Stored edition metadata (verify on open)</summary><p class="digest">{book.sha256}</p><p>{book.identifier??"Identifier not supplied"}</p><p>Publisher rights statement: {book.rights_statement??"Not supplied"} (not clearance)</p><p>Age recommendation not provided.</p></details></div>
-            <button type="button" class="btn" disabled={busy||saving} onclick={()=>choose(book.sha256)}>Open saved edition</button>
-          </article>
-        {/each}
+        <div class="saved-editions-grid">
+          {#each shownSaved as book (book.sha256)}
+            <article class="saved-edition saved-edition-card">
+              <div
+                class="saved-edition-cover"
+                style={`--edition-cover: ${editionCoverColor(book.sha256)}`}
+                aria-hidden="true"
+              >
+                <span class="saved-edition-cover-band"></span>
+                <span class="saved-edition-cover-title">{book.title ?? "Untitled edition"}</span>
+                <span class="saved-edition-cover-lang">{book.language ? book.language.toUpperCase() : "EPUB"}</span>
+              </div>
+              <div class="saved-edition-body">
+                <h3>{book.title ?? "Untitled edition"}</h3>
+                <p class="saved-edition-creators">{book.creators.join(", ") || "Creator not supplied"}</p>
+                <div class="saved-edition-meta">
+                  <span class="saved-edition-pill">{(book.bytes / 1048576).toFixed(2)} MiB</span>
+                  <span class="saved-edition-pill">{book.language ?? "Language not supplied"}</span>
+                </div>
+                <details class="saved-edition-details">
+                  <summary>Stored edition metadata (verify on open)</summary>
+                  <p class="digest">{book.sha256}</p>
+                  <p>{book.identifier ?? "Identifier not supplied"}</p>
+                  <p>Publisher rights statement: {book.rights_statement ?? "Not supplied"} (not clearance)</p>
+                  <p>Age recommendation not provided.</p>
+                </details>
+              </div>
+              <div class="saved-edition-actions">
+                <button type="button" class="btn btn-primary" disabled={busy || saving} onclick={() => choose(book.sha256)}>Open saved edition</button>
+              </div>
+            </article>
+          {/each}
+        </div>
       {:else}<button type="button" class="btn" onclick={refreshShelf}>Retry library</button>{/if}
     </section>
   {/if}
 </section>
 
 <style>
-  .longform {max-width:1200px;margin:auto;padding:clamp(12px,2vw,24px)}
+  .longform {max-width:1200px;max-width:min(1200px,100%);margin:auto;padding:clamp(12px,2vw,24px);box-sizing:border-box;overflow-x:hidden}
+  .lf-fidelity-card {margin:.4rem 0;padding:.65rem .85rem;border:1px solid var(--border,#d9c8ae);border-radius:10px;background:var(--card,#fffdf8);font-size:.86rem}
+  .lf-fidelity-card h3 {margin:0 0 .35rem;font-size:.98rem}
+  .lf-fidelity-metrics {display:flex;flex-wrap:wrap;gap:.35rem .75rem;font-weight:700;margin-bottom:.4rem}
+  .lf-fidelity-lists {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem}
+  .lf-fidelity-lists ul {margin:.2rem 0 0;padding-left:1.1rem}
   .longform.is-landing {margin:0 auto;width:100%;padding:.25rem 0;display:flex;flex-direction:column;gap:.35rem}
   .is-landing .local-shelf {padding:.5rem .75rem}
   .is-landing .local-shelf h2 {margin:.1rem 0;font-size:1.15rem}
   .is-landing .shelf-intro {margin:.2rem 0;font-size:.82rem}
-  .is-landing .saved-pagination {justify-content:space-between;gap:.3rem}
-  .is-landing .saved-edition {padding:.4rem 0;align-items:center;gap:.4rem}
-  .is-landing .saved-edition p {margin:0;font-size:.78rem;line-height:1.2}
-  .is-landing .saved-edition h3 {font-size:.95rem;margin:0}
-  .is-landing .saved-edition details {font-size:.78rem}
-  .is-landing .saved-edition details[open] {max-height:8rem;overflow:auto}
+  .is-landing .saved-pagination {justify-content:space-between;gap:.4rem;flex-wrap:wrap}
+  .is-landing .saved-editions-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.85rem;margin-top:.65rem}
+  .is-landing .saved-edition-card {display:flex;flex-direction:column;justify-content:space-between;gap:.65rem;padding:.85rem;border:2px solid var(--border,#d9c8ae);border-radius:12px;background:var(--card,#fffdf8);min-width:0;overflow-wrap:anywhere}
+  .is-landing .saved-edition-cover {background:var(--edition-cover,#334b76);color:#fffdf8;border-radius:8px;padding:.7rem .75rem;display:flex;flex-direction:column;justify-content:space-between;min-height:5.25rem;box-shadow:inset 8px 0 0 rgba(0,0,0,.18)}
+  .is-landing .saved-edition-cover-band {height:3px;width:2.5rem;border-radius:999px;background:rgba(255,253,248,.5)}
+  .is-landing .saved-edition-cover-title {font-family:Georgia,serif;font-weight:700;font-size:.95rem;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .is-landing .saved-edition-cover-lang {font-size:.7rem;font-weight:700;letter-spacing:.05em;opacity:.88;align-self:flex-end}
+  .is-landing .saved-edition-body {display:flex;flex-direction:column;gap:.35rem;min-width:0;flex:1}
+  .is-landing .saved-edition-body h3 {font-size:1rem;line-height:1.25;margin:0}
+  .is-landing .saved-edition-creators {margin:0;font-size:.86rem;color:var(--ink-soft,#5c4e40)}
+  .is-landing .saved-edition-meta {display:flex;flex-wrap:wrap;gap:.35rem}
+  .is-landing .saved-edition-pill {font-size:.76rem;font-weight:700;padding:.15rem .5rem;border-radius:999px;background:var(--accent-soft,#f5e2d0);color:var(--ink,#261d15)}
+  .is-landing .saved-edition-details {font-size:.82rem}
+  .is-landing .saved-edition-details[open] {max-height:9rem;overflow:auto}
+  .is-landing .saved-edition-actions {display:flex;flex-wrap:wrap}
+  .is-landing .saved-edition-actions .btn {width:100%}
   .privacy {margin:.15rem 0}.privacy p{margin:.3rem 0}
-  .lf-toolbar,.lf-nav {display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}
-  .font-label {display:flex;align-items:center;gap:.5rem;margin-inline-start:auto}
+  .lf-toolbar,.lf-nav {display:flex;gap:.65rem;align-items:center;flex-wrap:wrap;min-width:0;max-width:100%}
+  .lf-toolbar .btn {min-height:48px}
+  .font-label {display:flex;align-items:center;gap:.5rem;margin-inline-start:auto;max-width:100%;flex-wrap:wrap}
   .privacy,.source-note {font-size:.9rem;color:var(--text-muted,#525b69)}
-  .lf-layout {display:grid;grid-template-columns:minmax(220px,280px) minmax(0,1fr);gap:clamp(12px,2vw,28px);align-items:start}
-  .chapter-list {padding:16px;border:1px solid var(--border,#b0abaa);border-radius:12px;background:var(--surface,#faf8f2);color:#28283a}
+  .lf-layout {display:grid;grid-template-columns:minmax(220px,280px) minmax(0,1fr);gap:clamp(12px,2vw,28px);align-items:start;min-width:0;max-width:100%}
+  .chapter-list {padding:16px;border:1px solid var(--border,#b0abaa);border-radius:12px;background:var(--surface,#faf8f2);color:#28283a;min-width:0;max-width:100%}
   .chapter-list h2 {font-size:1.25rem;line-height:1.25;margin:.2rem 0}
-  .chapter-list select {display:block;width:100%;min-height:40px;margin:8px 0 16px;color:inherit;background:#fff;border:1px solid #9da7ad;border-radius:6px;padding:6px}
+  .chapter-list select {display:block;width:100%;max-width:100%;min-height:40px;margin:8px 0 16px;color:inherit;background:#fff;border:1px solid #9da7ad;border-radius:6px;padding:6px}
   .chapter-list details {margin-top:20px;overflow-wrap:anywhere}
   .chapter-list dt {font-weight:600;margin-top:10px}
   .chapter-list dd {margin:2px 0}
   .digest {font-family:monospace;font-size:.75rem}
-  .chapter-paper {background:#fffaf0;color:#29241d;border:1px solid #d8cbb2;border-radius:14px;padding:clamp(18px,4vw,48px);min-width:0;box-shadow:0 8px 24px #17171912;overflow-wrap:anywhere}
+  .chapter-paper {background:linear-gradient(180deg,#fffdf7 0%,#faf2e2 100%);color:#29241d;border:1px solid #d4c4a4;border-radius:14px;padding:clamp(18px,4vw,48px);min-width:0;max-width:100%;box-sizing:border-box;overflow-x:hidden;box-shadow:inset 14px 0 24px -18px rgba(38,29,21,.16),0 10px 28px rgba(38,29,21,.12);overflow-wrap:anywhere}
   .chapter-kicker {font:600 .85rem system-ui;color:#79551c}
-  .chapter-paper h1 {font-family:Georgia,serif;line-height:1.15;font-size:clamp(25px,4vw,38px);margin:.5rem 0 1rem}
-  .chapter-text {font-family:Georgia,serif;font-size:var(--lf-font,21px);line-height:1.72;max-width:66ch;margin:0 auto 1em;white-space:pre-line}
+  .chapter-paper h1 {font-family:Georgia,serif;line-height:1.15;font-size:clamp(25px,4vw,38px);margin:.5rem 0 1rem;overflow-wrap:anywhere}
+  .chapter-text {font-family:Georgia,serif;font-size:var(--lf-font,21px);line-height:1.72;max-width:66ch;margin:0 auto 1em;white-space:pre-line;overflow-wrap:anywhere}
   .lf-error {font-weight:600;color:#b93838}
-  .local-shelf {padding:16px;border:1px solid var(--border,#b0abaa);border-radius:12px}
-  .saved-edition {display:flex;justify-content:space-between;align-items:start;gap:16px;padding:16px 0;border-top:1px solid var(--border,#b0abaa);overflow-wrap:anywhere}
+  .local-shelf {padding:16px;border:1px solid var(--border,#b0abaa);border-radius:12px;min-width:0;max-width:100%}
+  .saved-edition {display:flex;justify-content:space-between;align-items:start;gap:16px;padding:16px 0;border-top:1px solid var(--border,#b0abaa);overflow-wrap:anywhere;flex-wrap:wrap}
   .saved-edition h3 {margin:0 0 6px}
   .chapter-paper footer {font-size:.9rem;border-top:1px solid #d8cbb2;padding-top:16px;margin-top:24px;justify-content:space-between}
-  @media(max-width:750px){.lf-layout{grid-template-columns:1fr}.font-label{margin-inline-start:0}.chapter-list{padding:12px}.chapter-paper{padding:16px}}
+  @media(max-width:750px){.lf-layout{grid-template-columns:minmax(0,1fr)}.font-label{margin-inline-start:0}.chapter-list{padding:12px}.chapter-paper{padding:16px}}
   .longform:not(.is-landing){height:100%;min-height:0;display:flex;flex-direction:column;gap:.35rem;padding:.3rem}
-  .longform:not(.is-landing) .lf-toolbar{gap:.35rem;font-size:.78rem}
-  .longform:not(.is-landing) .lf-toolbar .btn{padding:.35rem .65rem;min-height:32px}
+  .longform:not(.is-landing) .lf-toolbar{gap:.35rem;font-size:.82rem}
+  .longform:not(.is-landing) .lf-toolbar .btn{min-height:48px;padding:.35rem .75rem}
   .lf-layout{flex:1;min-height:0;align-items:stretch;grid-template-columns:minmax(170px,230px) minmax(0,1fr);gap:.5rem}
   .chapter-list{min-height:0;overflow:auto;padding:.65rem}.chapter-list h2{font-size:1rem}.chapter-list p{margin:.35rem 0;font-size:.82rem}.chapter-list select{margin:.3rem 0;min-height:32px}.chapter-list details{margin-top:.35rem;font-size:.82rem}.chapter-list .btn{min-height:32px;padding:.25rem .5rem}.chapter-list .lf-nav{gap:.25rem}
   .chapter-paper{display:flex;flex-direction:column;min-height:0;padding:.65rem;gap:.4rem}
-  .lf-reading-area{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
-  .lf-screen-flow{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+  .lf-reading-area{position:relative;flex:1;min-height:0;min-width:0;max-width:100%;display:flex;flex-direction:column}
+  .lf-screen-flow{flex:1;min-height:0;min-width:0;max-width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
   .lf-screen-flow.art-open{visibility:hidden}
-  .lf-art-preview{position:absolute;inset:0;min-height:0;min-width:0;display:flex;overflow:hidden}
-  .lf-art-marker{break-inside:avoid;margin:.3rem auto;text-align:center}
-  .lf-art-marker .btn{min-height:32px;padding:.3rem .6rem;white-space:normal}
-  .lf-flow-content{height:100%;column-width:var(--screen-width,100%);column-gap:24px;column-fill:auto;overflow-wrap:anywhere}
-  .lf-flow-content .chapter-text{max-width:none;line-height:1.55;margin:0 0 .8em}
+  .lf-art-preview{position:absolute;inset:0;min-height:0;min-width:0;max-width:100%;display:flex;overflow:hidden}
+  .lf-art-marker{break-inside:avoid;margin:.3rem auto;text-align:center;max-width:100%}
+  .lf-art-marker .btn{min-height:32px;padding:.3rem .6rem;white-space:normal;max-width:100%;overflow-wrap:anywhere}
+  .lf-flow-content{min-width:0;max-width:min(68ch,100%);margin-inline:auto;padding-inline:clamp(.25rem,1.5vw,1rem);overflow-x:hidden;overflow-wrap:anywhere}
+  .lf-flow-content .chapter-text{max-width:min(68ch,100%);margin-inline:auto;line-height:1.65;margin-bottom:.9em}
   .chapter-paper .lf-nav{justify-content:space-between;gap:.25rem;font-size:.78rem;margin:0;padding:.25rem 0;border-top:1px solid #d8cbb2}
   .chapter-paper .lf-nav .btn{min-height:30px;padding:.25rem .45rem}
-  @media(max-width:750px){.lf-layout{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.chapter-list{max-height:9rem}.chapter-list p{margin:.15rem 0}.chapter-list details{margin:.2rem 0}}
+  @media(max-width:750px){.lf-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.chapter-list{max-height:9rem}.chapter-list p{margin:.15rem 0}.chapter-list details{margin:.2rem 0}}
 </style>
 

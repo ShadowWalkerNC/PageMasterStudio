@@ -256,7 +256,7 @@ describe("narrationController", () => {
     expect(ctrl.getSnapshot().activeWordIndex).toBeNull();
   });
 
-  it("syncs Follow-Along word highlights to Kokoro timings, supports click-to-seek, and suppresses stale audio", async () => {
+  it("syncs Follow-Along word highlights ONLY to validated exact timings, never guesses, and suppresses stale audio", async () => {
     const audio = createFakeAudio();
     const speech = createFakeSpeech();
     const ctrl = createNarrationController({
@@ -271,7 +271,7 @@ describe("narrationController", () => {
       audioFile: "p1.wav",
       freshness: "current",
       timings: {
-        mode: "sentence-aligned",
+        mode: "exact",
         durationMs: 2000,
         cues: [
           { i: 0, s: 0, e: 400 },
@@ -284,14 +284,14 @@ describe("narrationController", () => {
     await ctrl.playRecorded();
     ctrl.syncRecordedPlaybackTime(0.6, 2.0);
     expect(ctrl.getSnapshot().activeWordIndex).toBe(1);
-    expect(ctrl.getSnapshot().timingMode).toBe("sentence-aligned");
+    expect(ctrl.getSnapshot().timingMode).toBe("exact");
 
-    // Click-to-seek jumps audio playback directly to the selected word start time.
+    // Click-to-seek jumps audio playback directly to the selected exact word start time.
     await ctrl.seekToWord(2, 2.0);
     expect(audio.currentTime).toBeCloseTo(0.9, 3);
     expect(ctrl.getSnapshot().activeWordIndex).toBe(2);
 
-    // Estimated fallback when no stored timings exist.
+    // No stored exact timings -> MUST NOT guess or estimate word timings, and must not talk over recorded audio.
     await ctrl.loadPage({
       pageId: "p2",
       words: ["One", "two", "three", "four"],
@@ -301,8 +301,10 @@ describe("narrationController", () => {
     });
     await ctrl.playRecorded();
     ctrl.syncRecordedPlaybackTime(1.1, 2.0);
-    expect(ctrl.getSnapshot().timingMode).toBe("estimated");
-    expect(ctrl.getSnapshot().activeWordIndex).not.toBeNull();
+    expect(ctrl.getSnapshot().timingMode).toBeNull();
+    expect(ctrl.getSnapshot().activeWordIndex).toBeNull();
+    await ctrl.seekToWord(1, 2.0);
+    expect(speech.utterances).toHaveLength(0);
 
     // Stale audio must NEVER highlight words against changed text.
     await ctrl.loadPage({
@@ -311,7 +313,7 @@ describe("narrationController", () => {
       audioFile: "p3.wav",
       freshness: "stale",
       timings: {
-        mode: "sentence-aligned",
+        mode: "exact",
         durationMs: 1200,
         cues: [{ i: 0, s: 0, e: 400 }],
       },

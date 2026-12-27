@@ -1867,6 +1867,7 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn record_page_narration_meta(
         &self,
         book_id: &str,
@@ -2758,13 +2759,6 @@ impl Database {
         }
 
         Ok(out)
-    }
-
-    pub(crate) fn import_archive_book(
-        &self,
-        import: &ArchiveBookImport,
-    ) -> Result<BookWithPages, String> {
-        self.import_archive_book_internal(import, None, None)
     }
 
     pub(crate) fn import_archive_book_with_sidecar(

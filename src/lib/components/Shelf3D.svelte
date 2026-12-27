@@ -335,10 +335,16 @@
       if (uri) {
         const img = new Image();
         img.onload = () => {
+          img.onload = null;
+          img.onerror = null;
           if (disposed) return;
           const artTex = track(makeCoverTexture(book, img));
           coverMat.map = artTex;
           coverMat.needsUpdate = true;
+        };
+        img.onerror = () => {
+          img.onload = null;
+          img.onerror = null;
         };
         img.src = uri;
       }

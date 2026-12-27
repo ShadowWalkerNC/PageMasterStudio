@@ -15,6 +15,85 @@ const ART_RESPONSE_MAX: usize = 6 * 1024 * 1024;
 const ART_EDGE: u32 = 8192;
 const ART_PIXELS: u64 = 16_000_000;
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FidelityReport {
+    pub chapter_count: usize,
+    pub heading_count: usize,
+    pub text_block_count: usize,
+    pub inline_art_count: usize,
+    pub stripped_external_links: usize,
+    pub has_title: bool,
+    pub has_creators: bool,
+    pub has_language: bool,
+    pub has_rights: bool,
+    pub preserved: Vec<String>,
+    pub changed_or_stripped: Vec<String>,
+}
+
+pub fn build_fidelity_report(edition: &Edition) -> FidelityReport {
+    let chapter_count = edition.chapters.len();
+    let heading_count = edition.chapters.iter().filter(|c| c.heading.is_some()).count();
+    let text_block_count = edition.chapters.iter().map(|c| c.text_blocks.len()).sum();
+    let inline_art_count = edition.chapters.iter().map(|c| c.art.len()).sum();
+    let stripped_external_links = edition
+        .chapters
+        .iter()
+        .map(|c| c.stripped_external_links)
+        .sum();
+    let has_title = edition.title.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_creators = edition.creators.iter().any(|s| !s.trim().is_empty());
+    let has_language = edition.language.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_rights = edition
+        .rights_statement
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+
+    let mut preserved = vec![
+        format!("{chapter_count} chapters in original spine order"),
+        format!("{text_block_count} text blocks verbatim"),
+    ];
+    if heading_count > 0 {
+        preserved.push(format!("{heading_count} chapter headings"));
+    }
+    if inline_art_count > 0 {
+        preserved.push(format!("{inline_art_count} inline illustrations as safe local PNGs"));
+    }
+    if has_title || has_creators || has_language || has_rights {
+        preserved.push("Original edition metadata (title, creators, language, rights)".into());
+    }
+
+    let mut changed_or_stripped = vec![
+        "Scripts, remote resources, and custom EPUB CSS are stripped for offline safety.".into(),
+        "Inline HTML styling simplifies to headings and paragraphs when imported as an editable book.".into(),
+    ];
+    if stripped_external_links > 0 {
+        changed_or_stripped.push(format!(
+            "{stripped_external_links} external link(s) converted to plain text (inactive)."
+        ));
+    }
+    if chapter_count > crate::models::PAGE_COUNT_MAX as usize {
+        changed_or_stripped.push(format!(
+            "Editable import caps at {} pages (first {} spine entries); exact EPUB stays intact in Local Library.",
+            crate::models::PAGE_COUNT_MAX,
+            crate::models::PAGE_COUNT_MAX
+        ));
+    }
+
+    FidelityReport {
+        chapter_count,
+        heading_count,
+        text_block_count,
+        inline_art_count,
+        stripped_external_links,
+        has_title,
+        has_creators,
+        has_language,
+        has_rights,
+        preserved,
+        changed_or_stripped,
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct PreviewHeader {
     pub session: String,
@@ -26,6 +105,7 @@ pub struct PreviewHeader {
     pub identifier: Option<String>,
     pub rights_statement: Option<String>,
     pub chapters: Vec<ChapterSummary>,
+    pub fidelity: FidelityReport,
 }
 #[derive(Debug, Serialize)]
 pub struct ChapterSummary {
@@ -149,6 +229,7 @@ impl PreviewStore {
         if metadata_bytes > CHUNK_BYTES {
             return Err("Edition metadata exceeds preview limits".into());
         }
+        let fidelity = build_fidelity_report(&edition);
         let session = format!("{ticket}:{}", edition.original_sha256);
         let header = PreviewHeader {
             session: session.clone(),
@@ -169,6 +250,7 @@ impl PreviewStore {
                     art: c.art.len(),
                 })
                 .collect(),
+            fidelity,
         };
         s.active = Some(Active {
             ticket, owner: pending.owner,
@@ -608,6 +690,7 @@ mod tests {
         assert!(store.art(&h.session, 0, 0).is_err());
     }
 }
+
 #[cfg(test)]
 #[test]
 fn closed_before_begin_cannot_revive_and_owner_memory_is_bounded(){
@@ -617,4 +700,59 @@ fn closed_before_begin_cannot_revive_and_owner_memory_is_bounded(){
     for n in 0..CLOSED_OWNER_MAX {s.close(&format!("00000000-0000-0000-0000-{n:012x}")).unwrap();}
     assert_eq!(s.0.lock().unwrap().closed_owners.len(),CLOSED_OWNER_MAX);
     assert!(s.begin("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn fidelity_report_summarizes_counts_and_stripped_links() {
+    let mut edition = longform_epub::Edition {
+        original_sha256: "a".repeat(64),
+        original_bytes: 512,
+        title: Some("Sample EPUB".into()),
+        creators: vec!["Ada".into()],
+        language: Some("en".into()),
+        rights_statement: None,
+        edition_identifier: None,
+        age_suggestion: None,
+        chapters: vec![longform_epub::Chapter {
+            manifest_id: "c1".into(),
+            path: "c1.xhtml".into(),
+            linear: true,
+            heading: Some("Chapter One".into()),
+            text_blocks: vec!["Hello world.".into(), "Second para.".into()],
+            stripped_external_links: 2,
+            art: vec![longform_epub::ArtReference {
+                path: "img.png".into(),
+                alt: Some("Lamp".into()),
+                after_text_blocks: 1,
+            }],
+        }],
+        artwork: vec![longform_epub::Artwork {
+            path: "img.png".into(),
+            media_type: "image/png".into(),
+        }],
+    };
+    let report = build_fidelity_report(&edition);
+    assert_eq!(report.chapter_count, 1);
+    assert_eq!(report.heading_count, 1);
+    assert_eq!(report.text_block_count, 2);
+    assert_eq!(report.inline_art_count, 1);
+    assert_eq!(report.stripped_external_links, 2);
+    assert!(report.has_title && report.has_creators && report.has_language && !report.has_rights);
+    assert!(report.preserved.iter().any(|p| p.contains("2 text blocks")));
+    assert!(report.changed_or_stripped.iter().any(|c| c.contains("2 external link")));
+
+    edition.chapters = (0..65)
+        .map(|i| longform_epub::Chapter {
+            manifest_id: format!("c{i}"),
+            path: format!("c{i}.xhtml"),
+            linear: true,
+            heading: None,
+            text_blocks: vec![],
+            stripped_external_links: 0,
+            art: vec![],
+        })
+        .collect();
+    let capped = build_fidelity_report(&edition);
+    assert!(capped.changed_or_stripped.iter().any(|c| c.contains("caps at 64 pages")));
 }

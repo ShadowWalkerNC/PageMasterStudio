@@ -58,3 +58,12 @@ This file lists the direct Rust and JavaScript/TypeScript packages used to build
 ## Runtime Platform Component
 
 - **Microsoft Edge WebView2 Runtime** (Windows system component used by Tauri 2). Governed by Microsoft's system license terms and not redistributed inside Pagemaster's portable executable.
+
+## Optional Local Neural Narration (External, User-Installed)
+
+Not bundled inside the portable executable. When installed locally under `%LOCALAPPDATA%\PageMasterStudio\models\kokoro\` (or `PAGEMASTER_KOKORO_DIR`), PageMaster verifies pinned official SHA-256 hashes before use and makes zero network calls at runtime:
+
+| Component | Version / Assets | License | Source |
+| --- | --- | --- | --- |
+| **Kokoro-82M** | `kokoro-v1.0.onnx` / `kokoro-v1.0.int8.onnx`, `voices-v1.0.bin` | `Apache-2.0` | https://huggingface.co/hexgrad/Kokoro-82M |
+| **`kokoro-onnx`** | Python ONNX wrapper (`0.6.1` local / `0.7.0` pilot) | `MIT` | https://github.com/thewh1teagle/kokoro-onnx |

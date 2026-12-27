@@ -1,4 +1,4 @@
-# AGENTS.md — Pagemaster
+# AGENTS.md — PageMaster Studio
 
 Local-first children's book studio. Windows x64 desktop app: stable Rust,
 Tauri 2 + WebView2, Svelte 5 + TypeScript + Vite, bundled rusqlite (SQLite).

@@ -26,8 +26,9 @@
     onExportEpub,
     onDelete,
   }: Props = $props();
+  let menuOpen = $state(false);
   let confirmingDelete = $state(false);
-  let failedCoverUri = $state<string|null>(null);
+  let failedCoverUri = $state<string | null>(null);
   let visibleCover = $derived(coverUri && failedCoverUri !== coverUri ? coverUri : null);
 
   let percent = $derived(
@@ -43,12 +44,17 @@
     style={`--cover-color: ${book.cover_color || "#8c3f1d"}; --trim-aspect: ${trimAspectRatio(book.trim)}`}
   >
     {#if visibleCover}
-      <img src={visibleCover} alt={book.cover_alt || `${book.title} cover`} onerror={()=>{failedCoverUri=visibleCover}} />
+      <img
+        src={visibleCover}
+        alt={book.cover_alt || `${book.title} cover`}
+        onerror={() => {
+          failedCoverUri = visibleCover;
+        }}
+      />
     {:else}
       <div class="cover-cloth-card">
         <span class="cover-cloth-card-band"></span>
         <span class="cover-cloth-card-title">{book.cover_image ? "Cover unavailable" : "No cover artwork"}</span>
-        <span class="cover-cloth-card-author">by {book.author}</span>
       </div>
     {/if}
   </div>
@@ -58,6 +64,8 @@
       <span class="badge">Sample</span>
     {:else if percent === 100}
       <span class="badge badge-done">Complete</span>
+    {:else}
+      <span class="badge badge-draft">In progress</span>
     {/if}
   </div>
   <p class="byline">by {book.author}</p>
@@ -80,55 +88,93 @@
     <span class="progress-label">{book.written_pages}/{book.page_count}</span>
   </div>
   <div class="card-actions">
+    <button type="button" class="btn btn-primary btn-compact" onclick={onOpen} disabled={deleting}>
+      Read
+    </button>
     {#if !book.is_sample}
-      <button type="button" class="btn btn-primary" onclick={onEdit} disabled={deleting}>
+      <button type="button" class="btn btn-secondary btn-compact" onclick={onEdit} disabled={deleting}>
         Builder
       </button>
-      <button type="button" class="btn btn-secondary" onclick={onOpen} disabled={deleting}>
-        Read
-      </button>
-    {:else}
-      <button type="button" class="btn btn-primary" onclick={onOpen} disabled={deleting}>
-        Read
-      </button>
     {/if}
-    <button type="button" class="btn btn-secondary" onclick={onExportPdf} disabled={exporting || deleting}>
-      PDF
-    </button>
-    <button type="button" class="btn btn-secondary" onclick={onExportEpub} disabled={exporting || deleting}>
-      EPUB
-    </button>
-    {#if confirmingDelete}
+    <div class="action-menu-wrap">
       <button
         type="button"
-        class="btn btn-danger"
+        class="btn btn-secondary btn-compact"
+        aria-expanded={menuOpen}
+        aria-controls={`book-menu-${book.id}`}
+        aria-label={`More actions for ${book.title}`}
         onclick={() => {
-          confirmingDelete = false;
-          onDelete();
+          menuOpen = !menuOpen;
+          if (!menuOpen) confirmingDelete = false;
         }}
         disabled={deleting}
-        aria-label={`Confirm delete ${book.title}`}
       >
-        Confirm
+        More &#9662;
       </button>
-      <button
-        type="button"
-        class="btn btn-secondary"
-        onclick={() => (confirmingDelete = false)}
-        disabled={deleting}
-      >
-        Cancel
-      </button>
-    {:else}
-      <button
-        type="button"
-        class="btn btn-danger"
-        onclick={() => (confirmingDelete = true)}
-        disabled={deleting}
-        aria-label={`Delete ${book.title}`}
-      >
-        {deleting ? "…" : "Delete"}
-      </button>
-    {/if}
+      {#if menuOpen}
+        <div id={`book-menu-${book.id}`} class="action-menu-popover" role="menu">
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              onExportPdf();
+            }}
+            disabled={exporting || deleting}
+          >
+            Export PDF
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              onExportEpub();
+            }}
+            disabled={exporting || deleting}
+          >
+            Export EPUB
+          </button>
+          {#if confirmingDelete}
+            <button
+              type="button"
+              class="btn btn-danger btn-compact"
+              role="menuitem"
+              onclick={() => {
+                confirmingDelete = false;
+                menuOpen = false;
+                onDelete();
+              }}
+              disabled={deleting}
+              aria-label={`Confirm delete ${book.title}`}
+            >
+              Confirm delete
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-compact"
+              role="menuitem"
+              onclick={() => (confirmingDelete = false)}
+              disabled={deleting}
+            >
+              Cancel
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-danger btn-compact"
+              role="menuitem"
+              onclick={() => (confirmingDelete = true)}
+              disabled={deleting}
+              aria-label={`Delete ${book.title}`}
+            >
+              {deleting ? "Deleting…" : "Delete"}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
   </div>
 </article>

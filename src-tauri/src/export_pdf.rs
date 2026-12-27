@@ -578,7 +578,7 @@ fn apply_page_boxes(
     }
 }
 
-pub(crate) fn preflight_pdf(
+pub fn preflight_pdf(
     db: &Database,
     source: &BookWithPages,
     options: PdfExportOptions,
@@ -990,11 +990,12 @@ pub(crate) fn preflight_pdf(
     })
 }
 
-pub(crate) fn build_pdf(db: &Database, source: &BookWithPages) -> Result<Vec<u8>, String> {
+#[cfg(test)]
+pub fn build_pdf(db: &Database, source: &BookWithPages) -> Result<Vec<u8>, String> {
     build_pdf_with_options(db, source, PdfExportOptions::default())
 }
 
-pub(crate) fn build_pdf_with_options(
+pub fn build_pdf_with_options(
     db: &Database,
     source: &BookWithPages,
     options: PdfExportOptions,
@@ -1563,8 +1564,7 @@ pub(crate) fn build_pdf_with_options(
     Ok(pdf.finish())
 }
 
-#[allow(dead_code)]
-pub(crate) fn save_pdf_to_path(
+pub fn save_pdf_to_path(
     db: &Database,
     source: &BookWithPages,
     path: &Path,
@@ -1572,7 +1572,7 @@ pub(crate) fn save_pdf_to_path(
     save_pdf_to_path_with_options(db, source, path, PdfExportOptions::default())
 }
 
-pub(crate) fn save_pdf_to_path_with_options(
+pub fn save_pdf_to_path_with_options(
     db: &Database,
     source: &BookWithPages,
     path: &Path,

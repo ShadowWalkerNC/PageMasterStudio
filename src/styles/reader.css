@@ -1,0 +1,798 @@
+/* PageMaster Studio — Modular Quiet Reader Stylesheet
+ * Responsive layout for .reader-topbar, .reader-bottom-bar, .quiet-stage-center,
+ * trim-true .reader-cover containment, .quiet-open-book spread & gutter,
+ * .wrap-art float + shape-outside wrapping, edge-tap & arrow turns,
+ * annotate geometry lock, and compact 1100x650 / 800x1000 / 430x900 framing
+ * with zero horizontal overflow (scrollWidth <= clientWidth).
+ */
+
+/* ==========================================================================
+   Shell, Overflow Containment & Fallback Banner
+   ========================================================================== */
+
+.is-reader .app-main:has(.quiet-reader-shell) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.is-reader .shelf3d-fallback-note {
+  flex-shrink: 0;
+  margin: 0 0 0.25rem;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+
+.quiet-reader-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  gap: 0.2rem;
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* ==========================================================================
+   Topbar, Tools Popover & Focus Pill
+   ========================================================================== */
+
+.quiet-reader-shell .reader-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  min-height: 40px;
+  padding: 0.2rem 0.5rem;
+  border-radius: 10px 10px 0 0;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.quiet-reader-shell .reader-topbar .reader-identity {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+}
+
+.quiet-reader-shell .reader-topbar .reader-identity h2 {
+  font-size: 0.98rem;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quiet-reader-shell .reader-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+
+.quiet-reader-shell .reader-topbar .btn,
+.quiet-reader-shell .reader-bottom-bar .btn {
+  min-height: 34px;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.84rem;
+}
+
+.quiet-reader-shell .reader-show-controls-pill {
+  position: fixed;
+  top: 0.5rem;
+  right: 0.6rem;
+  z-index: 30;
+  min-height: 36px;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.82rem;
+  opacity: 0.92;
+}
+
+.quiet-reader-shell .reader-tools-popover {
+  position: absolute;
+  top: 2.75rem;
+  right: 0.5rem;
+  z-index: 28;
+  width: min(21.5rem, calc(100% - 1rem));
+  max-height: calc(100% - 5.5rem);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.65rem;
+  border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  box-sizing: border-box;
+}
+
+/* ==========================================================================
+   Annotate Geometry Lock (Zero Layout Jump)
+   ========================================================================== */
+
+/* Float the ink bar over the top edge of the desk so entering Annotate
+   never steals vertical height from .quiet-workspace or resizes pages/art. */
+.quiet-reader-shell .quiet-ink-bar {
+  position: absolute;
+  top: 2.75rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  width: max-content;
+  max-width: calc(100% - 1rem);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--reader-chrome-border, #d8ccb8);
+  border-radius: 8px;
+  font-size: 0.82rem;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+  box-sizing: border-box;
+}
+
+.quiet-reader-shell.controls-hidden .quiet-ink-bar {
+  top: 0.45rem;
+  left: 0.5rem;
+  transform: none;
+  max-width: calc(100% - 9.5rem);
+}
+
+/* Keep arrow turn tracks reserved so stage width never changes on Annotate. */
+.quiet-desk.annotation-mode .reader-edge-turn {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.quiet-desk.annotation-mode .quiet-open-book,
+.quiet-desk.annotation-mode .quiet-sheet,
+.quiet-desk.annotation-mode .quiet-sheet.wrap-art,
+.quiet-desk.annotation-mode .reader-cover {
+  margin: 0 auto;
+  transition: none;
+}
+
+/* ==========================================================================
+   Workspace, Desk, Stage Center & Edge Arrows
+   ========================================================================== */
+
+.quiet-workspace {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.4rem;
+  overflow: hidden;
+}
+
+.quiet-workspace .quiet-desk {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.35rem 0.25rem;
+  gap: 0.25rem;
+  position: relative;
+  overflow: hidden;
+}
+
+.quiet-stage-center {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  container-type: size;
+}
+
+.reader-edge-turn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--reader-chrome-ink, #3b2d1f);
+  opacity: 0.55;
+  width: 2rem;
+  min-width: 1.75rem;
+  min-height: 48px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  font-size: 1.7rem;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.reader-edge-turn:hover:not(:disabled),
+.reader-edge-turn:focus-visible:not(:disabled) {
+  opacity: 1;
+}
+
+.reader-edge-turn:disabled {
+  opacity: 0.15;
+  cursor: default;
+}
+
+/* ==========================================================================
+   Trim-Aspect Cover Containment
+   ========================================================================== */
+
+.quiet-reader-shell .reader-cover {
+  aspect-ratio: var(--trim-aspect, 1 / 1);
+  width: min(100cqw, calc(100cqh * var(--trim-ratio, 1)));
+  height: auto;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: clamp(0.85rem, 2.2vw, 1.75rem);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.quiet-reader-shell .quiet-cover-body {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  gap: 0.4rem;
+}
+
+.quiet-reader-shell .reader-cover-art {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 68%;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quiet-reader-shell .reader-cover-art img {
+  max-height: 100%;
+  max-width: 100%;
+  height: auto;
+  width: auto;
+  object-fit: contain;
+}
+
+/* ==========================================================================
+   Open-Book Spread, Center Gutter & Active/Companion Leaves
+   ========================================================================== */
+
+.quiet-stage-center .quiet-open-book {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.quiet-reader-shell .quiet-sheet.screen-page {
+  height: 100%;
+  min-height: 0;
+  max-height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: clamp(0.8rem, 2vw, 1.65rem) clamp(0.9rem, 2.2vw, 1.85rem) 0.6rem;
+  box-sizing: border-box;
+}
+
+.quiet-sheet.screen-page .screen-flow {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.quiet-sheet.screen-page .quiet-sheet-body {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.quiet-sheet-body::after {
+  content: "";
+  display: block;
+  clear: both;
+}
+
+.quiet-sheet.screen-page .quiet-plate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  max-width: 100%;
+  padding: 0.25rem;
+  gap: 0.15rem;
+  border-width: 1px;
+  margin: 0 auto 0.5rem;
+}
+
+.quiet-sheet.screen-page .quiet-plate img,
+.quiet-sheet.screen-page.reader-layout-full-bleed.has-art .reader-art img,
+.quiet-sheet.screen-page .quiet-plate img.fit-cover {
+  display: block;
+  flex: none;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--screen-art-height, 14rem);
+  object-fit: contain;
+}
+
+/* Float + shape-outside text wrapping around art */
+@media (min-width: 28rem) {
+  .quiet-sheet.screen-page.wrap-art:not(.reader-layout-full-bleed) .quiet-sheet-body {
+    display: block;
+  }
+
+  .quiet-sheet.screen-page.wrap-art:not(.reader-layout-full-bleed) .quiet-plate {
+    float: left;
+    width: 42%;
+    max-width: 45%;
+    margin: 0 1rem 0.5rem 0 !important;
+    shape-outside: margin-box;
+  }
+}
+
+@media (min-width: 52rem) {
+  .quiet-stage-center .quiet-open-book {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0;
+    position: relative;
+    border-radius: var(--radius, 12px);
+    border: 2px solid var(--reader-chrome-border, var(--border));
+    box-shadow: 0 12px 30px rgba(38, 29, 21, 0.22);
+  }
+
+  .quiet-stage-center .quiet-open-book::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    background: rgba(92, 78, 64, 0.28);
+    box-shadow: 0 0 14px 4px rgba(38, 29, 21, 0.14);
+    pointer-events: none;
+    z-index: 4;
+  }
+
+  .quiet-open-book > .quiet-sheet {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: clamp(0.95rem, 2vw, 1.85rem) clamp(1.1rem, 2.2vw, 2.1rem) 0.7rem;
+  }
+
+  .quiet-open-book > .quiet-sheet.is-left-leaf {
+    box-shadow: inset -18px 0 24px -18px rgba(38, 29, 21, 0.22);
+  }
+
+  .quiet-open-book > .quiet-sheet.is-right-leaf {
+    box-shadow: inset 18px 0 24px -18px rgba(38, 29, 21, 0.22);
+  }
+
+  .quiet-companion-sheet {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 0;
+    max-height: 100%;
+    padding: clamp(0.95rem, 2vw, 1.85rem) clamp(1.1rem, 2.2vw, 2.1rem) 0.7rem;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
+
+/* ==========================================================================
+   Bottom Bar & Jump Markers
+   ========================================================================== */
+
+.quiet-reader-shell .quiet-markers.quiet-markers-strip {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  gap: 0.25rem;
+  padding: 0.25rem 0.45rem;
+  max-height: none;
+  flex-shrink: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.quiet-reader-shell .reader-bottom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.65rem;
+  flex-wrap: wrap;
+  min-height: 44px;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0 0 10px 10px;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.quiet-reader-shell .reader-bottom-bar .reader-nav {
+  position: static;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.quiet-reader-shell .reader-bottom-bar .reader-count {
+  min-width: 5.5rem;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Compact Framing: 1100x650, 800x1000, 430x900
+   ========================================================================== */
+
+/* Short desktop (e.g. 1100x650, 1280x720) — keep page & art well above fold */
+@media (max-height: 760px) {
+  .is-reader .app-main {
+    padding: 0.2rem 0.4rem;
+  }
+
+  .quiet-reader-shell {
+    gap: 0.15rem;
+  }
+
+  .quiet-reader-shell .reader-topbar {
+    min-height: 36px;
+    padding: 0.15rem 0.45rem;
+  }
+
+  .quiet-reader-shell .reader-bottom-bar {
+    min-height: 40px;
+    padding: 0.2rem 0.45rem;
+  }
+
+  .quiet-workspace .quiet-desk {
+    padding: 0.25rem 0.2rem;
+    gap: 0.2rem;
+  }
+
+  .quiet-reader-shell .quiet-sheet.screen-page {
+    padding: 0.6rem 0.9rem 0.45rem;
+  }
+
+  .quiet-open-book > .quiet-sheet,
+  .quiet-companion-sheet {
+    padding: 0.65rem 1rem 0.45rem;
+  }
+
+  .quiet-sheet.screen-page .quiet-plate img {
+    max-height: min(36vh, var(--screen-art-height, 11rem));
+  }
+}
+
+/* Tablet portrait (e.g. 800x1000) & mobile (430x900) */
+@media (max-width: 51.99rem) {
+  .quiet-workspace {
+    flex-direction: column;
+  }
+
+  .quiet-workspace .quiet-desk {
+    flex-direction: row !important;
+  }
+
+  .quiet-reader-shell .quiet-notes.quiet-notes-docked {
+    width: 100%;
+    max-height: 34vh;
+  }
+
+  .reader-edge-turn {
+    width: 1.5rem;
+    min-width: 1.5rem;
+    font-size: 1.35rem;
+  }
+}
+
+/* Mobile / 200% zoom (e.g. 430x900) — keep bottom bar compact on one row for nav */
+@media (max-width: 40rem) {
+  .quiet-reader-shell .reader-bottom-bar .reader-nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .quiet-reader-shell .reader-bottom-bar .reader-nav .btn {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .quiet-reader-shell .reader-bottom-bar .reader-count {
+    order: 0;
+    flex: 0 1 auto;
+    min-width: 4.75rem;
+  }
+
+  .quiet-reader-shell .quiet-ink-bar {
+    font-size: 0.78rem;
+    padding: 0.25rem 0.45rem;
+  }
+}
+
+@media (max-width: 30rem) {
+  .is-reader .app-main {
+    padding: 0.15rem 0.25rem;
+  }
+
+  .quiet-reader-shell .reader-topbar {
+    padding: 0.15rem 0.35rem;
+    gap: 0.25rem;
+  }
+
+  .quiet-reader-shell .reader-topbar .btn,
+  .quiet-reader-shell .reader-bottom-bar .btn {
+    padding: 0.18rem 0.42rem;
+    font-size: 0.8rem;
+  }
+
+  .quiet-workspace .quiet-desk {
+    padding: 0.2rem 0.1rem;
+    gap: 0.1rem;
+  }
+
+  .reader-edge-turn {
+    width: 1.2rem;
+    min-width: 1.2rem;
+    font-size: 1.2rem;
+  }
+
+  .quiet-reader-shell .quiet-sheet.screen-page {
+    padding: 0.55rem 0.65rem 0.4rem;
+  }
+
+  .quiet-sheet.screen-page .quiet-plate img {
+    max-height: min(32vh, var(--screen-art-height, 10rem));
+  }
+}
+
+/* ==========================================================================
+   Picture-Book Full-Bleed & Single Shared-Spread Illustration (No Duplicates)
+   ========================================================================== */
+
+.quiet-open-book.is-shared-spread-art {
+  position: relative;
+  background: transparent;
+}
+
+.spread-shared-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.spread-shared-backdrop img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 35%;
+}
+
+@media (max-width: 51.99rem) {
+  .quiet-open-book.is-shared-spread-art.active-left .spread-shared-backdrop img {
+    object-position: 18% 35%;
+  }
+
+  .quiet-open-book.is-shared-spread-art.active-right .spread-shared-backdrop img {
+    object-position: 82% 35%;
+  }
+}
+
+.quiet-sheet.is-shared-spread-leaf,
+.quiet-companion-sheet.is-shared-spread-leaf,
+.quiet-sheet.is-picture-full-bleed,
+.quiet-companion-sheet.is-picture-full-bleed {
+  position: relative;
+  z-index: 2;
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.quiet-sheet.is-picture-full-bleed .quiet-plate.is-full-bleed-plate,
+.quiet-companion-sheet.is-picture-full-bleed .quiet-companion-plate.is-full-bleed-plate {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 0;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  pointer-events: none;
+}
+
+.quiet-sheet.is-picture-full-bleed .quiet-plate.is-full-bleed-plate img,
+.quiet-companion-sheet.is-picture-full-bleed .quiet-companion-plate.is-full-bleed-plate img {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  object-position: center 35%;
+  border-radius: 0 !important;
+}
+
+.quiet-sheet.is-picture-full-bleed.is-contain-plate,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate {
+  background: var(--reader-sheet-bg, #fffdf8) !important;
+}
+
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .quiet-plate.is-full-bleed-plate img,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-plate.is-full-bleed-plate img {
+  object-fit: contain !important;
+  object-position: center top;
+  padding: 0.5rem 0.75rem 28%;
+  box-sizing: border-box;
+}
+
+.quiet-sheet.is-picture-full-bleed .screen-flow,
+.quiet-sheet.is-shared-spread-leaf .screen-flow {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  z-index: 2;
+}
+
+.quiet-sheet.is-picture-full-bleed .quiet-sheet-body,
+.quiet-sheet.is-shared-spread-leaf .quiet-sheet-body {
+  flex: 1 1 auto;
+  min-height: 100%;
+  display: flex !important;
+  flex-direction: column;
+  justify-content: flex-end;
+  position: static;
+}
+
+.quiet-sheet.is-picture-full-bleed .quiet-ink,
+.quiet-sheet.is-shared-spread-leaf .quiet-ink {
+  z-index: 3;
+}
+
+.quiet-companion-sheet.is-picture-full-bleed .quiet-companion-body,
+.quiet-companion-sheet.is-shared-spread-leaf .quiet-companion-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 0;
+  position: relative;
+  z-index: 2;
+}
+
+.quiet-sheet.is-picture-full-bleed .reader-text-block,
+.quiet-sheet.is-shared-spread-leaf .reader-text-block,
+.quiet-companion-sheet.is-picture-full-bleed .quiet-companion-prose,
+.quiet-companion-sheet.is-shared-spread-leaf .quiet-companion-prose {
+  position: relative;
+  z-index: 2;
+  margin: auto 0 0.25rem;
+  max-width: 100%;
+  max-height: 58%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.55rem 0.85rem;
+  border-radius: 10px;
+  background: var(--reader-overlay-bg, rgba(255, 253, 248, 0.9));
+  color: var(--reader-page-ink, var(--ink));
+  border: 1px solid var(--reader-overlay-border, rgba(185, 166, 138, 0.72));
+  box-shadow: var(--reader-overlay-shadow, 0 6px 20px rgba(38, 29, 21, 0.22));
+  backdrop-filter: blur(6px);
+  box-sizing: border-box;
+}
+
+@media (min-width: 52rem) {
+  .quiet-open-book > .quiet-sheet.is-picture-full-bleed.is-left-leaf,
+  .quiet-open-book > .quiet-sheet.is-shared-spread-leaf.is-left-leaf,
+  .quiet-companion-sheet.is-picture-full-bleed.is-left,
+  .quiet-companion-sheet.is-shared-spread-leaf.is-left {
+    padding-right: clamp(1.35rem, 2.6vw, 2.2rem);
+  }
+
+  .quiet-open-book > .quiet-sheet.is-picture-full-bleed.is-right-leaf,
+  .quiet-open-book > .quiet-sheet.is-shared-spread-leaf.is-right-leaf,
+  .quiet-companion-sheet.is-picture-full-bleed.is-right,
+  .quiet-companion-sheet.is-shared-spread-leaf.is-right {
+    padding-left: clamp(1.35rem, 2.6vw, 2.2rem);
+  }
+}
+
+.quiet-sheet.is-picture-full-bleed .quiet-sheet-page-num,
+.quiet-sheet.is-shared-spread-leaf .quiet-sheet-page-num,
+.quiet-companion-sheet.is-picture-full-bleed .quiet-companion-page-num,
+.quiet-companion-sheet.is-shared-spread-leaf .quiet-companion-page-num {
+  position: relative;
+  z-index: 2;
+  margin-top: 0.25rem;
+  align-self: flex-end;
+  background: var(--reader-overlay-bg, rgba(255, 253, 248, 0.9));
+  color: var(--reader-page-ink, var(--ink));
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid var(--reader-overlay-border, rgba(185, 166, 138, 0.72));
+}
+
+.quiet-sheet.is-picture-full-bleed.is-left-leaf .quiet-sheet-page-num,
+.quiet-sheet.is-shared-spread-leaf.is-left-leaf .quiet-sheet-page-num,
+.quiet-companion-sheet.is-picture-full-bleed.is-left .quiet-companion-page-num,
+.quiet-companion-sheet.is-shared-spread-leaf.is-left .quiet-companion-page-num {
+  align-self: flex-start;
+}
+
+.reader-overlay-caption,
+.quiet-companion-overlay-caption {
+  display: block;
+  font-size: 0.8rem;
+  font-style: italic;
+  color: var(--reader-page-muted, var(--ink-soft));
+  margin: 0.35rem 0 0;
+  line-height: 1.3;
+}
