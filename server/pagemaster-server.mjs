@@ -61,6 +61,9 @@ export function parseArgs(argv, env = process.env) {
     libraryDir: env?.PAGEMASTER_LIBRARY_DIR
       ? path.resolve(String(env.PAGEMASTER_LIBRARY_DIR))
       : path.join(__dirname, "library"),
+    downloadsDir: env?.PAGEMASTER_DOWNLOADS_DIR
+      ? path.resolve(String(env.PAGEMASTER_DOWNLOADS_DIR))
+      : null,
     port: Number.isFinite(portFromEnv) && portFromEnv > 0 ? portFromEnv : 4177,
     host: env?.HOST
       ? String(env.HOST).trim()
@@ -80,6 +83,8 @@ export function parseArgs(argv, env = process.env) {
     const arg = argv[i];
     if (arg === "--library" && argv[i + 1]) {
       opts.libraryDir = path.resolve(argv[++i]);
+    } else if (arg === "--downloads-dir" && argv[i + 1]) {
+      opts.downloadsDir = path.resolve(argv[++i]);
     } else if (arg === "--port" && argv[i + 1]) {
       const p = Number(argv[++i]);
       if (!Number.isFinite(p) || p <= 0 || p > 65535) {
@@ -172,6 +177,7 @@ function formatSessionCookie(token, maxAge, secure) {
 
 export function createPageMasterServer(options = {}) {
   const libraryDir = path.resolve(options.libraryDir ?? path.join(__dirname, "library"));
+  const downloadsDir = options.downloadsDir ? path.resolve(options.downloadsDir) : null;
   const pin = options.pin ? String(options.pin) : null;
   const allowUpload = Boolean(options.allowUpload);
   const includePrivateNotes = Boolean(options.includePrivateNotes);
@@ -182,6 +188,101 @@ export function createPageMasterServer(options = {}) {
   const failedAuth = new Map(); // ip -> { count, resetAt }
 
   fs.mkdirSync(libraryDir, { recursive: true });
+
+  function isSafeReleaseFilename(name) {
+    return typeof name === "string" && /^[A-Za-z0-9._-]+$/.test(name) && !name.includes("..");
+  }
+
+  function resolveDownloadFile(filename) {
+    if (!downloadsDir || !isSafeReleaseFilename(filename)) return null;
+    const base = path.resolve(downloadsDir);
+    const candidate = path.resolve(base, filename);
+    if (!candidate.startsWith(base + path.sep)) return null;
+    try {
+      const lstat = fs.lstatSync(candidate);
+      if (!lstat.isFile() || lstat.isSymbolicLink()) return null;
+      return { path: candidate, size: lstat.size };
+    } catch {
+      return null;
+    }
+  }
+
+  function readReleaseManifest() {
+    if (!downloadsDir) return null;
+    const mf = resolveDownloadFile("release-manifest.json");
+    if (!mf) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(mf.path, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function loadReleaseInfo() {
+    const manifest = readReleaseManifest();
+    const version =
+      manifest && typeof manifest.version === "string" && manifest.version.trim()
+        ? manifest.version.trim()
+        : "0.1.0";
+    const filename =
+      manifest && isSafeReleaseFilename(manifest.filename) ? manifest.filename : null;
+    const checksumFile =
+      manifest && isSafeReleaseFilename(manifest.checksumFile) ? manifest.checksumFile : null;
+    const fileInfo = filename ? resolveDownloadFile(filename) : null;
+    const checksumInfo = checksumFile ? resolveDownloadFile(checksumFile) : null;
+    const sha256 =
+      manifest && typeof manifest.sha256 === "string" && /^[A-Fa-f0-9]{64}$/.test(manifest.sha256.trim())
+        ? manifest.sha256.trim().toUpperCase()
+        : null;
+
+    return {
+      version,
+      platforms: {
+        windows_x64_portable:
+          fileInfo && filename && sha256
+            ? {
+                available: true,
+                filename,
+                url: `/downloads/${encodeURIComponent(filename)}`,
+                sha256,
+                bytes: fileInfo.size,
+                checksumUrl: checksumInfo ? `/downloads/${encodeURIComponent(checksumFile)}` : null,
+                checksumFile: checksumInfo ? checksumFile : null,
+                requirements:
+                  "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
+              }
+            : {
+                available: false,
+                reason: "No portable Windows package is staged on this server instance yet.",
+              },
+        windows_installer: {
+          available: false,
+          reason:
+            "MSI/NSIS installer wizard pending WiX/NSIS build toolchain; use the Windows x64 Portable package.",
+        },
+        macos: {
+          available: false,
+          reason: "Desktop build not yet packaged; use this web reader in Safari/Chrome.",
+        },
+        linux: {
+          available: false,
+          reason: "Desktop build not yet packaged; use this web reader in any modern browser.",
+        },
+        mobile: {
+          available: false,
+          reason:
+            "Native Android/iOS apps deferred; install this web reader as a PWA on phones and tablets.",
+        },
+      },
+      honestNotes: {
+        authModel:
+          "Optional web server uses a single shared PIN for explicit .pagemaster export/upload (not per-user accounts or automatic sync).",
+        dictation:
+          "Desktop supports local microphone narration recording (MediaRecorder) and local Kokoro voice-over; offline speech-to-text dictation is not implemented.",
+      },
+    };
+  }
 
   function clientIp(req) {
     if (trustProxy) {
@@ -289,6 +390,69 @@ export function createPageMasterServer(options = {}) {
       // Unauthenticated health check for Railway / load balancers
       if (pathname === "/api/health" && req.method === "GET") {
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // Public release metadata (no PIN required, never exposes private library data)
+      if (pathname === "/api/release" && req.method === "GET") {
+        sendJson(res, 200, loadReleaseInfo());
+        return;
+      }
+
+      // Public download route for explicitly manifested release artifacts only
+      if (pathname.startsWith("/downloads/")) {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          sendJson(res, 405, { error: "Method not allowed." });
+          return;
+        }
+        const rawName = pathname.slice("/downloads/".length);
+        if (
+          !rawName ||
+          rawName.includes("/") ||
+          rawName.includes("\\") ||
+          rawName.includes("\0") ||
+          rawName.includes("..")
+        ) {
+          sendJson(res, 400, { error: "Invalid download filename." });
+          return;
+        }
+        if (!isSafeReleaseFilename(rawName)) {
+          sendJson(res, 400, { error: "Invalid download filename." });
+          return;
+        }
+        const release = loadReleaseInfo();
+        const portable = release.platforms.windows_x64_portable;
+        const allowed = new Set();
+        if (portable.available) {
+          allowed.add(portable.filename);
+          if (portable.checksumFile) allowed.add(portable.checksumFile);
+        }
+        if (!allowed.has(rawName)) {
+          sendJson(res, 404, { error: "Release artifact not found." });
+          return;
+        }
+        const fileInfo = resolveDownloadFile(rawName);
+        if (!fileInfo) {
+          sendJson(res, 404, { error: "Release artifact not found." });
+          return;
+        }
+        const isText = rawName.toLowerCase().endsWith(".txt");
+        res.writeHead(200, {
+          "Content-Type": isText ? "text/plain; charset=utf-8" : "application/octet-stream",
+          "Content-Length": fileInfo.size,
+          "Content-Disposition": `attachment; filename="${rawName.replace(/"/g, "")}"`,
+          "Cache-Control": "no-store",
+        });
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(fileInfo.path);
+        stream.on("error", () => {
+          if (!res.headersSent) sendJson(res, 500, { error: "Could not read release artifact." });
+          else res.destroy();
+        });
+        stream.pipe(res);
         return;
       }
 

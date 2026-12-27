@@ -12,6 +12,8 @@ const state = {
   status: null,
   books: [],
   activeBook: null,
+  releaseInfo: null,
+  releaseError: "",
   pageIndex: 0,
   searchQuery: "",
   shelfPage: 1,
@@ -271,6 +273,37 @@ function renderTopbar() {
       },
     }),
   );
+  if (state.view === "download") {
+    topbarActions.appendChild(
+      el("button", {
+        class: "btn",
+        type: "button",
+        text:
+          state.status?.authRequired && !state.status?.authenticated
+            ? "← Back to Unlock"
+            : "← Bookshelf",
+        onclick: () => {
+          if (typeof history !== "undefined" && history.replaceState) {
+            history.replaceState(null, "", window.location.pathname);
+          }
+          if (state.status?.authRequired && !state.status?.authenticated) {
+            renderPinPrompt();
+          } else {
+            loadBooksAndRender();
+          }
+        },
+      }),
+    );
+  } else {
+    topbarActions.appendChild(
+      el("button", {
+        class: "btn",
+        type: "button",
+        text: "Download App",
+        onclick: () => openDownloadView(),
+      }),
+    );
+  }
   if (state.view === "reader") {
     topbarActions.appendChild(
       el("button", {
@@ -288,7 +321,7 @@ function renderTopbar() {
       }),
     );
   }
-  if (state.status?.authRequired && state.view !== "pin") {
+  if (state.status?.authRequired && state.view !== "pin" && state.view !== "download") {
     topbarActions.appendChild(
       el("button", {
         class: "btn",
@@ -298,6 +331,138 @@ function renderTopbar() {
       }),
     );
   }
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${n} B`;
+}
+
+function renderDownloadView() {
+  state.view = "download";
+  renderTopbar();
+  clear(mainEl);
+
+  const info = state.releaseInfo;
+  const wrap = el("section", { class: "download-card", "aria-labelledby": "download-heading" }, [
+    el("h2", { id: "download-heading", text: "Download PageMaster Studio" }),
+    el("p", {
+      class: "meta",
+      text: "Offline-first desktop book creation, library, and reader studio. No account, no cloud sync required, and zero AI-written story prose.",
+    }),
+  ]);
+
+  if (state.releaseError) {
+    wrap.appendChild(el("p", { class: "error", role: "alert", text: state.releaseError }));
+  } else if (!info) {
+    wrap.appendChild(el("p", { class: "loading-msg", role: "status", text: "Loading release details…" }));
+  } else {
+    const portable = info.platforms?.windows_x64_portable;
+    if (portable?.available) {
+      wrap.appendChild(
+        el("div", { class: "download-primary" }, [
+          el("h3", { text: `Windows x64 Portable · v${info.version}` }),
+          el("p", {
+            class: "meta",
+            text: `${portable.filename} · ${formatBytes(portable.bytes)}`,
+          }),
+          el("div", { class: "download-actions" }, [
+            el("a", {
+              class: "btn btn-primary",
+              href: portable.url,
+              download: portable.filename,
+              text: `Download ${portable.filename}`,
+            }),
+            portable.checksumUrl
+              ? el("a", {
+                  class: "btn",
+                  href: portable.checksumUrl,
+                  download: portable.checksumFile || "SHA256SUMS.txt",
+                  text: "Download SHA256SUMS.txt",
+                })
+              : null,
+          ]),
+          el("p", { class: "meta", style: "margin-top:0.75rem", text: "SHA-256 Checksum:" }),
+          el("pre", { class: "checksum-box", tabindex: "0", text: portable.sha256 }),
+          el("p", { class: "meta", text: portable.requirements }),
+          el("ol", { class: "onboarding-steps" }, [
+            el("li", { text: "Download and extract the ZIP to a folder you own (no administrator install needed)." }),
+            el("li", { text: "Double-click Launch-PageMaster-Portable.cmd (checks WebView2 Runtime before launching)." }),
+            el("li", { text: "Create books locally, import .epub or .pagemaster files, and export whenever you choose." }),
+          ]),
+        ]),
+      );
+    } else {
+      wrap.appendChild(
+        el("div", { class: "alert-banner", role: "status" }, [
+          el("span", {
+            text:
+              portable?.reason || "No portable Windows package is staged on this server instance yet.",
+          }),
+        ]),
+      );
+    }
+
+    const platformRows = [
+      ["Windows x64 Portable", portable?.available ? `Available (v${info.version})` : "Not staged", portable?.available ? "Ready — zero developer tools required." : (portable?.reason || "Pending package.")],
+      ["Windows Installer (MSI / NSIS)", "Pending", info.platforms?.windows_installer?.reason || "Pending toolchain."],
+      ["macOS Desktop", "Not yet available", info.platforms?.macos?.reason || "Use the web reader."],
+      ["Linux Desktop", "Not yet available", info.platforms?.linux?.reason || "Use the web reader."],
+      ["Android / iOS", "Deferred", info.platforms?.mobile?.reason || "Use as a mobile PWA."],
+    ];
+    wrap.appendChild(el("h3", { style: "margin-top:1.5rem", text: "Platform Availability" }));
+    wrap.appendChild(
+      el(
+        "ul",
+        { class: "platform-list" },
+        platformRows.map(([name, status, note]) =>
+          el("li", { class: "platform-row" }, [
+            el("div", {}, [
+              el("strong", { text: name }),
+              el("p", { class: "meta", style: "margin:0.15rem 0 0", text: note }),
+            ]),
+            el("span", { class: "badge", text: status }),
+          ]),
+        ),
+      ),
+    );
+
+    if (info.honestNotes) {
+      wrap.appendChild(
+        el("div", { class: "honest-notes" }, [
+          el("h3", { text: "Privacy & Current Limits" }),
+          el("ul", {}, [
+            el("li", { text: info.honestNotes.authModel }),
+            el("li", { text: info.honestNotes.dictation }),
+          ]),
+        ]),
+      );
+    }
+  }
+
+  mainEl.appendChild(wrap);
+}
+
+async function openDownloadView() {
+  if (typeof history !== "undefined" && history.replaceState) {
+    history.replaceState(null, "", "#download");
+  }
+  stopSyncLoop();
+  if (state.audioEl) state.audioEl.pause();
+  state.releaseInfo = null;
+  state.releaseError = "";
+  renderDownloadView();
+  try {
+    const res = await fetch("/api/release", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.releaseInfo = await res.json();
+  } catch {
+    state.releaseError = "Could not load release details from the server.";
+  }
+  if (state.view === "download") renderDownloadView();
 }
 
 function renderPinPrompt(errorMsg = "") {
@@ -334,7 +499,10 @@ function renderPinPrompt(errorMsg = "") {
     },
     [
       el("h2", { text: "Family Shelf Locked" }),
-      el("p", { class: "meta", text: "Enter the PIN to unlock this PageMaster Studio bookshelf." }),
+      el("p", {
+        class: "meta",
+        text: "Shared single-PIN bookshelf (not individual user accounts). Looking for the offline desktop studio? Use Download App above.",
+      }),
       input,
       errorMsg ? el("p", { class: "error", role: "alert", text: errorMsg }) : null,
       el("button", { class: "btn btn-primary", type: "submit", text: "Unlock Bookshelf" }),
@@ -475,10 +643,30 @@ function renderShelfResults() {
 
   if (state.books.length === 0) {
     shelfResultsEl.appendChild(
-      el("p", {
-        class: "status-msg",
-        text: "No .pagemaster books found in the server library folder yet.",
-      }),
+      el("section", { class: "empty-shelf-card", "aria-label": "Empty shared bookshelf" }, [
+        el("h3", { text: "No books on this shared shelf yet" }),
+        el("p", {
+          class: "meta",
+          text: "This server uses a single shared PIN — it does not create per-user accounts or sync automatically. Every book stays private on your desktop until you explicitly export and upload a .pagemaster file.",
+        }),
+        el("ol", { class: "onboarding-steps" }, [
+          el("li", { text: "Create or import books in PageMaster Studio Desktop." }),
+          el("li", { text: "Export a .pagemaster backup file from the book shelf or CLI." }),
+          el("li", {
+            text: state.status?.allowUpload
+              ? "Upload it here using “+ Upload .pagemaster” above or server/pagemaster-upload.mjs."
+              : "Ask the shelf host to enable uploads or place the .pagemaster file in the server library folder.",
+          }),
+        ]),
+        el("div", { class: "download-actions" }, [
+          el("button", {
+            class: "btn btn-primary",
+            type: "button",
+            text: "Download Desktop App",
+            onclick: () => openDownloadView(),
+          }),
+        ]),
+      ]),
     );
     return;
   }
@@ -1355,6 +1543,11 @@ if (typeof document !== "undefined") {
     .then((r) => r.json())
     .then((s) => {
       state.status = s;
+      const wantsDownload =
+        typeof window !== "undefined" &&
+        (window.location.hash === "#download" ||
+          new URLSearchParams(window.location.search).get("view") === "download");
+      if (wantsDownload) return openDownloadView();
       renderTopbar();
       if (s.authRequired && !s.authenticated) renderPinPrompt();
       else return loadBooksAndRender();

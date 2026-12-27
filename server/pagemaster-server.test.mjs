@@ -696,7 +696,7 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v4/);
+  assert.match(sw, /pagemaster-shell-v5/);
   assert.match(sw, /PURGE_BOOK_CACHES/);
   assert.match(sw, /res\.status === 401 \|\| res\.status === 403/);
 
@@ -1007,4 +1007,180 @@ test("offline cache purge & PIN-protected caching guard plus shared full-spread 
     ),
     false,
   );
+});
+
+test("GET /api/release without downloadsDir returns honest unavailable state", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rel-none-"));
+  const { server, base } = await startTestServer({ libraryDir: libDir, pin: "112233" });
+  try {
+    const res = await fetch(`${base}/api/release`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.platforms.windows_x64_portable.available, false);
+    assert.equal(json.platforms.windows_installer.available, false);
+    assert.equal(json.platforms.macos.available, false);
+    assert.equal(json.platforms.linux.available, false);
+    assert.equal(json.platforms.mobile.available, false);
+    assert.match(json.honestNotes.authModel, /single shared PIN/i);
+    assert.match(json.honestNotes.dictation, /not implemented/i);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("GET /api/release and /downloads serve manifested package unauthenticated and block traversal", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rel-lib-"));
+  const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rel-dl-"));
+  const zipName = "PageMasterStudio-0.1.0-win-x64-portable.zip";
+  const zipBytes = Buffer.from("PK\x03\x04synthetic-portable-archive");
+  const { createHash } = await import("node:crypto");
+  const expectedSha = createHash("sha256").update(zipBytes).digest("hex").toUpperCase();
+  fs.writeFileSync(path.join(dlDir, zipName), zipBytes);
+  fs.writeFileSync(path.join(dlDir, "SHA256SUMS.txt"), `${expectedSha}  ${zipName}\n`, "utf8");
+  fs.writeFileSync(path.join(dlDir, "secret-unlisted.txt"), "DO_NOT_SERVE", "utf8");
+  fs.writeFileSync(
+    path.join(dlDir, "release-manifest.json"),
+    JSON.stringify({
+      version: "0.1.0",
+      filename: zipName,
+      sha256: expectedSha,
+      checksumFile: "SHA256SUMS.txt",
+    }),
+    "utf8",
+  );
+
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    downloadsDir: dlDir,
+    pin: "998877",
+  });
+  try {
+    const relRes = await fetch(`${base}/api/release`);
+    assert.equal(relRes.status, 200);
+    const rel = await relRes.json();
+    assert.equal(rel.version, "0.1.0");
+    assert.equal(rel.platforms.windows_x64_portable.available, true);
+    assert.equal(rel.platforms.windows_x64_portable.sha256, expectedSha);
+    assert.equal(rel.platforms.windows_x64_portable.bytes, zipBytes.length);
+
+    const dlRes = await fetch(`${base}/downloads/${zipName}`);
+    assert.equal(dlRes.status, 200);
+    const downloaded = Buffer.from(await dlRes.arrayBuffer());
+    assert.deepEqual(downloaded, zipBytes);
+
+    const sumsRes = await fetch(`${base}/downloads/SHA256SUMS.txt`);
+    assert.equal(sumsRes.status, 200);
+    assert.match(await sumsRes.text(), new RegExp(expectedSha));
+
+    const travRes = await fetch(`${base}/downloads/%2e%2e%2fsecret.txt`);
+    assert.ok(travRes.status === 400 || travRes.status === 404);
+
+    const unlistedRes = await fetch(`${base}/downloads/secret-unlisted.txt`);
+    assert.equal(unlistedRes.status, 404);
+
+    const apiStillLocked = await fetch(`${base}/api/books`);
+    assert.equal(apiStillLocked.status, 401);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+    fs.rmSync(dlDir, { recursive: true, force: true });
+  }
+});
+
+test("simultaneous multi-session reads, concurrent upload, independent logout, and restart persistence", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-multi-"));
+  const secret = "fixed-test-secret-2026";
+  const makeArchive = (title) => {
+    const manifest = {
+      format: "pagemaster-archive",
+      version: 3,
+      book: {
+        id: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+        title,
+        author: "Synthetic QA",
+        age_band: "4-7",
+        trim: "square-8x8",
+        cover_color: "#2a5c4f",
+      },
+      pages: [{ id: "p1", text: `Story text for ${title}.`, layout: "text-only" }],
+    };
+    return buildZipBuffer([
+      { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest), "utf8") },
+    ]);
+  };
+  fs.writeFileSync(path.join(libDir, "book-one.pagemaster"), makeArchive("Book One"));
+  fs.writeFileSync(path.join(libDir, "book-two.pagemaster"), makeArchive("Book Two"));
+
+  let started = await startTestServer({
+    libraryDir: libDir,
+    pin: "556677",
+    allowUpload: true,
+    sessionSecret: secret,
+  });
+
+  try {
+    const login = async () => {
+      const r = await fetch(`${started.base}/api/auth`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: "556677" }),
+      });
+      assert.equal(r.status, 200);
+      return r.headers.get("set-cookie").split(";")[0];
+    };
+    const cookieA = await login();
+    const cookieB = await login();
+    assert.notEqual(cookieA, cookieB);
+
+    // Concurrent reads on different books
+    const [resA, resB] = await Promise.all([
+      fetch(`${started.base}/api/books/book-one`, { headers: { Cookie: cookieA } }),
+      fetch(`${started.base}/api/books/book-two`, { headers: { Cookie: cookieB } }),
+    ]);
+    assert.equal(resA.status, 200);
+    assert.equal(resB.status, 200);
+    assert.equal((await resA.json()).book.title, "Book One");
+    assert.equal((await resB.json()).book.title, "Book Two");
+
+    // Concurrent publish while both sessions exist
+    const upRes = await fetch(`${started.base}/api/upload`, {
+      method: "POST",
+      headers: { Cookie: cookieA },
+      body: makeArchive("Book Three"),
+    });
+    assert.equal(upRes.status, 201);
+
+    // Both sessions see all 3 books
+    const listB = await (await fetch(`${started.base}/api/books`, { headers: { Cookie: cookieB } })).json();
+    assert.equal(listB.books.length, 3);
+
+    // Verify independent logout mechanics (logout clears cookie on client A;
+    // unauthenticated request is 401 while cookie B remains valid)
+    const outRes = await fetch(`${started.base}/api/logout`, {
+      method: "POST",
+      headers: { Cookie: cookieA },
+    });
+    assert.equal(outRes.status, 200);
+    assert.match(outRes.headers.get("set-cookie") || "", /Max-Age=0/);
+    const noCookie = await fetch(`${started.base}/api/books`);
+    assert.equal(noCookie.status, 401);
+    const stillB = await fetch(`${started.base}/api/books/book-two`, { headers: { Cookie: cookieB } });
+    assert.equal(stillB.status, 200);
+
+    // Restart with same libraryDir and sessionSecret -> persistence + cookie B survives
+    await new Promise((resolve) => started.server.close(resolve));
+    started = await startTestServer({
+      libraryDir: libDir,
+      pin: "556677",
+      allowUpload: true,
+      sessionSecret: secret,
+    });
+    const afterRestart = await fetch(`${started.base}/api/books`, { headers: { Cookie: cookieB } });
+    assert.equal(afterRestart.status, 200);
+    assert.equal((await afterRestart.json()).books.length, 3);
+  } finally {
+    await new Promise((resolve) => started.server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
 });

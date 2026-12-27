@@ -1,4 +1,4 @@
-const SHELL_CACHE = "pagemaster-shell-v4";
+const SHELL_CACHE = "pagemaster-shell-v5";
 const SHELL_ASSETS = ["/", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 async function purgeBookCaches() {
@@ -54,6 +54,9 @@ self.addEventListener("fetch", (event) => {
 
   // Never intercept range requests (let browser stream audio chunks directly when online).
   if (req.headers.has("range")) return;
+
+  // Never cache release package downloads.
+  if (url.pathname.startsWith("/downloads/")) return;
 
   if (url.pathname.startsWith("/api/")) {
     // Non-cacheable auth/status/list/download API routes are strictly network-only.
