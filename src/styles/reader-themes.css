@@ -1,0 +1,585 @@
+/* Reader Themes (Light / Sepia / Dark) & Docked Study Notes
+ * Contrast >= 4.5:1 across desk, open-book spread, chrome bars, popovers,
+ * active word highlights, and Study Notes panel. Zero horizontal overflow.
+ */
+
+/* ==========================================================================
+   Theme Tokens
+   ========================================================================== */
+
+.quiet-reader-shell.theme-paper {
+  --reader-chrome-bg: #fffdf8;
+  --reader-chrome-ink: #1f1a15;
+  --reader-chrome-muted: #5c4e40;
+  --reader-chrome-border: #d8ccb8;
+  --reader-chrome-btn-bg: #f6efe2;
+  --reader-chrome-btn-border: #cbbba2;
+  --reader-chrome-btn-hover: #ede2cf;
+  --reader-chrome-active-bg: #9c4a1f;
+  --reader-chrome-active-ink: #fffdf8;
+  --reader-chrome-active-border: #7a3814;
+  --reader-desk-bg: #ebe2d2;
+  --reader-desk-border: #d5c5aa;
+  --reader-book-bg: #fffdf8;
+  --reader-sheet-bg: #fffdf8;
+  --reader-page-ink: #1f1a15;
+  --reader-page-muted: #5c4e40;
+  --reader-plate-bg: #ffffff;
+  --reader-plate-border: #d8ccb8;
+  --reader-input-bg: #ffffff;
+  --reader-input-ink: #1f1a15;
+  --reader-input-border: #c5b398;
+  --reader-input-placeholder: #5c4e40;
+  --reader-word-hover: rgba(156, 74, 31, 0.14);
+  --reader-word-active-bg: rgba(214, 158, 46, 0.35);
+  --reader-word-active-outline: rgba(156, 74, 31, 0.72);
+  --reader-word-active-ink: #1f1a15;
+  --reader-focus-ring: #1f5fa8;
+  --reader-error-bg: #fbe9e6;
+  --reader-error-border: #c44a3d;
+  --reader-error-ink: #7c2318;
+  --reader-freshness-bg: rgba(156, 74, 31, 0.12);
+  --reader-overlay-bg: rgba(255, 253, 248, 0.9);
+  --reader-overlay-border: rgba(185, 166, 138, 0.72);
+  --reader-overlay-shadow: 0 6px 20px rgba(38, 29, 21, 0.22);
+  color-scheme: light;
+  background: var(--reader-desk-bg);
+  color: var(--reader-chrome-ink);
+}
+
+.quiet-reader-shell.theme-cream {
+  --reader-chrome-bg: #f6eedb;
+  --reader-chrome-ink: #2a2016;
+  --reader-chrome-muted: #594833;
+  --reader-chrome-border: #cbb796;
+  --reader-chrome-btn-bg: #ece0c4;
+  --reader-chrome-btn-border: #b8a07b;
+  --reader-chrome-btn-hover: #e2d2ae;
+  --reader-chrome-active-bg: #8c3f1d;
+  --reader-chrome-active-ink: #fffdf8;
+  --reader-chrome-active-border: #6c2e13;
+  --reader-desk-bg: #e3d6bc;
+  --reader-desk-border: #c5b08d;
+  --reader-book-bg: #faf2de;
+  --reader-sheet-bg: #faf2de;
+  --reader-page-ink: #2a2016;
+  --reader-page-muted: #594833;
+  --reader-plate-bg: #fdf8ec;
+  --reader-plate-border: #cbb796;
+  --reader-input-bg: #fcf7eb;
+  --reader-input-ink: #2a2016;
+  --reader-input-border: #b39c78;
+  --reader-input-placeholder: #594833;
+  --reader-word-hover: rgba(140, 63, 29, 0.15);
+  --reader-word-active-bg: rgba(194, 120, 3, 0.28);
+  --reader-word-active-outline: rgba(140, 63, 29, 0.78);
+  --reader-word-active-ink: #2a2016;
+  --reader-focus-ring: #1b5494;
+  --reader-error-bg: #f8e2dc;
+  --reader-error-border: #b83d30;
+  --reader-error-ink: #701d13;
+  --reader-freshness-bg: rgba(140, 63, 29, 0.12);
+  --reader-overlay-bg: rgba(250, 242, 222, 0.91);
+  --reader-overlay-border: rgba(176, 152, 114, 0.75);
+  --reader-overlay-shadow: 0 6px 20px rgba(38, 29, 21, 0.24);
+  color-scheme: light;
+  background: var(--reader-desk-bg);
+  color: var(--reader-chrome-ink);
+}
+
+.quiet-reader-shell.theme-dark {
+  --reader-chrome-bg: #171b22;
+  --reader-chrome-ink: #ece7dd;
+  --reader-chrome-muted: #c4bdb0;
+  --reader-chrome-border: #384254;
+  --reader-chrome-btn-bg: #232934;
+  --reader-chrome-btn-border: #465266;
+  --reader-chrome-btn-hover: #2d3544;
+  --reader-chrome-active-bg: #b85622;
+  --reader-chrome-active-ink: #ffffff;
+  --reader-chrome-active-border: #d46d36;
+  --reader-desk-bg: #12151b;
+  --reader-desk-border: #333c4b;
+  --reader-book-bg: #232934;
+  --reader-sheet-bg: #232934;
+  --reader-page-ink: #ece7dd;
+  --reader-page-muted: #c4bdb0;
+  --reader-plate-bg: #1a1f28;
+  --reader-plate-border: #3d485c;
+  --reader-input-bg: #101319;
+  --reader-input-ink: #f3efe7;
+  --reader-input-border: #4b586e;
+  --reader-input-placeholder: #b2bac8;
+  --reader-word-hover: rgba(240, 185, 85, 0.18);
+  --reader-word-active-bg: rgba(240, 185, 85, 0.28);
+  --reader-word-active-outline: #f0b955;
+  --reader-word-active-ink: #fff8eb;
+  --reader-focus-ring: #7bb8ff;
+  --reader-error-bg: rgba(210, 74, 66, 0.22);
+  --reader-error-border: #e06c65;
+  --reader-error-ink: #ffd4d0;
+  --reader-freshness-bg: rgba(240, 185, 85, 0.16);
+  --reader-overlay-bg: rgba(23, 27, 34, 0.88);
+  --reader-overlay-border: rgba(74, 86, 108, 0.85);
+  --reader-overlay-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+  background: var(--reader-desk-bg);
+  color: var(--reader-chrome-ink);
+}
+
+/* ==========================================================================
+   Overflow Guards & Focus Contrast
+   ========================================================================== */
+
+.quiet-reader-shell,
+.quiet-workspace,
+.quiet-workspace .quiet-desk,
+.quiet-stage-center,
+.quiet-open-book,
+.quiet-sheet,
+.quiet-companion-sheet,
+.reader-topbar,
+.reader-bottom-bar,
+.reader-tools-popover,
+.quiet-notes-docked {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.quiet-reader-shell,
+.quiet-workspace,
+.quiet-workspace .quiet-desk,
+.quiet-stage-center,
+.quiet-open-book {
+  overflow-x: hidden;
+}
+
+.quiet-reader-shell :focus-visible {
+  outline: 3px solid var(--reader-focus-ring, #1f5fa8);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Reader Chrome: Topbar, Bottom Bar, Popover, Markers, Edge Turns
+   ========================================================================== */
+
+.quiet-reader-shell .reader-topbar {
+  background: var(--reader-chrome-bg);
+  color: var(--reader-chrome-ink);
+  border-bottom: 1px solid var(--reader-chrome-border);
+}
+
+.quiet-reader-shell .reader-topbar .reader-identity h2 {
+  color: var(--reader-chrome-ink);
+}
+
+.quiet-reader-shell .reader-bottom-bar {
+  background: var(--reader-chrome-bg);
+  color: var(--reader-chrome-ink);
+  border-top: 1px solid var(--reader-chrome-border);
+}
+
+.quiet-reader-shell .reader-tools-popover {
+  background: var(--reader-chrome-bg);
+  color: var(--reader-chrome-ink);
+  border: 2px solid var(--reader-chrome-border);
+  overflow-x: hidden;
+}
+
+.quiet-reader-shell .popover-label,
+.quiet-reader-shell .quiet-scale-label {
+  color: var(--reader-chrome-muted);
+  opacity: 1;
+}
+
+.quiet-reader-shell .popover-footer-actions {
+  border-top-color: var(--reader-chrome-border);
+}
+
+.quiet-reader-shell .reader-speed-select {
+  background: var(--reader-input-bg);
+  color: var(--reader-input-ink);
+  border: 1px solid var(--reader-input-border);
+}
+
+.quiet-reader-shell .reader-topbar .btn-secondary,
+.quiet-reader-shell .reader-bottom-bar .btn-secondary,
+.quiet-reader-shell .reader-tools-popover .btn-secondary,
+.quiet-reader-shell .quiet-notes-docked .btn-secondary,
+.quiet-reader-shell .quiet-ink-bar .btn-secondary,
+.quiet-reader-shell .reader-show-controls-pill {
+  background: var(--reader-chrome-btn-bg);
+  color: var(--reader-chrome-ink);
+  border-color: var(--reader-chrome-btn-border);
+}
+
+.quiet-reader-shell .reader-topbar .btn-secondary:hover:not(:disabled),
+.quiet-reader-shell .reader-bottom-bar .btn-secondary:hover:not(:disabled),
+.quiet-reader-shell .reader-tools-popover .btn-secondary:hover:not(:disabled),
+.quiet-reader-shell .quiet-notes-docked .btn-secondary:hover:not(:disabled),
+.quiet-reader-shell .quiet-ink-bar .btn-secondary:hover:not(:disabled),
+.quiet-reader-shell .reader-show-controls-pill:hover:not(:disabled) {
+  background: var(--reader-chrome-btn-hover);
+}
+
+.quiet-reader-shell .reader-topbar .btn-secondary.is-pressed,
+.quiet-reader-shell .reader-bottom-bar .btn-secondary.is-pressed,
+.quiet-reader-shell .reader-tools-popover .btn-secondary.is-pressed {
+  background: var(--reader-chrome-active-bg);
+  color: var(--reader-chrome-active-ink);
+  border-color: var(--reader-chrome-active-border);
+}
+
+.quiet-reader-shell .reader-bottom-bar .btn-primary,
+.quiet-reader-shell .quiet-ink-bar .btn-primary {
+  background: var(--reader-chrome-active-bg);
+  color: var(--reader-chrome-active-ink);
+  border-color: var(--reader-chrome-active-border);
+}
+
+.quiet-reader-shell .reader-seek-slider {
+  accent-color: var(--reader-chrome-active-bg);
+}
+
+.quiet-reader-shell .narration-sync-badge {
+  background: var(--reader-chrome-btn-bg);
+  border-color: var(--reader-chrome-border);
+  color: var(--reader-chrome-muted);
+}
+
+.quiet-reader-shell .quiet-ink-bar {
+  background: var(--reader-chrome-bg);
+  color: var(--reader-chrome-ink);
+  border-color: var(--reader-chrome-border);
+}
+
+.quiet-reader-shell .quiet-markers.quiet-markers-strip {
+  background: var(--reader-chrome-bg);
+  border-top-color: var(--reader-chrome-border);
+}
+
+.quiet-reader-shell .quiet-marker {
+  background: var(--reader-chrome-btn-bg);
+  color: var(--reader-chrome-ink);
+  border-color: var(--reader-chrome-btn-border);
+}
+
+.quiet-reader-shell .quiet-marker:hover:not(:disabled) {
+  border-color: var(--reader-chrome-active-bg);
+}
+
+.quiet-reader-shell .quiet-marker.is-current {
+  background: var(--reader-chrome-active-bg);
+  color: var(--reader-chrome-active-ink);
+  border-color: var(--reader-chrome-active-border);
+}
+
+.quiet-reader-shell .reader-edge-turn {
+  color: var(--reader-chrome-ink);
+}
+
+.quiet-reader-shell .reader-edge-turn:hover:not(:disabled),
+.quiet-reader-shell .reader-edge-turn:focus-visible:not(:disabled) {
+  background: var(--reader-word-hover);
+}
+
+.quiet-reader-shell .reader-audio-freshness {
+  background: var(--reader-freshness-bg);
+  color: var(--reader-chrome-ink);
+}
+
+.quiet-reader-shell .reader-audio-error {
+  background: var(--reader-error-bg);
+  border-color: var(--reader-error-border);
+  color: var(--reader-error-ink);
+}
+
+/* ==========================================================================
+   Desk & Open Book Spread
+   ========================================================================== */
+
+.quiet-desk.desk-paper {
+  background: #ebe2d2;
+  border-color: #d5c5aa;
+}
+
+.quiet-desk.desk-cream {
+  background: #e3d6bc;
+  border-color: #c5b08d;
+}
+
+.quiet-desk.desk-dark {
+  background: #12151b;
+  border-color: #333c4b;
+}
+
+.quiet-desk .quiet-open-book {
+  background: var(--reader-book-bg);
+  color: var(--reader-page-ink);
+  border-color: var(--reader-chrome-border);
+}
+
+.quiet-desk.desk-paper .quiet-open-book {
+  background: linear-gradient(
+    90deg,
+    #fcf7ea 0%,
+    #fffdf8 46%,
+    #e8dcc4 49.6%,
+    #cbb796 50%,
+    #e8dcc4 50.4%,
+    #fffdf8 54%,
+    #fcf7ea 100%
+  );
+  color: #1f1a15;
+  border-color: #d8ccb8;
+}
+
+.quiet-desk.desk-cream .quiet-open-book {
+  background: linear-gradient(
+    90deg,
+    #f3e8cf 0%,
+    #faf2de 46%,
+    #decdab 49.6%,
+    #c2ac84 50%,
+    #decdab 50.4%,
+    #faf2de 54%,
+    #f3e8cf 100%
+  );
+  color: #2a2016;
+  border-color: #cbb796;
+}
+
+.quiet-desk.desk-dark .quiet-open-book {
+  background: linear-gradient(
+    90deg,
+    #1c212b 0%,
+    #232934 46%,
+    #151922 49.6%,
+    #0d1016 50%,
+    #151922 50.4%,
+    #232934 54%,
+    #1c212b 100%
+  );
+  color: #ece7dd;
+  border-color: #3a4354;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+
+@media (min-width: 52rem) {
+  .quiet-desk .quiet-open-book > .quiet-sheet:not(.reader-cover) {
+    background: transparent;
+  }
+
+  .quiet-desk.desk-dark .quiet-open-book::after {
+    background: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 0 16px 4px rgba(0, 0, 0, 0.45);
+  }
+
+  .quiet-desk.desk-dark .quiet-open-book > .quiet-sheet.is-left-leaf,
+  .quiet-desk.desk-dark .quiet-companion-sheet.is-left {
+    box-shadow: inset -18px 0 24px -18px rgba(0, 0, 0, 0.52);
+  }
+
+  .quiet-desk.desk-dark .quiet-open-book > .quiet-sheet.is-right-leaf,
+  .quiet-desk.desk-dark .quiet-companion-sheet.is-right {
+    box-shadow: inset 18px 0 24px -18px rgba(0, 0, 0, 0.52);
+  }
+}
+
+/* ==========================================================================
+   Active Sheet, Companion Leaf & Prose Ink
+   ========================================================================== */
+
+.quiet-desk .quiet-sheet:not(.reader-cover) {
+  background: var(--reader-sheet-bg);
+  color: var(--reader-page-ink);
+  border-color: var(--reader-chrome-border);
+}
+
+.quiet-desk.desk-paper .quiet-sheet:not(.reader-cover) {
+  background: #fffdf8;
+  color: #1f1a15;
+}
+
+.quiet-desk.desk-cream .quiet-sheet:not(.reader-cover) {
+  background: #faf2de;
+  color: #2a2016;
+}
+
+.quiet-desk.desk-dark .quiet-sheet:not(.reader-cover) {
+  background: #232934;
+  color: #ece7dd;
+}
+
+.quiet-desk .quiet-sheet:not(.reader-cover) .story-render,
+.quiet-desk .quiet-sheet:not(.reader-cover) .story-render h3,
+.quiet-desk .quiet-sheet:not(.reader-cover) .story-render p,
+.quiet-desk .quiet-companion-sheet,
+.quiet-desk .quiet-companion-prose,
+.quiet-desk .quiet-companion-heading,
+.quiet-desk .quiet-companion-p {
+  color: var(--reader-page-ink);
+}
+
+.quiet-desk .quiet-sheet.reader-layout-full-bleed.has-art .reader-text-block {
+  background: transparent;
+  color: var(--reader-page-ink);
+  border-color: var(--reader-chrome-border);
+}
+
+.quiet-desk .page-empty,
+.quiet-desk .quiet-companion-empty {
+  color: var(--reader-page-muted);
+}
+
+.quiet-desk .quiet-sheet-page-num,
+.quiet-desk .quiet-companion-page-num,
+.quiet-desk .quiet-verso-inner {
+  color: var(--reader-page-muted);
+}
+
+.quiet-desk.desk-dark .quiet-verso-inner {
+  opacity: 1;
+  color: #c4bdb0;
+}
+
+.quiet-desk .quiet-companion-sheet:not(.quiet-verso-leaf):hover,
+.quiet-desk .quiet-companion-sheet:not(.quiet-verso-leaf):focus-visible {
+  background-color: var(--reader-word-hover);
+}
+
+/* ==========================================================================
+   Artwork Plates & Captions
+   ========================================================================== */
+
+.quiet-desk .quiet-plate,
+.quiet-desk .quiet-companion-plate {
+  background: var(--reader-plate-bg);
+  border-color: var(--reader-plate-border);
+}
+
+.quiet-desk.desk-dark .quiet-plate,
+.quiet-desk.desk-dark .quiet-companion-plate {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.quiet-desk .quiet-plate figcaption,
+.quiet-desk .quiet-companion-caption {
+  color: var(--reader-page-muted);
+}
+
+/* ==========================================================================
+   Interactive Word Highlights
+   ========================================================================== */
+
+.quiet-desk .quiet-word:hover {
+  background: var(--reader-word-hover);
+}
+
+.quiet-desk .quiet-word.is-active-word {
+  background: var(--reader-word-active-bg);
+  outline: 2px solid var(--reader-word-active-outline);
+  outline-offset: 1px;
+  border-radius: 4px;
+  color: var(--reader-word-active-ink);
+}
+
+/* ==========================================================================
+   Docked Study Notes Panel (Advanced Mode Only)
+   ========================================================================== */
+
+.quiet-reader-shell .quiet-notes.quiet-notes-docked {
+  position: static;
+  inset: auto;
+  width: min(20rem, 36vw);
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  max-height: 100%;
+  flex-shrink: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin: 0;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--reader-chrome-border);
+  background: var(--reader-chrome-bg);
+  color: var(--reader-chrome-ink);
+  box-shadow: none;
+  z-index: 1;
+}
+
+.quiet-notes-docked .quiet-notes-header h3,
+.quiet-notes-docked h4,
+.quiet-notes-docked label {
+  color: var(--reader-chrome-ink);
+}
+
+.quiet-notes-docked .quiet-private-note {
+  color: var(--reader-chrome-muted);
+}
+
+.quiet-notes-docked .quiet-notes-input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  background: var(--reader-input-bg);
+  color: var(--reader-input-ink);
+  border: 2px solid var(--reader-input-border);
+}
+
+.quiet-notes-docked .quiet-notes-input::placeholder {
+  color: var(--reader-input-placeholder);
+  opacity: 1;
+}
+
+.quiet-notes-docked .quiet-notes-details {
+  margin-top: 0.55rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--reader-chrome-border);
+  color: var(--reader-chrome-ink);
+  font-size: 0.85rem;
+}
+
+.quiet-notes-docked .quiet-notes-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--reader-chrome-ink);
+  padding: 0.25rem 0.2rem;
+  border-radius: 6px;
+}
+
+.quiet-notes-docked .quiet-notes-details summary:hover {
+  background: var(--reader-word-hover);
+}
+
+.quiet-notes-docked .quiet-facts {
+  margin-top: 0.35rem;
+}
+
+.quiet-notes-docked .quiet-facts > div {
+  grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
+}
+
+.quiet-notes-docked .quiet-facts dt {
+  color: var(--reader-chrome-muted);
+}
+
+.quiet-notes-docked .quiet-facts dd,
+.quiet-notes-docked .quiet-sources {
+  color: var(--reader-chrome-ink);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 51.99rem) {
+  .quiet-workspace {
+    flex-direction: column;
+  }
+
+  .quiet-reader-shell .quiet-notes.quiet-notes-docked {
+    width: 100%;
+    max-height: 36vh;
+  }
+}

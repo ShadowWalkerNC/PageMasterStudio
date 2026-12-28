@@ -1,0 +1,45 @@
+[package]
+name = "pagemaster"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "PageMaster Studio — local-first children's book studio"
+
+[lib]
+name = "pagemaster_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "pagemaster"
+path = "src/main.rs"
+
+[[bin]]
+name = "pagemaster-cli"
+path = "src/bin/pagemaster_cli.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+tauri-plugin-dialog = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+pdf-writer = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+base64 = "0.22"
+quick-xml = "=0.42.0"
+sha2 = "=0.11.3"
+percent-encoding = "=2.3.2"
+url = "=2.5.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
