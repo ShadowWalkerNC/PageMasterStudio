@@ -82,6 +82,15 @@
     buildPersonalizedEditionPlan,
     extractTemplateSlots,
   } from "../personalize";
+  import {
+    AGE_STYLE_BOARD_PRESETS,
+    EMOTIONAL_COLOR_BEATS,
+    appendSceneColorBeat,
+    composeArtDirectionSheet,
+    parseArtDirectionSheet,
+    presetForAgeBand,
+    type StyleBoardId,
+  } from "../illustrationStyleBoard";
   import EpubImportModal from "./EpubImportModal.svelte";
   import GuidedIntakeModal from "./GuidedIntakeModal.svelte";
   import PdfPreflightModal from "./PdfPreflightModal.svelte";
@@ -187,6 +196,37 @@
     content_notice: "",
     updated_at: "0",
   });
+  let selectedStyleBoardId = $state<StyleBoardId>("4-6");
+  let styleSheetCharacters = $state("");
+  let styleSheetScenery = $state("");
+  let styleSheetColorScript = $state("");
+
+  function syncStyleFieldsFromConfig(rawSheet: string, ageBand?: string) {
+    const parsed = parseArtDirectionSheet(rawSheet);
+    selectedStyleBoardId = parsed.stylePresetId ?? presetForAgeBand(ageBand).id;
+    styleSheetCharacters = parsed.characters;
+    styleSheetScenery = parsed.scenery;
+    styleSheetColorScript = parsed.colorScript;
+  }
+
+  function applyStyleBoardToSheet() {
+    const existingExtra = parseArtDirectionSheet(studioConfig.character_sheet).freeform;
+    studioConfig = {
+      ...studioConfig,
+      character_sheet: composeArtDirectionSheet({
+        stylePresetId: selectedStyleBoardId,
+        characters: styleSheetCharacters,
+        scenery: styleSheetScenery,
+        colorScript: styleSheetColorScript,
+        extraNotes: existingExtra,
+      }),
+    };
+    toastSuccess(`Applied ${selectedStyleBoardId} style board to art direction sheet.`);
+  }
+
+  function applySceneColorBeat(beat: string) {
+    currentScenePrompt = appendSceneColorBeat(currentScenePrompt, beat);
+  }
   let scenePrompts = $state<ScenePromptNote[]>([]);
   let currentScenePrompt = $state("");
   let studioEstimate = $state<IllustrationEstimate | null>(null);
@@ -490,7 +530,10 @@
       if (typeof getStudioConfig === "function") {
         getStudioConfig(id)
           .then((cfg) => {
-            if (active && loaded?.book.id === id && cfg) studioConfig = cfg;
+            if (active && loaded?.book.id === id && cfg) {
+              studioConfig = cfg;
+              syncStyleFieldsFromConfig(cfg.character_sheet, loaded.book.age_band);
+            }
           })
           .catch(() => {});
       }
@@ -554,6 +597,7 @@
         content_notice: studioConfig.content_notice,
       });
       studioConfig = saved;
+      syncStyleFieldsFromConfig(saved.character_sheet, loaded.book.age_band);
       toastSuccess("Saved art direction & provider settings.");
     } catch (e: unknown) {
       studioError = e instanceof Error ? e.message : String(e);
@@ -2361,6 +2405,77 @@
           <p class="field-error-text" role="alert">{studioError}</p>
         {/if}
 
+        <div class="style-board-section" role="region" aria-label="Five-age original style board">
+          <span class="pane-label">5-Age Original Style Board</span>
+          <div class="style-board-grid" role="radiogroup" aria-label="Age art direction preset">
+            {#each AGE_STYLE_BOARD_PRESETS as preset (preset.id)}
+              <button
+                type="button"
+                class="style-board-card"
+                class:is-active={selectedStyleBoardId === preset.id}
+                role="radio"
+                aria-checked={selectedStyleBoardId === preset.id}
+                onclick={() => (selectedStyleBoardId = preset.id)}
+                disabled={studioBusy}
+              >
+                <span class="style-swatches" aria-hidden="true">
+                  {#each preset.swatches as hex (hex)}
+                    <span class="style-swatch" style={`background:${hex}`}></span>
+                  {/each}
+                </span>
+                <span class="style-board-age">{preset.ageLabel}</span>
+                <strong class="style-board-title">{preset.title}</strong>
+                <span class="style-board-summary">{preset.summary}</span>
+              </button>
+            {/each}
+          </div>
+          <div class="studio-panel-grid">
+            <div class="field">
+              <label for="style-characters">Reusable character sheet</label>
+              <input
+                id="style-characters"
+                type="text"
+                maxlength={280}
+                bind:value={styleSheetCharacters}
+                disabled={studioBusy}
+                placeholder="Name, silhouette, wardrobe, recurring props"
+              />
+            </div>
+            <div class="field">
+              <label for="style-scenery">Reusable scenery sheet</label>
+              <input
+                id="style-scenery"
+                type="text"
+                maxlength={280}
+                bind:value={styleSheetScenery}
+                disabled={studioBusy}
+                placeholder="Key locations, architecture, lighting, nature"
+              />
+            </div>
+          </div>
+          <div class="field">
+            <label for="style-color-script">Emotional color script</label>
+            <input
+              id="style-color-script"
+              type="text"
+              maxlength={240}
+              bind:value={styleSheetColorScript}
+              disabled={studioBusy}
+              placeholder="Opening warmth -> midpoint tension -> closing sunlight"
+            />
+          </div>
+          <div class="form-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-compact"
+              onclick={applyStyleBoardToSheet}
+              disabled={studioBusy}
+            >
+              Apply style board to sheet
+            </button>
+          </div>
+        </div>
+
         <div class="field">
           <label for="page-scene-prompt">Page {selectedPage.position} visual scene note (reference only)</label>
           <textarea
@@ -2372,6 +2487,18 @@
             disabled={studioBusy}
             placeholder="Lighting, setting, props, character pose (never changes story text)"
           ></textarea>
+          <div class="color-beat-strip" role="group" aria-label="Emotional color beat quick tags">
+            {#each EMOTIONAL_COLOR_BEATS as beat (beat)}
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact color-beat-btn"
+                onclick={() => applySceneColorBeat(beat)}
+                disabled={studioBusy}
+              >
+                + {beat.split(" (")[0]}
+              </button>
+            {/each}
+          </div>
           <div class="form-actions">
             <button
               type="button"
@@ -3451,6 +3578,90 @@
     gap: 0.35rem;
     padding-top: 0.5rem;
     border-top: 1px solid var(--border);
+  }
+
+  .style-board-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.65rem 0.75rem;
+    border: 2px solid var(--border);
+    border-radius: 10px;
+    background: var(--cream);
+  }
+
+  .style-board-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: 0.45rem;
+  }
+
+  .style-board-card {
+    font: inherit;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    padding: 0.5rem 0.6rem;
+    border-radius: 8px;
+    border: 2px solid var(--border);
+    background: var(--card);
+    color: var(--ink);
+    cursor: pointer;
+    min-height: 48px;
+  }
+
+  .style-board-card.is-active {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .style-board-card:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .style-swatches {
+    display: flex;
+    gap: 0.25rem;
+    margin-bottom: 0.1rem;
+  }
+
+  .style-swatch {
+    width: 1rem;
+    height: 0.6rem;
+    border-radius: 3px;
+    border: 1px solid rgba(43, 33, 24, 0.2);
+  }
+
+  .style-board-age {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--accent);
+  }
+
+  .style-board-title {
+    font-size: 0.84rem;
+    line-height: 1.2;
+  }
+
+  .style-board-summary {
+    font-size: 0.74rem;
+    color: var(--ink-soft);
+    line-height: 1.25;
+  }
+
+  .color-beat-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-top: 0.25rem;
+  }
+
+  .color-beat-btn {
+    font-size: 0.74rem;
+    min-height: 36px;
+    padding: 0.2rem 0.55rem;
   }
 
   .studio-ref-list {
