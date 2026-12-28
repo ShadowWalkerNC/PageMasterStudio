@@ -127,8 +127,12 @@ describe("P0 horizontal overflow prevention, cover fidelity, and target sizes", 
   it("eliminates horizontal multi-column paging in FlatReader and LongformReader", () => {
     expect(css).not.toMatch(/column-width\s*:/);
     expect(longformSrc).not.toMatch(/column-width\s*:/);
-    expect(css).toMatch(
-      /\.quiet-sheet\.screen-page\s+\.screen-flow\s*\{[^}]*overflow-y:\s*auto[^}]*overflow-x:\s*hidden/s,
+    const readerCss = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "..", "styles", "reader.css"),
+      "utf8",
+    );
+    expect(readerCss).toMatch(
+      /\.quiet-sheet\.screen-page\s+\.screen-flow\s*\{[^}]*overflow-y:\s*hidden[^}]*overflow-x:\s*hidden/s,
     );
     expect(css).toMatch(
       /\.quiet-sheet\.screen-page\s+\.quiet-sheet-body\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%/s,
