@@ -45,6 +45,7 @@ const state = {
   offlineStatus: "",
   fittedCacheKey: "",
   fittedSlides: null,
+  readerLocator: null,
 };
 
 function scrollTopInstant() {
@@ -1532,13 +1533,258 @@ function toggleSlideAudio(slideIdx) {
   renderReader();
 }
 
-function isHeadingOrSectionLabel(line) {
+export function isHeadingOrSectionLabel(line) {
   const s = String(line || "").trim();
   if (!s) return false;
-  if (s.startsWith("# ")) return true;
-  if (s.length > 48 || /[.!?]$/.test(s)) return false;
-  if (/^[A-Z0-9\s'":,&-]+$/.test(s) && /[A-Z]/.test(s)) return true;
-  return /^(chapter|part|book|contents|preface|introduction|publisher'?s note)\b/i.test(s);
+  if (/^#{1,6}\s+\S/.test(s)) return true;
+  if (s.length > 64) return false;
+  if (
+    /^(chapter|chap\.?|part|book|section|act|scene|contents|table of contents|list of illustrations|illustrations|publisher'?s note|preface|introduction|foreword|epilogue|prologue|appendix|afterword)\b/i.test(
+      s,
+    )
+  ) {
+    // Reject long TOC-style entries that already contain multiple items/numbers.
+    if (/\bII\.\b|\bIII\.\b/.test(s)) return false;
+    return true;
+  }
+  if (
+    s.length <= 32 &&
+    !/[.!?]$/.test(s) &&
+    /^(by|with illustrations by|illustrated by|translated by|edited by)\b/i.test(s)
+  ) {
+    return true;
+  }
+  // Short all-caps titles/subtitles (allowing trailing period such as "THE GARDENER'S DAUGHTER.").
+  return /^[A-Z0-9\s'":,&.;!?—–-]+$/.test(s) && /[A-Z]/.test(s) && s.split(/\s+/).length <= 8;
+}
+
+function splitParagraphRecords(text) {
+  const raw = String(text || "");
+  const paras = raw.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  let cursor = 0;
+  return paras.map((para) => {
+    const words = para.split(/\s+/).filter(Boolean);
+    const startWord = cursor;
+    cursor += words.length;
+    return {
+      text: para,
+      words,
+      startWord,
+      endWord: cursor,
+      isHeading: isHeadingOrSectionLabel(para),
+    };
+  });
+}
+
+function joinSliceSegments(segments) {
+  return segments.map((seg) => seg.text).join("\n");
+}
+
+/**
+ * Measure and plan ALL continuation slices for one source page upfront so every
+ * slice shares a single immutable `partCount` denominator, zero words are dropped,
+ * and headings stay grouped with following meaningful body content.
+ *
+ * `measureFits(candidateText, sliceIndex)` must return `true` iff `candidateText`
+ * fits completely inside the target leaf height for slice `sliceIndex`.
+ */
+export function planPageContinuationSlices(text, measureFits, options = {}) {
+  const raw = String(text || "").trim();
+  if (!raw) {
+    return [{ text: "", startWord: 0, endWord: 0 }];
+  }
+  const records = splitParagraphRecords(raw);
+  const totalWords = records.length ? records[records.length - 1].endWord : 0;
+  const minFollowWords = Math.max(1, Number(options.minFollowWords || 6));
+
+  if (typeof measureFits !== "function" || measureFits(joinSliceSegments(records), 0)) {
+    return [{ text: joinSliceSegments(records), startWord: 0, endWord: totalWords }];
+  }
+
+  const slices = [];
+  let pIdx = 0;
+  let wOffset = 0;
+
+  while (pIdx < records.length) {
+    const sliceIdx = slices.length;
+    const fitsHere = (candidate) => measureFits(candidate, sliceIdx);
+    const segs = [];
+
+    const makeSegFromRecord = (rec, fromW, toW) => ({
+      text: fromW === 0 && toW === rec.words.length ? rec.text : rec.words.slice(fromW, toW).join(" "),
+      startWord: rec.startWord + fromW,
+      endWord: rec.startWord + toW,
+      isHeading: fromW === 0 && rec.isHeading,
+      paraIdx: records.indexOf(rec),
+      fromW,
+      toW,
+      whole: fromW === 0 && toW === rec.words.length,
+    });
+
+    // Helper: binary search max word count in [1..maxLen] that fits after `prefixSegs`.
+    const maxFittingWords = (prefixSegs, rec, fromW) => {
+      const avail = rec.words.length - fromW;
+      let lo = 1;
+      let hi = avail;
+      let best = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const cand = joinSliceSegments([...prefixSegs, makeSegFromRecord(rec, fromW, fromW + mid)]);
+        if (fitsHere(cand)) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return best;
+    };
+
+    // Fill slice greedily with whole paragraphs, keeping track of cursor.
+    let curP = pIdx;
+    let curW = wOffset;
+    while (curP < records.length) {
+      const rec = records[curP];
+      const fullSeg = makeSegFromRecord(rec, curW, rec.words.length);
+      const candidate = joinSliceSegments([...segs, fullSeg]);
+      if (fitsHere(candidate)) {
+        segs.push(fullSeg);
+        curP += 1;
+        curW = 0;
+      } else {
+        break;
+      }
+    }
+
+    // Try filling remaining space with a word prefix of the next paragraph (when non-heading or slice is empty).
+    if (curP < records.length) {
+      const nextRec = records[curP];
+      const canSplitNext =
+        !nextRec.isHeading || segs.length === 0 || segs.every((s) => s.isHeading);
+      if (canSplitNext) {
+        const k = maxFittingWords(segs, nextRec, curW);
+        if (k > 0) {
+          segs.push(makeSegFromRecord(nextRec, curW, curW + k));
+          curW += k;
+          if (curW >= nextRec.words.length) {
+            curP += 1;
+            curW = 0;
+          }
+        }
+      }
+    }
+
+    // Guarantee forward progress if even the first word didn't fit in an ultra-tiny viewport.
+    if (segs.length === 0) {
+      const firstRec = records[pIdx];
+      // If starting on heading(s) followed by body, try keeping heading run + >=1 opening word together.
+      let hEnd = pIdx;
+      while (hEnd < records.length && records[hEnd].isHeading) {
+        hEnd += 1;
+      }
+      if (hEnd > pIdx && hEnd < records.length && wOffset === 0) {
+        const hSegs = [];
+        for (let h = pIdx; h < hEnd; h += 1) {
+          hSegs.push(makeSegFromRecord(records[h], 0, records[h].words.length));
+        }
+        const bodyRec = records[hEnd];
+        const bodyWordsToTake = Math.min(bodyRec.words.length, Math.max(1, maxFittingWords(hSegs, bodyRec, 0) || 1));
+        segs.push(...hSegs, makeSegFromRecord(bodyRec, 0, bodyWordsToTake));
+        curP = hEnd;
+        curW = bodyWordsToTake;
+        if (curW >= bodyRec.words.length) {
+          curP += 1;
+          curW = 0;
+        }
+      } else {
+        const take = Math.min(firstRec.words.length, wOffset + 1);
+        segs.push(makeSegFromRecord(firstRec, wOffset, take));
+        curP = pIdx;
+        curW = take;
+        if (curW >= firstRec.words.length) {
+          curP += 1;
+          curW = 0;
+        }
+      }
+    }
+
+    // Keep-with-next invariant: when more content follows, never end a slice on a heading
+    // (nor a heading followed by only a tiny sliver of body text) if earlier body content exists.
+    if (curP < records.length && segs.length > 1) {
+      let popFrom = segs.length;
+      // Case A: Trailing heading run (e.g., "... Publisher's Note body", "CONTENTS").
+      while (popFrom > 0 && segs[popFrom - 1].isHeading) {
+        popFrom -= 1;
+      }
+      // Case B: Trailing partial body paragraph preceded by heading run with fewer than minFollowWords.
+      if (popFrom === segs.length) {
+        const lastSeg = segs[segs.length - 1];
+        const lastRec = records[lastSeg.paraIdx];
+        if (!lastSeg.whole && lastSeg.fromW === 0 && lastSeg.wordsCount === undefined) {
+          const placedWords = lastSeg.endWord - lastSeg.startWord;
+          const needFollow = Math.min(minFollowWords, lastRec.words.length);
+          let beforeBody = segs.length - 1;
+          while (beforeBody > 0 && segs[beforeBody - 1].isHeading) {
+            beforeBody -= 1;
+          }
+          if (beforeBody < segs.length - 1 && beforeBody > 0 && placedWords < needFollow) {
+            popFrom = beforeBody;
+          }
+        }
+      }
+      if (popFrom > 0 && popFrom < segs.length) {
+        const kept = segs.slice(0, popFrom);
+        const firstPopped = segs[popFrom];
+        curP = firstPopped.paraIdx;
+        curW = firstPopped.fromW;
+        segs.length = 0;
+        segs.push(...kept);
+      }
+    }
+
+    // Also guard against a slice consisting *only* of heading(s) when body immediately follows:
+    // pull the opening words of the following body paragraph onto this same slice.
+    if (curP < records.length && segs.length > 0 && segs.every((s) => s.isHeading)) {
+      const nextRec = records[curP];
+      if (!nextRec.isHeading && curW < nextRec.words.length) {
+        const take = Math.min(nextRec.words.length - curW, Math.max(1, minFollowWords));
+        segs.push(makeSegFromRecord(nextRec, curW, curW + take));
+        curW += take;
+        if (curW >= nextRec.words.length) {
+          curP += 1;
+          curW = 0;
+        }
+      } else {
+        // Still heading(s) ahead — pull forward until we attach the next body paragraph's opening.
+        while (curP < records.length && records[curP].isHeading) {
+          const hRec = records[curP];
+          segs.push(makeSegFromRecord(hRec, curW, hRec.words.length));
+          curP += 1;
+          curW = 0;
+        }
+        if (curP < records.length) {
+          const bRec = records[curP];
+          const take = Math.min(bRec.words.length, Math.max(1, minFollowWords));
+          segs.push(makeSegFromRecord(bRec, 0, take));
+          curW = take;
+          if (curW >= bRec.words.length) {
+            curP += 1;
+            curW = 0;
+          }
+        }
+      }
+    }
+
+    slices.push({
+      text: joinSliceSegments(segs),
+      startWord: segs[0].startWord,
+      endWord: segs[segs.length - 1].endWord,
+    });
+    pIdx = curP;
+    wOffset = curW;
+  }
+
+  return slices;
 }
 
 export function splitPageTextIntoTwo(text) {
@@ -1558,72 +1804,225 @@ export function splitPageTextIntoTwo(text) {
   return [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
 }
 
-function getActiveReaderSlides(data, spreadMode) {
-  const baseSlides = buildReaderSlides(data);
-  if (!spreadMode || typeof window === "undefined") return baseSlides;
-  const key = `${data.slug}:${window.innerWidth}x${window.innerHeight}`;
-  if (state.fittedCacheKey === key && Array.isArray(state.fittedSlides)) {
-    return state.fittedSlides;
+export function locatorFromSlide(slide) {
+  if (!slide || slide.kind === "cover") return { kind: "cover", pageId: null, pagePosition: 0, wordOffset: 0 };
+  if (slide.kind === "dedication" || slide.kind === "credits") {
+    return { kind: slide.kind, pageId: null, pagePosition: 0, wordOffset: 0 };
   }
-  state.fittedCacheKey = key;
-  state.fittedSlides = baseSlides;
-  return baseSlides;
+  return {
+    kind: "page",
+    pageId: slide.page?.id ?? null,
+    pagePosition: slide.page?.position ?? 0,
+    wordOffset: Number(slide.startWord || 0),
+  };
 }
 
-function splitOverflowingVisibleSlides(data, slides, view) {
-  if (view.kind !== "spread" || typeof document === "undefined") return false;
-  const bodyEls = mainEl ? Array.from(mainEl.querySelectorAll(".book-page-body")) : [];
-  if (!bodyEls.length) return false;
-  const visible = [
-    { slideIdx: view.leftIdx, el: bodyEls[0] },
-    ...(view.rightIdx !== null && bodyEls[1] ? [{ slideIdx: view.rightIdx, el: bodyEls[1] }] : []),
-  ];
-  let didSplit = false;
-  const nextSlides = [...slides];
-  // Process from right to left so indices stay valid when inserting continuation slides
-  for (let i = visible.length - 1; i >= 0; i -= 1) {
-    const { slideIdx, el: bodyEl } = visible[i];
-    if (!bodyEl || bodyEl.clientHeight <= 0) continue;
-    if (bodyEl.scrollHeight <= bodyEl.clientHeight + 2) continue;
-    const slide = nextSlides[slideIdx];
-    if (!slide || slide.kind !== "page") continue;
-    const parts = splitPageTextIntoTwo(slide.page.text);
-    if (!parts) continue;
-    const partIndex = Number(slide.partIndex || 0);
-    const prevSplitCount = Number(slide.splitDepth || 0);
-    if (prevSplitCount >= 4) continue;
-    const firstPart = {
-      ...slide,
-      partIndex,
-      partCount: Math.max(Number(slide.partCount || 1), 2),
-      splitDepth: prevSplitCount + 1,
-      page: { ...slide.page, text: parts[0] },
-    };
-    const secondPart = {
-      ...slide,
-      partIndex: partIndex + 1,
-      partCount: Math.max(Number(slide.partCount || 1), 2),
-      splitDepth: prevSplitCount + 1,
-      page: { ...slide.page, text: parts[1], image_url: null, image: null, caption: "" },
-    };
-    // Renumber partIndex/partCount across all slices of the same page id
-    nextSlides.splice(slideIdx, 1, firstPart, secondPart);
-    const samePageIndices = [];
-    for (let k = 0; k < nextSlides.length; k += 1) {
-      if (nextSlides[k].kind === "page" && nextSlides[k].page.id === slide.page.id) {
-        samePageIndices.push(k);
+export function resolveSlideIndexForLocator(slides, locator) {
+  if (!slides || slides.length === 0) return 0;
+  if (!locator || locator.kind === "cover") return 0;
+  if (locator.kind === "dedication" || locator.kind === "credits") {
+    const idx = slides.findIndex((s) => s.kind === locator.kind);
+    return idx >= 0 ? idx : 0;
+  }
+  const w = Math.max(0, Number(locator.wordOffset || 0));
+  const candidates = [];
+  for (let i = 0; i < slides.length; i += 1) {
+    const s = slides[i];
+    if (s.kind !== "page") continue;
+    if ((locator.pageId && s.page?.id === locator.pageId) || (!locator.pageId && s.page?.position === locator.pagePosition)) {
+      candidates.push(i);
+    }
+  }
+  if (!candidates.length && locator.pagePosition > 0) {
+    for (let i = 0; i < slides.length; i += 1) {
+      if (slides[i].kind === "page" && slides[i].page?.position === locator.pagePosition) {
+        candidates.push(i);
       }
     }
-    samePageIndices.forEach((k, idx) => {
-      nextSlides[k] = { ...nextSlides[k], partIndex: idx, partCount: samePageIndices.length };
-    });
-    didSplit = true;
   }
-  if (didSplit) {
-    state.fittedSlides = nextSlides;
-    return true;
+  if (!candidates.length) return 0;
+  const exact = candidates.find((i) => {
+    const s = slides[i];
+    const start = Number(s.startWord || 0);
+    const end = s.endWord !== undefined ? Number(s.endWord) : Number.POSITIVE_INFINITY;
+    return start <= w && w < end;
+  });
+  return exact !== undefined ? exact : candidates[candidates.length - 1];
+}
+
+function bookmarkStorageKey(slug) {
+  return `pm.web.bookmark.v1:${slug}`;
+}
+
+function saveBookBookmark(slug, locator) {
+  try {
+    if (typeof localStorage === "undefined" || !slug) return;
+    if (!locator || locator.kind === "cover") {
+      localStorage.removeItem(bookmarkStorageKey(slug));
+      return;
+    }
+    localStorage.setItem(bookmarkStorageKey(slug), JSON.stringify(locator));
+  } catch {}
+}
+
+function loadBookBookmark(slug) {
+  try {
+    if (typeof localStorage === "undefined" || !slug) return null;
+    const raw = localStorage.getItem(bookmarkStorageKey(slug));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
   }
-  return false;
+}
+
+function measureFontKey() {
+  if (typeof document === "undefined" || typeof window === "undefined") return "headless";
+  const rootStyle = window.getComputedStyle(document.documentElement);
+  const bodyStyle = document.body ? window.getComputedStyle(document.body) : rootStyle;
+  const loadedCount =
+    document.fonts && typeof document.fonts.size === "number" ? document.fonts.size : 0;
+  return `${rootStyle.fontSize}|${bodyStyle.fontFamily}|${window.devicePixelRatio || 1}|${loadedCount}`;
+}
+
+function populateMeasureTextNode(container, text, p) {
+  clear(container);
+  container.style.textAlign = p.text_align || "left";
+  container.style.fontSize =
+    p.font_size === "lg" ? "1.35rem" : p.font_size === "sm" ? "0.95rem" : "1.12rem";
+  const appendWordSpans = (parent, str) => {
+    for (const chunk of str.split(/(\s+)/)) {
+      if (!chunk) continue;
+      if (/^\s+$/.test(chunk)) {
+        parent.appendChild(document.createTextNode(chunk));
+      } else {
+        parent.appendChild(el("span", { class: "story-word", text: chunk }));
+      }
+    }
+  };
+  for (const block of parseStoryBlocks(text)) {
+    const node = el(block.kind === "heading" ? "h2" : "p");
+    for (const run of parseInlineRuns(block.text)) {
+      if (run.kind === "bold") {
+        const s = el("strong");
+        appendWordSpans(s, run.text);
+        node.appendChild(s);
+      } else if (run.kind === "italic") {
+        const s = el("em");
+        appendWordSpans(s, run.text);
+        node.appendChild(s);
+      } else {
+        appendWordSpans(node, run.text);
+      }
+    }
+    container.appendChild(node);
+  }
+}
+
+function getActiveReaderSlides(data, spreadMode) {
+  const baseSlides = buildReaderSlides(data);
+  if (typeof window === "undefined" || typeof document === "undefined") return baseSlides;
+
+  // Compute exact leaf inner geometry matching CSS for this viewport.
+  const mainRect = mainEl ? mainEl.getBoundingClientRect() : null;
+  const availW = mainRect && mainRect.width > 0 ? mainRect.width : window.innerWidth;
+  const vh = window.innerHeight || 696;
+  const cacheKey = `${data.slug}:${spreadMode ? "spread" : "single"}:${Math.round(availW)}x${vh}:${measureFontKey()}`;
+  if (state.fittedCacheKey === cacheKey && Array.isArray(state.fittedSlides)) {
+    return state.fittedSlides;
+  }
+
+  // Build one hidden measurement probe matching actual painted `.open-book-spread` -> `.book-page` -> `.book-page-body` -> `.layout-*` -> `.story-text`.
+  const host = el("div", { class: "page-measure-host", "aria-hidden": "true" });
+  const stageProbe = el("div", { class: "reader-stage is-spread" });
+  const spreadProbe = el("div", { class: "open-book-spread" });
+  const pageProbe = el("article", {
+    class: `book-page ${spreadMode ? "book-page-left" : "book-page-single"}`,
+  });
+  const bodyProbe = el("div", { class: "book-page-body" });
+  const layoutProbe = el("div", { class: "layout-text-only" });
+  const textProbe = el("div", { class: "story-text" });
+  const footerProbe = el("footer", { class: "book-page-footer" }, [
+    el("span", { class: "page-number", text: "1 (1/1)" }),
+  ]);
+  layoutProbe.appendChild(textProbe);
+  bodyProbe.appendChild(layoutProbe);
+  pageProbe.appendChild(bodyProbe);
+  pageProbe.appendChild(footerProbe);
+  spreadProbe.appendChild(pageProbe);
+  stageProbe.appendChild(spreadProbe);
+  host.appendChild(stageProbe);
+  // Mirror mainEl width constraints so grid columns match identically.
+  host.style.width = `${Math.round(availW)}px`;
+  if (mainEl) {
+    const cs = window.getComputedStyle(mainEl);
+    host.style.paddingLeft = cs.paddingLeft;
+    host.style.paddingRight = cs.paddingRight;
+    host.style.boxSizing = "border-box";
+  }
+  document.body.appendChild(host);
+
+  try {
+    const leafBodyH = Math.floor(bodyProbe.clientHeight);
+    if (leafBodyH <= 40) {
+      state.fittedCacheKey = cacheKey;
+      state.fittedSlides = baseSlides;
+      return baseSlides;
+    }
+
+    const planned = [];
+    for (const slide of baseSlides) {
+      if (slide.kind !== "page") {
+        planned.push(slide);
+        continue;
+      }
+      const p = slide.page;
+      const hasImage = p.layout !== "text-only" && Boolean(p.image_url);
+      const isSharedArt = false;
+      // Reserve realistic art space on slice 0 only; continuation slices get full leaf text height.
+      const slice0MaxH =
+        hasImage && !isSharedArt
+          ? Math.max(80, leafBodyH - Math.min(Math.round(leafBodyH * 0.42), 230))
+          : leafBodyH;
+      const measureFits = (candidateText, sliceIdx) => {
+        layoutProbe.className =
+          sliceIdx === 0 && p.layout === "side-by-side"
+            ? "layout-side-by-side"
+            : sliceIdx === 0 && p.layout === "full-bleed"
+              ? "layout-full-bleed"
+              : sliceIdx === 0 && p.layout === "art-top"
+                ? "layout-art-top"
+                : "layout-text-only";
+        populateMeasureTextNode(textProbe, candidateText, p);
+        const budget = sliceIdx === 0 ? slice0MaxH : leafBodyH;
+        // 2px subpixel buffer prevents Chromium/Edge 1px clipping or scrollbars.
+        return Math.ceil(layoutProbe.scrollHeight) <= budget - 2;
+      };
+      const slices = planPageContinuationSlices(p.text, measureFits, { minFollowWords: 6 });
+      const totalSlices = slices.length;
+      for (let i = 0; i < totalSlices; i += 1) {
+        const s = slices[i];
+        planned.push({
+          kind: "page",
+          partIndex: i,
+          partCount: totalSlices,
+          startWord: s.startWord,
+          endWord: s.endWord,
+          page:
+            i === 0
+              ? { ...p, text: s.text }
+              : { ...p, text: s.text, image_url: null, image: null, caption: "" },
+        });
+      }
+    }
+
+    state.fittedCacheKey = cacheKey;
+    state.fittedSlides = planned;
+    return planned;
+  } finally {
+    host.remove();
+  }
 }
 
 function renderReader() {
@@ -1642,6 +2041,7 @@ function renderReader() {
   const slides = getActiveReaderSlides(data, spreadMode);
   const view = computeSpreadView(slides, state.pageIndex, spreadMode, data.pages.length);
   state.pageIndex = view.slideIndex;
+  state.readerLocator = locatorFromSlide(slides[view.leftIdx]);
 
   const visibleIndices =
     view.kind === "spread"
@@ -1838,11 +2238,6 @@ function renderReader() {
   stage.appendChild(spreadEl);
   mainEl.appendChild(stage);
 
-  if (splitOverflowingVisibleSlides(data, slides, view)) {
-    renderReader();
-    return;
-  }
-
   const activeSlideIdx = state.activeAudioSlideIdx;
   const activeSlide = activeSlideIdx !== null ? slides[activeSlideIdx] : null;
   if (activeSlide?.kind === "page" && activeSlide.page.audio_url) {
@@ -2005,6 +2400,8 @@ function turnPage(delta) {
   const target = delta < 0 ? view.prevIndex : view.nextIndex;
   if (target === null || target === undefined) return;
   state.pageIndex = target;
+  state.readerLocator = locatorFromSlide(slides[target]);
+  saveBookBookmark(state.activeBook.slug, state.readerLocator);
   state.activeAudioSlideIdx = null;
   state.pendingSeek = null;
   scrollTopInstant();
@@ -2030,6 +2427,7 @@ async function openBook(slug, shareToken = "") {
   state.activeShareToken = shareToken || "";
   state.fittedCacheKey = "";
   state.fittedSlides = null;
+  state.readerLocator = loadBookBookmark(data.slug);
   state.pageIndex = 0;
   state.activeAudioSlideIdx = null;
   state.pendingSeek = null;
@@ -2037,8 +2435,14 @@ async function openBook(slug, shareToken = "") {
   state.feedbackOpen = false;
   state.feedbackStatus = "";
   state.view = "reader";
+  syncBodyViewClass();
+  renderTopbar();
+  if (state.readerLocator) {
+    const slides = getActiveReaderSlides(data, isSpreadViewport());
+    state.pageIndex = resolveSlideIndexForLocator(slides, state.readerLocator);
+  }
   scrollTopInstant();
-  render();
+  renderReader();
 }
 
 function render() {
@@ -2079,29 +2483,47 @@ if (typeof document !== "undefined") {
   });
 
   applyTheme(state.theme);
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    const mq = window.matchMedia("(min-width: 52rem)");
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", () => {
-        if (state.view === "reader" && state.activeBook) {
-          state.activeAudioSlideIdx = null;
-          renderReader();
-        }
+  if (typeof window !== "undefined") {
+    let resizeTimer = 0;
+    const reflowReaderPreservingLocator = () => {
+      if (state.view !== "reader" || !state.activeBook) return;
+      const savedLoc = state.readerLocator;
+      const prevKey = state.fittedCacheKey;
+      state.fittedCacheKey = "";
+      const slides = getActiveReaderSlides(state.activeBook, isSpreadViewport());
+      if (state.fittedCacheKey === prevKey) return;
+      state.pageIndex = resolveSlideIndexForLocator(slides, savedLoc);
+      state.activeAudioSlideIdx = null;
+      renderReader();
+    };
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(reflowReaderPreservingLocator, 120);
+    });
+    if (typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(min-width: 52rem)");
+      if (typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", reflowReaderPreservingLocator);
+      }
+    }
+    if (document.fonts && typeof document.fonts.ready?.then === "function") {
+      document.fonts.ready.then(() => {
+        if (state.view === "reader" && state.activeBook) reflowReaderPreservingLocator();
       });
     }
   }
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     const triggerSwReloadOnce = () => {
       try {
-        if (sessionStorage.getItem("pm.sw.upgraded") === "v8") return;
-        sessionStorage.setItem("pm.sw.upgraded", "v8");
+        if (sessionStorage.getItem("pm.sw.upgraded") === "v9") return;
+        sessionStorage.setItem("pm.sw.upgraded", "v9");
       } catch {
         return;
       }
       window.location.reload();
     };
     navigator.serviceWorker.addEventListener("message", (event) => {
-      if (event.data?.type === "SW_UPDATED" && event.data?.cache === "pagemaster-shell-v8") {
+      if (event.data?.type === "SW_UPDATED" && event.data?.cache === "pagemaster-shell-v9") {
         triggerSwReloadOnce();
       }
     });

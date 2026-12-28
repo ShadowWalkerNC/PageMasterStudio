@@ -1,4 +1,4 @@
-const SHELL_CACHE = "pagemaster-shell-v8";
+const SHELL_CACHE = "pagemaster-shell-v9";
 const SHELL_ASSETS = ["/", "/app", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 async function purgeBookCaches() {

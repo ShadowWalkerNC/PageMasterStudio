@@ -12,9 +12,13 @@ import {
   canSaveBookOffline,
   computeSpreadView,
   hasSharedSpreadIllustration,
+  isHeadingOrSectionLabel,
+  locatorFromSlide,
   pageSliceTag,
   parseStoryBlocks,
+  planPageContinuationSlices,
   purgeAllBookCaches,
+  resolveSlideIndexForLocator,
   shouldWrapPageIllustration,
   splitPageTextIntoTwo,
 } from "./public/app.js";
@@ -720,7 +724,7 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v8/);
+  assert.match(sw, /pagemaster-shell-v9/);
   assert.match(sw, /SW_UPDATED/);
   assert.match(sw, /client\.navigate/);
   assert.match(sw, /cache:\s*"reload"/);
@@ -1425,7 +1429,7 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
     assert.match(appJs, /return openLandingView\(\);/);
 
     const swJs = await (await fetch(`${base}/sw.js`)).text();
-    assert.match(swJs, /pagemaster-shell-v8/);
+    assert.match(swJs, /pagemaster-shell-v9/);
     assert.match(swJs, /SW_UPDATED/);
     assert.match(swJs, /client\.navigate/);
   } finally {
@@ -1482,4 +1486,107 @@ test("web continuation spread labels never repeat Pages 1-1 and splitPageTextInt
   const [mdLeft, mdRight] = splitPageTextIntoTwo(mdText);
   assert.ok(!mdLeft.trimEnd().endsWith("# Chapter 1"));
   assert.ok(mdRight.startsWith("# Chapter 1\n"));
+});
+
+test("PG24160 measured continuation planner keeps stable denominator, zero orphan headings, zero dropped words, and preserves locators", () => {
+  const PG24160_P1 =
+    "Transcriber's Note: The Frontispiece illustration is not available.\n\nTHE BASKET OF FLOWERS\n\nBy\n\nCHRISTOPH VON SCHMID\n\nWith Illustrations By\n\nWATSON CHARLTON and W. E. EVANS.\n\nPublished by JOHN F. SHAW & CO., LTD., 3, Pilgrim Street, London.\n\nPUBLISHER'S NOTE\n\nIn putting forward a new edition of The Basket of Flowers no apology is needed. This charming story is now something of a children's classic, and the only merits that the publisher can claim for the present edition are variety in the manner of the illustration and the outward design of the book. To these may be added, perhaps, the further claim that in the present English version, which is copyright, some of the more glaring faults that mar the original translation are avoided. For the rest, it is hoped that the charm of the original has been maintained.\n\nCONTENTS\n\nCHAP. Page I. THE GARDENER'S DAUGHTER 1 II. THE BASKET OF FLOWERS 12 III. THE MISSING RING 21 IV. MARY IN PRISON 30 V. THE TRIAL 36 VI. A PAINFUL MEETING 42 VII. SENTENCED 49 VIII. FINDING NEW FRIENDS 58 IX. A NEW HOME 65 X. A FATHER'S LAST WORDS 72 XI. MARY'S GREAT LOSS 82 XII. CHANGES AT PINE FARM 90 XIII. AGAIN A WANDERER 97 XIV. A STRANGE MEETING 104 XV. THE YOUNG COUNTESS'S STORY 108 XVI. HOW THE RING WAS FOUND 115 XVII. REPARATION 123 XVIII. PINE FARM REVISITED 127 XIX. RETRIBUTION 134 XX. FORGIVING AN ENEMY 140 XXI. CONCLUSION 145\n\nLIST OF ILLUSTRATIONS\n\nAN OFFICER CAME TO MARY'S CELL Frontispiece Facing p. MARY SHYLY OFFERED HER PRESENT 16 \"OH, MY FATHER, BE SURE THAT I HAVE NOT THE RING\" 32 SHE RAISED HERSELF HASTILY, FORGETTING HER CHAINS 48 SHE THREW THE BASKET AT MARY'S FEET 64 LOOKING UP SHE SAW THE BEAUTIFUL FACE AND FIGURE OF A WOMAN 96 MARY WAS AFFECTED TO THE HEART WHEN SHE HEARD JULIETTE'S STORY 144\n\nTHE BASKET OF FLOWERS";
+
+  const PG24160_P2 =
+    "CHAPTER I.\n\nTHE GARDENER'S DAUGHTER.\n\nThe simple story which is told in this little book treats of things which happened a long time ago in a foreign country, where the manners and customs are widely different from our own. It is necessary to explain this at the beginning, because the reader will meet with incidents in the narrative which would otherwise seem strange and inconsistent. Two lessons which the story teaches, however, may be learned in all countries. The first is that the human heart has from the beginning been full of sin, producing, for the most part, evil fruit, which results in misery; and in the second place, that there is only one remedy for this state of the soul, the remedy of God's Holy Spirit, which, wherever it enters, produces the fruits of righteousness and perfect peace. It is because we believe that the study of these opposing principles as exhibited in the experience of others may be profitable to young readers, that the story of the Basket of Flowers is now presented.\n\nJames Rode, who, with his daughter Mary, forms the subject of our tale, lived over one hundred years ago in the village of Eichbourg, in Germany. When he was very young his parents sent him to be trained as a gardener in the beautiful grounds of the Count of Eichbourg. James was a bright, intelligent lad, fond of work, and of an amiable disposition, and he soon made himself a favourite with the people among whom he associated. His happy genial disposition and his readiness to oblige endeared him to all with whom he came in contact. The secret of James' character lay deeper than mere disposition. He had early given his heart to the Lord Jesus Christ, and the amiable qualities which he now displayed were the fruits of the Holy Spirit which had been implanted in him. But it was not only among his companions that James was well liked. He was a favourite with the Count's children, and so modest and unassuming was his behaviour that he was sometimes allowed to be in the Castle with them, and to share in the lessons which they got.\n\nBeing of an intelligent turn of mind, James profited by all the advantages which his position gave him, and, after his engagement was completed, the Count offered him a well-paid position in his large household at Vienna. It was a temptation for James, who had the ambition common to young men, and, but for one thing, he would have gladly accepted his master's offer. The Count was a kind man, but he was not a Christian, and God was not honoured in his household. James knew that if he took the place in his house, he might be asked to do things which as a Christian he believed to be wrong; and so he decided to refuse the offer, tempting as it was, and to remain in the humble position in which he had been born. The Count was not offended with James for his decision; and to show his respect for him he gave him an easy lease of a little property, consisting of a cottage, a well-stocked orchard, and a kitchen garden.\n\nBy and by James married a young woman, whose principles, like his own, were deeply religious, and together they lived in comfort and harmony many years. Then children came to brighten their life, but one after another was taken away, and at last only Mary remained, whose history this story is mainly occupied in telling.\n\nWhen James Rode was a little over sixty years of age his wife died. Mary was now five years old, and a fine, beautiful girl. The neighbours were foolish enough sometimes to call her pretty to her face, and, although this was a dangerous thing to do, it had not the effect of spoiling her. Besides being beautiful in face, Mary had a beautiful character, and was modest and obedient, and possessed unbounded love for her father. When she came to be fifteen years of age, she became her father's housekeeper, and so thorough and constant were her habits of cleanliness that the kitchen utensils shone brightly enough to be easily mistaken for new.";
+
+  // Heading detector recognizes exact PG24160 headings (including trailing periods) and rejects prose
+  for (const h of [
+    "CHAPTER I.",
+    "THE GARDENER'S DAUGHTER.",
+    "CONTENTS",
+    "PUBLISHER'S NOTE",
+    "LIST OF ILLUSTRATIONS",
+    "# Chapter 1",
+  ]) {
+    assert.equal(isHeadingOrSectionLabel(h), true, `Expected heading: ${h}`);
+  }
+  assert.equal(
+    isHeadingOrSectionLabel("The simple story which is told in this little book treats of things."),
+    false,
+  );
+  assert.equal(isHeadingOrSectionLabel("CHAP. Page I. THE GARDENER'S DAUGHTER 1 II. THE BASKET OF FLOWERS 12"), false);
+
+  // Deterministic character+paragraph height budget simulating a 1280x696 leaf
+  const measureBudget = (maxLines, charsPerLine = 52) => (text) => {
+    const paras = String(text || "").split(/\n+/).filter((s) => s.trim());
+    let lines = 0;
+    for (const p of paras) {
+      lines += Math.max(1, Math.ceil(p.length / charsPerLine)) + (lines > 0 ? 0.4 : 0);
+    }
+    return lines <= maxLines;
+  };
+  const fits = measureBudget(14, 52);
+
+  for (const [label, raw] of [["P1", PG24160_P1], ["P2", PG24160_P2]]) {
+    const slices = planPageContinuationSlices(raw, fits);
+    assert.ok(slices.length >= 2, `${label} should split into multiple slices`);
+    const origWords = raw.trim().split(/\s+/);
+    const joinedWords = slices.flatMap((s) => s.text.trim().split(/\s+/)).filter(Boolean);
+    assert.deepEqual(joinedWords, origWords, `${label} must preserve every word in exact order`);
+
+    for (let i = 0; i < slices.length; i += 1) {
+      const s = slices[i];
+      assert.equal(fits(s.text), true, `${label} slice ${i + 1}/${slices.length} must fit budget`);
+      const paras = s.text.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+      const hasBody = paras.some((p) => !isHeadingOrSectionLabel(p));
+      if (i < slices.length - 1) {
+        assert.equal(hasBody, true, `${label} slice ${i + 1} must not be headings-only: ${s.text}`);
+        assert.equal(
+          isHeadingOrSectionLabel(paras[paras.length - 1]),
+          false,
+          `${label} slice ${i + 1} must not end with orphan heading: ${paras[paras.length - 1]}`,
+        );
+      }
+      assert.equal(s.endWord - s.startWord, s.text.trim().split(/\s+/).length);
+      if (i > 0) assert.equal(s.startWord, slices[i - 1].endWord);
+    }
+  }
+
+  // Exact regression assertions: CONTENTS stays with TOC lines; CHAPTER I. stays with opening prose
+  const p1Slices = planPageContinuationSlices(PG24160_P1, fits);
+  const contentsSlice = p1Slices.find((s) => s.text.includes("CONTENTS"));
+  assert.ok(contentsSlice, "CONTENTS slice missing");
+  assert.ok(
+    contentsSlice.text.includes("CHAP. Page I. THE GARDENER'S DAUGHTER"),
+    "CONTENTS must stay on the same leaf as the start of the TOC",
+  );
+
+  const p2Slices = planPageContinuationSlices(PG24160_P2, fits);
+  const ch1Slice = p2Slices.find((s) => s.text.includes("CHAPTER I."));
+  assert.ok(ch1Slice, "CHAPTER I. slice missing");
+  assert.ok(ch1Slice.text.includes("THE GARDENER'S DAUGHTER."), "Subtitle must stay with CHAPTER I.");
+  assert.ok(ch1Slice.text.includes("The simple story"), "CHAPTER I. must stay with opening body prose");
+
+  // Locator preservation across reflow (desktop -> phone slice counts)
+  const makeSlides = (slices, pageId, pos) => [
+    { kind: "cover" },
+    ...slices.map((s, idx) => ({
+      kind: "page",
+      partIndex: idx,
+      partCount: slices.length,
+      startWord: s.startWord,
+      endWord: s.endWord,
+      page: { id: pageId, position: pos, text: s.text },
+    })),
+  ];
+  const desktopSlides = makeSlides(p2Slices, "pg-24160-p02", 2);
+  const phoneSlides = makeSlides(planPageContinuationSlices(PG24160_P2, measureBudget(18, 36)), "pg-24160-p02", 2);
+  const loc = locatorFromSlide(desktopSlides[2]);
+  const mappedIdx = resolveSlideIndexForLocator(phoneSlides, loc);
+  const mapped = phoneSlides[mappedIdx];
+  assert.equal(mapped.page.id, "pg-24160-p02");
+  assert.ok(
+    mapped.startWord <= loc.wordOffset && loc.wordOffset < mapped.endWord,
+    `Expected wordOffset ${loc.wordOffset} within [${mapped.startWord}, ${mapped.endWord})`,
+  );
+  // Every slice of a page shares the exact same immutable denominator
+  const denoms = new Set(desktopSlides.slice(1).map((s) => s.partCount));
+  assert.equal(denoms.size, 1);
+  assert.equal([...denoms][0], p2Slices.length);
 });
