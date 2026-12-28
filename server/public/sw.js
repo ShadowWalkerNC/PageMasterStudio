@@ -1,5 +1,5 @@
-const SHELL_CACHE = "pagemaster-shell-v6";
-const SHELL_ASSETS = ["/", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
+const SHELL_CACHE = "pagemaster-shell-v7";
+const SHELL_ASSETS = ["/", "/app", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 async function purgeBookCaches() {
   const keys = await caches.keys();
@@ -15,9 +15,21 @@ function isCacheableBookRead(pathname) {
   );
 }
 
+function isCacheableShellPath(pathname) {
+  return (
+    SHELL_ASSETS.includes(pathname) ||
+    pathname === "/download" ||
+    pathname === "/index.html" ||
+    pathname.startsWith("/screenshots/")
+  );
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting()),
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting()),
   );
 });
 
@@ -32,7 +44,13 @@ self.addEventListener("activate", (event) => {
             .map((k) => caches.delete(k)),
         ),
       )
-      .then(() => self.clients.claim()),
+      .then(() => self.clients.claim())
+      .then(async () => {
+        const clients = await self.clients.matchAll({ type: "window" });
+        for (const client of clients) {
+          client.postMessage({ type: "SW_UPDATED", cache: SHELL_CACHE });
+        }
+      }),
   );
 });
 
@@ -88,20 +106,29 @@ self.addEventListener("fetch", (event) => {
             return new Response(JSON.stringify({ error: "Offline" }), {
               status: 503,
               headers: { "Content-Type": "application/json; charset=utf-8" },
-            }),
+            });
           }),
         ),
     );
     return;
   }
 
+  // Shell & static assets are network-first so returning profiles always receive updates without clearing storage.
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).catch(() => {
-        if (req.mode === "navigate") return caches.match("/");
-        return new Response("Offline", { status: 503 });
-      });
-    }),
+    fetch(req)
+      .then((res) => {
+        if (res && res.ok && isCacheableShellPath(url.pathname)) {
+          const clone = res.clone();
+          caches.open(SHELL_CACHE).then((cache) => cache.put(req, clone)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() =>
+        caches.match(req).then((cached) => {
+          if (cached) return cached;
+          if (req.mode === "navigate") return caches.match("/");
+          return new Response("Offline", { status: 503 });
+        }),
+      ),
   );
 });

@@ -350,6 +350,22 @@ export function createPageMasterServer(options = {}) {
       manifest && typeof manifest.externalUrl === "string" && /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\//.test(manifest.externalUrl.trim())
         ? manifest.externalUrl.trim()
         : null;
+    const downloadUrl =
+      manifest &&
+      typeof manifest.downloadUrl === "string" &&
+      /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\/releases\/download\/[^\s]+$/.test(
+        manifest.downloadUrl.trim(),
+      )
+        ? manifest.downloadUrl.trim()
+        : null;
+    const checksumUrl =
+      manifest &&
+      typeof manifest.checksumUrl === "string" &&
+      /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\/releases\/download\/[^\s]+$/.test(
+        manifest.checksumUrl.trim(),
+      )
+        ? manifest.checksumUrl.trim()
+        : null;
 
     return {
       version,
@@ -367,26 +383,40 @@ export function createPageMasterServer(options = {}) {
                 requirements:
                   "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
               }
-            : sha256 && filename
+            : downloadUrl && filename && sha256 && metaBytes
               ? {
-                  available: false,
+                  available: true,
                   filename,
+                  url: downloadUrl,
                   sha256,
                   bytes: metaBytes,
+                  checksumUrl,
+                  checksumFile: checksumUrl ? checksumFile : null,
                   externalUrl,
-                  reason:
-                    "Verified checksum published below; binary archive is not staged on this server instance yet.",
+                  hostedOn: "github-releases",
                   requirements:
                     "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
                 }
-              : {
-                  available: false,
-                  reason: "No portable Windows package is staged on this server instance yet.",
-                },
+              : sha256 && filename
+                ? {
+                    available: false,
+                    filename,
+                    sha256,
+                    bytes: metaBytes,
+                    externalUrl,
+                    reason:
+                      "Verified checksum published below; binary archive is not staged on this server instance yet.",
+                    requirements:
+                      "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
+                  }
+                : {
+                    available: false,
+                    reason: "No portable Windows package is staged on this server instance yet.",
+                  },
         windows_installer: {
           available: false,
           reason:
-            "MSI/NSIS installer wizard pending WiX/NSIS build toolchain; use the Windows x64 Portable package.",
+            "Graphical one-EXE Windows installer wizard is in progress; use the verified Windows x64 Portable ZIP.",
         },
         macos: {
           available: false,
@@ -1151,7 +1181,14 @@ export function createPageMasterServer(options = {}) {
         sendJson(res, 405, { error: "Method not allowed." });
         return;
       }
-      const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+      const rel =
+        pathname === "/" ||
+        pathname === "/app" ||
+        pathname === "/app/" ||
+        pathname === "/download" ||
+        pathname === "/download/"
+          ? "index.html"
+          : pathname.replace(/^\/+/, "");
       if (rel.includes("..") || rel.includes("\\") || rel.includes("\0")) {
         sendJson(res, 400, { error: "Invalid path." });
         return;
@@ -1168,10 +1205,16 @@ export function createPageMasterServer(options = {}) {
       const ext = path.extname(target).toLowerCase();
       const mime = STATIC_MIME[ext] ?? "application/octet-stream";
       const data = fs.readFileSync(target);
+      const isShellAsset =
+        rel === "index.html" ||
+        rel === "app.js" ||
+        rel === "style.css" ||
+        rel === "sw.js" ||
+        rel === "manifest.webmanifest";
       res.writeHead(200, {
         "Content-Type": mime,
         "Content-Length": data.length,
-        "Cache-Control": rel === "sw.js" ? "no-cache" : "public, max-age=300",
+        "Cache-Control": isShellAsset ? "no-cache, must-revalidate" : "public, max-age=300",
       });
       res.end(req.method === "HEAD" ? undefined : data);
     } catch (err) {

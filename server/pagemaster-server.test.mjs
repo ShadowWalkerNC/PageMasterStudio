@@ -718,7 +718,8 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v6/);
+  assert.match(sw, /pagemaster-shell-v7/);
+  assert.match(sw, /SW_UPDATED/);
   assert.match(sw, /PURGE_BOOK_CACHES/);
   assert.match(sw, /res\.status === 401 \|\| res\.status === 403/);
 
@@ -1031,14 +1032,16 @@ test("offline cache purge & PIN-protected caching guard plus shared full-spread 
   );
 });
 
-test("GET /api/release without downloadsDir returns honest unavailable state", async () => {
+test("GET /api/release without downloadsDir reports honest platform availability and GitHub Release link", async () => {
   const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rel-none-"));
   const { server, base } = await startTestServer({ libraryDir: libDir, pin: "112233" });
   try {
     const res = await fetch(`${base}/api/release`);
     assert.equal(res.status, 200);
     const json = await res.json();
-    assert.equal(json.platforms.windows_x64_portable.available, false);
+    assert.equal(json.platforms.windows_x64_portable.available, true);
+    assert.equal(json.platforms.windows_x64_portable.hostedOn, "github-releases");
+    assert.match(json.platforms.windows_x64_portable.url, /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\/releases\/download\//);
     assert.equal(json.platforms.windows_installer.available, false);
     assert.equal(json.platforms.macos.available, false);
     assert.equal(json.platforms.linux.available, false);
@@ -1376,6 +1379,52 @@ test("per-title access controls: public/unlisted/pin, rights-terms gate, separat
     assert.equal((await fetch(`${started.base}/api/books/shared-book/download`)).status, 401);
   } finally {
     await new Promise((resolve) => started.server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("release-meta GitHub Releases fallback reports available: true, /app serves shell with no-cache headers", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rel-meta-"));
+  const { server, base } = await startTestServer({
+    libraryDir: libDir,
+    pin: "123456",
+  });
+  try {
+    const relRes = await fetch(`${base}/api/release`);
+    assert.equal(relRes.status, 200);
+    const rel = await relRes.json();
+    const portable = rel.platforms.windows_x64_portable;
+    assert.equal(portable.available, true);
+    assert.equal(
+      portable.url,
+      "https://github.com/ShadowWalkerNC/PageMasterStudio/releases/download/v0.1.0-rc1/PageMasterStudio-0.1.0-win-x64-portable.zip",
+    );
+    assert.equal(portable.sha256, "0156875764C4A67FA7B70C306BD1EDB67A588F9C5067E5F9277BAA935B407377");
+    assert.equal(portable.bytes, 9470604);
+    assert.equal(portable.hostedOn, "github-releases");
+    assert.equal(rel.platforms.windows_installer.available, false);
+
+    for (const p of ["/", "/app", "/download", "/app.js", "/style.css", "/sw.js"]) {
+      const r = await fetch(`${base}${p}`);
+      assert.equal(r.status, 200, `Expected 200 for ${p}`);
+      assert.match(
+        r.headers.get("cache-control") || "",
+        /no-cache,\s*must-revalidate/,
+        `Expected no-cache, must-revalidate for ${p}`,
+      );
+    }
+    const appHtml = await (await fetch(`${base}/app`)).text();
+    assert.match(appHtml, /<title>PageMaster Studio<\/title>/);
+
+    const appJs = await (await fetch(`${base}/app.js`)).text();
+    assert.doesNotMatch(appJs, /hash === "#app" \|\| hash === "#shelf" \|\| s\.authenticated/);
+    assert.match(appJs, /return openLandingView\(\);/);
+
+    const swJs = await (await fetch(`${base}/sw.js`)).text();
+    assert.match(swJs, /pagemaster-shell-v7/);
+    assert.match(swJs, /SW_UPDATED/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(libDir, { recursive: true, force: true });
   }
 });

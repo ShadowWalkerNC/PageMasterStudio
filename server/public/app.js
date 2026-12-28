@@ -43,7 +43,21 @@ const state = {
   touchStartX: null,
   touchStartY: null,
   offlineStatus: "",
+  fittedCacheKey: "",
+  fittedSlides: null,
 };
+
+function scrollTopInstant() {
+  if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+    window.scrollTo(0, 0);
+  }
+}
+
+function syncBodyViewClass() {
+  if (typeof document !== "undefined" && document.body) {
+    document.body.classList.toggle("is-reader-view", state.view === "reader");
+  }
+}
 
 function loadTheme() {
   try {
@@ -365,11 +379,13 @@ function renderTopbar() {
 
 async function openLandingView() {
   if (typeof history !== "undefined" && history.replaceState) {
-    history.replaceState(null, "", window.location.pathname);
+    history.replaceState(null, "", "/");
   }
   stopSyncLoop();
   if (state.audioEl) state.audioEl.pause();
   state.view = "landing";
+  syncBodyViewClass();
+  scrollTopInstant();
   renderLandingView();
   if (!state.releaseInfo) {
     try {
@@ -382,11 +398,13 @@ async function openLandingView() {
 
 function renderLandingView() {
   state.view = "landing";
+  syncBodyViewClass();
   renderTopbar();
   clear(mainEl);
 
   const info = state.releaseInfo;
   const portable = info?.platforms?.windows_x64_portable;
+  const isSignedIn = Boolean(state.status?.authRequired && state.status?.authenticated);
 
   const hero = el("section", { class: "landing-hero", "aria-labelledby": "landing-title" }, [
     el("p", { class: "landing-eyebrow", text: "Local-First · Human-Authored · Privacy-First" }),
@@ -396,18 +414,31 @@ function renderLandingView() {
       text: "A quiet desktop studio for creating, illustrating, narrating, and reading children's and family books. Your words stay yours — AI never writes stories.",
     }),
     el("div", { class: "landing-ctas" }, [
-      el("button", {
-        class: "btn btn-primary",
-        type: "button",
-        text: portable?.available
-          ? `Download Windows Portable (v${info.version})`
-          : "Windows Download & Checksums",
-        onclick: () => openDownloadView(),
-      }),
+      portable?.available && portable?.url
+        ? el("a", {
+            class: "btn btn-primary",
+            href: portable.url,
+            rel: "noopener noreferrer",
+            text: `Download Windows Portable (v${info.version})`,
+          })
+        : el("button", {
+            class: "btn btn-primary",
+            type: "button",
+            text: "Windows Download & Checksums",
+            onclick: () => openDownloadView(),
+          }),
+      portable?.available
+        ? el("button", {
+            class: "btn",
+            type: "button",
+            text: "Checksums & Platforms",
+            onclick: () => openDownloadView(),
+          })
+        : null,
       el("button", {
         class: "btn",
         type: "button",
-        text: "Open Web App",
+        text: isSignedIn ? "Open Web App (Signed In)" : "Open Web App",
         onclick: () => openWebShelf(),
       }),
     ]),
@@ -471,7 +502,7 @@ function renderLandingView() {
 
 async function openWebShelf() {
   if (typeof history !== "undefined" && history.replaceState) {
-    history.replaceState(null, "", "#app");
+    history.replaceState(null, "", "/app");
   }
   await loadBooksAndRender();
 }
@@ -621,12 +652,15 @@ function renderDownloadView() {
 
 async function openDownloadView() {
   if (typeof history !== "undefined" && history.replaceState) {
-    history.replaceState(null, "", "#download");
+    history.replaceState(null, "", "/download");
   }
   stopSyncLoop();
   if (state.audioEl) state.audioEl.pause();
   state.releaseInfo = null;
   state.releaseError = "";
+  state.view = "download";
+  syncBodyViewClass();
+  scrollTopInstant();
   renderDownloadView();
   try {
     const res = await fetch("/api/release", { cache: "no-store" });
@@ -1229,7 +1263,11 @@ export function isSpreadViewport() {
 function slideLabel(slide, totalPages) {
   if (!slide) return "";
   if (slide.kind === "cover") return "Cover";
-  if (slide.kind === "page") return `Page ${slide.page.position} of ${totalPages}`;
+  if (slide.kind === "page") {
+    const partSuffix =
+      slide.partCount && slide.partCount > 1 ? ` (${slide.partIndex + 1}/${slide.partCount})` : "";
+    return `Page ${slide.page.position} of ${totalPages}${partSuffix}`;
+  }
   return slide.kind[0].toUpperCase() + slide.kind.slice(1);
 }
 
@@ -1485,7 +1523,89 @@ function toggleSlideAudio(slideIdx) {
   renderReader();
 }
 
+function splitPageTextIntoTwo(text) {
+  const raw = String(text || "");
+  const paras = raw.split(/\n+/).filter((s) => s.trim().length > 0);
+  if (paras.length >= 2) {
+    const mid = Math.ceil(paras.length / 2);
+    return [paras.slice(0, mid).join("\n"), paras.slice(mid).join("\n")];
+  }
+  const words = raw.trim().split(/\s+/);
+  if (words.length < 4) return null;
+  const mid = Math.ceil(words.length / 2);
+  return [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
+}
+
+function getActiveReaderSlides(data, spreadMode) {
+  const baseSlides = buildReaderSlides(data);
+  if (!spreadMode || typeof window === "undefined") return baseSlides;
+  const key = `${data.slug}:${window.innerWidth}x${window.innerHeight}`;
+  if (state.fittedCacheKey === key && Array.isArray(state.fittedSlides)) {
+    return state.fittedSlides;
+  }
+  state.fittedCacheKey = key;
+  state.fittedSlides = baseSlides;
+  return baseSlides;
+}
+
+function splitOverflowingVisibleSlides(data, slides, view) {
+  if (view.kind !== "spread" || typeof document === "undefined") return false;
+  const bodyEls = mainEl ? Array.from(mainEl.querySelectorAll(".book-page-body")) : [];
+  if (!bodyEls.length) return false;
+  const visible = [
+    { slideIdx: view.leftIdx, el: bodyEls[0] },
+    ...(view.rightIdx !== null && bodyEls[1] ? [{ slideIdx: view.rightIdx, el: bodyEls[1] }] : []),
+  ];
+  let didSplit = false;
+  const nextSlides = [...slides];
+  // Process from right to left so indices stay valid when inserting continuation slides
+  for (let i = visible.length - 1; i >= 0; i -= 1) {
+    const { slideIdx, el: bodyEl } = visible[i];
+    if (!bodyEl || bodyEl.clientHeight <= 0) continue;
+    if (bodyEl.scrollHeight <= bodyEl.clientHeight + 2) continue;
+    const slide = nextSlides[slideIdx];
+    if (!slide || slide.kind !== "page") continue;
+    const parts = splitPageTextIntoTwo(slide.page.text);
+    if (!parts) continue;
+    const partIndex = Number(slide.partIndex || 0);
+    const prevSplitCount = Number(slide.splitDepth || 0);
+    if (prevSplitCount >= 4) continue;
+    const firstPart = {
+      ...slide,
+      partIndex,
+      partCount: Math.max(Number(slide.partCount || 1), 2),
+      splitDepth: prevSplitCount + 1,
+      page: { ...slide.page, text: parts[0] },
+    };
+    const secondPart = {
+      ...slide,
+      partIndex: partIndex + 1,
+      partCount: Math.max(Number(slide.partCount || 1), 2),
+      splitDepth: prevSplitCount + 1,
+      page: { ...slide.page, text: parts[1], image_url: null, image: null, caption: "" },
+    };
+    // Renumber partIndex/partCount across all slices of the same page id
+    nextSlides.splice(slideIdx, 1, firstPart, secondPart);
+    const samePageIndices = [];
+    for (let k = 0; k < nextSlides.length; k += 1) {
+      if (nextSlides[k].kind === "page" && nextSlides[k].page.id === slide.page.id) {
+        samePageIndices.push(k);
+      }
+    }
+    samePageIndices.forEach((k, idx) => {
+      nextSlides[k] = { ...nextSlides[k], partIndex: idx, partCount: samePageIndices.length };
+    });
+    didSplit = true;
+  }
+  if (didSplit) {
+    state.fittedSlides = nextSlides;
+    return true;
+  }
+  return false;
+}
+
 function renderReader() {
+  syncBodyViewClass();
   stopSyncLoop();
   state.wordNodesBySlide = new Map();
   state.wordsBySlide = new Map();
@@ -1496,8 +1616,8 @@ function renderReader() {
 
   clear(mainEl);
   const data = state.activeBook;
-  const slides = buildReaderSlides(data);
   const spreadMode = isSpreadViewport();
+  const slides = getActiveReaderSlides(data, spreadMode);
   const view = computeSpreadView(slides, state.pageIndex, spreadMode, data.pages.length);
   state.pageIndex = view.slideIndex;
 
@@ -1696,6 +1816,11 @@ function renderReader() {
   stage.appendChild(spreadEl);
   mainEl.appendChild(stage);
 
+  if (splitOverflowingVisibleSlides(data, slides, view)) {
+    renderReader();
+    return;
+  }
+
   const activeSlideIdx = state.activeAudioSlideIdx;
   const activeSlide = activeSlideIdx !== null ? slides[activeSlideIdx] : null;
   if (activeSlide?.kind === "page" && activeSlide.page.audio_url) {
@@ -1852,13 +1977,15 @@ function seekToWord(slideIdx, wordIdx) {
 
 function turnPage(delta) {
   if (!state.activeBook) return;
-  const slides = buildReaderSlides(state.activeBook);
-  const view = computeSpreadView(slides, state.pageIndex, isSpreadViewport(), state.activeBook.pages.length);
+  const spreadMode = isSpreadViewport();
+  const slides = getActiveReaderSlides(state.activeBook, spreadMode);
+  const view = computeSpreadView(slides, state.pageIndex, spreadMode, state.activeBook.pages.length);
   const target = delta < 0 ? view.prevIndex : view.nextIndex;
   if (target === null || target === undefined) return;
   state.pageIndex = target;
   state.activeAudioSlideIdx = null;
   state.pendingSeek = null;
+  scrollTopInstant();
   renderReader();
 }
 
@@ -1879,6 +2006,8 @@ async function openBook(slug, shareToken = "") {
   const data = await res.json();
   state.activeBook = data;
   state.activeShareToken = shareToken || "";
+  state.fittedCacheKey = "";
+  state.fittedSlides = null;
   state.pageIndex = 0;
   state.activeAudioSlideIdx = null;
   state.pendingSeek = null;
@@ -1886,10 +2015,12 @@ async function openBook(slug, shareToken = "") {
   state.feedbackOpen = false;
   state.feedbackStatus = "";
   state.view = "reader";
+  scrollTopInstant();
   render();
 }
 
 function render() {
+  syncBodyViewClass();
   renderTopbar();
   if (state.view === "landing") renderLandingView();
   else if (state.view === "download") renderDownloadView();
@@ -1907,6 +2038,7 @@ async function loadBooksAndRender() {
   const data = await res.json();
   state.books = data.books || [];
   state.view = "shelf";
+  scrollTopInstant();
   render();
 }
 
@@ -1937,25 +2069,54 @@ if (typeof document !== "undefined") {
     }
   }
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    const triggerSwReloadOnce = () => {
+      try {
+        if (sessionStorage.getItem("pm.sw.upgraded") === "v7") return;
+        sessionStorage.setItem("pm.sw.upgraded", "v7");
+      } catch {
+        return;
+      }
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data?.type === "SW_UPDATED" && event.data?.cache === "pagemaster-shell-v7") {
+        triggerSwReloadOnce();
+      }
+    });
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      triggerSwReloadOnce();
+    });
+    navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   }
 
   fetch("/api/status")
     .then((r) => r.json())
     .then((s) => {
       state.status = s;
+      const pathname = typeof window !== "undefined" ? window.location.pathname : "/";
       const hash = typeof window !== "undefined" ? window.location.hash : "";
+      const searchParams =
+        typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
       const bookHashMatch = hash.match(/^#book\/([a-z0-9-]+)(?:\?(.*))?$/);
       if (bookHashMatch) {
         const params = new URLSearchParams(bookHashMatch[2] || "");
         return openBook(bookHashMatch[1], params.get("token") || "");
       }
       const wantsDownload =
-        typeof window !== "undefined" &&
-        (hash === "#download" ||
-          new URLSearchParams(window.location.search).get("view") === "download");
+        pathname === "/download" ||
+        pathname === "/download/" ||
+        hash === "#download" ||
+        searchParams?.get("view") === "download";
       if (wantsDownload) return openDownloadView();
-      if (hash === "#app" || hash === "#shelf" || s.authenticated) {
+      const wantsApp =
+        pathname === "/app" ||
+        pathname === "/app/" ||
+        hash === "#app" ||
+        hash === "#shelf";
+      if (wantsApp) {
         return loadBooksAndRender();
       }
       return openLandingView();
