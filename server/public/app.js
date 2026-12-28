@@ -8,10 +8,15 @@ const mainEl = typeof document !== "undefined" ? document.getElementById("main")
 const topbarActions = typeof document !== "undefined" ? document.getElementById("topbar-actions") : null;
 
 const state = {
-  view: "shelf",
+  view: "landing",
   status: null,
   books: [],
   activeBook: null,
+  activeShareToken: "",
+  accessModalSlug: null,
+  feedbackInbox: null,
+  feedbackOpen: false,
+  feedbackStatus: "",
   releaseInfo: null,
   releaseError: "",
   pageIndex: 0,
@@ -273,28 +278,41 @@ function renderTopbar() {
       },
     }),
   );
-  if (state.view === "download") {
+  if (state.view === "landing") {
+    topbarActions.appendChild(
+      el("button", {
+        class: "btn btn-primary",
+        type: "button",
+        text: "Open Web App",
+        onclick: () => openWebShelf(),
+      }),
+    );
+  } else if (state.view === "download") {
     topbarActions.appendChild(
       el("button", {
         class: "btn",
         type: "button",
-        text:
-          state.status?.authRequired && !state.status?.authenticated
-            ? "← Back to Unlock"
-            : "← Bookshelf",
-        onclick: () => {
-          if (typeof history !== "undefined" && history.replaceState) {
-            history.replaceState(null, "", window.location.pathname);
-          }
-          if (state.status?.authRequired && !state.status?.authenticated) {
-            renderPinPrompt();
-          } else {
-            loadBooksAndRender();
-          }
-        },
+        text: "← Home",
+        onclick: () => openLandingView(),
+      }),
+    );
+    topbarActions.appendChild(
+      el("button", {
+        class: "btn btn-primary",
+        type: "button",
+        text: "Open Web App",
+        onclick: () => openWebShelf(),
       }),
     );
   } else {
+    topbarActions.appendChild(
+      el("button", {
+        class: "btn",
+        type: "button",
+        text: "Overview",
+        onclick: () => openLandingView(),
+      }),
+    );
     topbarActions.appendChild(
       el("button", {
         class: "btn",
@@ -313,24 +331,149 @@ function renderTopbar() {
         onclick: () => {
           stopSyncLoop();
           if (state.audioEl) state.audioEl.pause();
-          state.view = "shelf";
           state.activeBook = null;
           state.offlineStatus = "";
-          render();
+          state.feedbackOpen = false;
+          state.feedbackStatus = "";
+          loadBooksAndRender();
         },
       }),
     );
   }
-  if (state.status?.authRequired && state.view !== "pin" && state.view !== "download") {
-    topbarActions.appendChild(
+  if (state.status?.authRequired && state.view !== "pin" && state.view !== "landing" && state.view !== "download") {
+    if (state.status?.authenticated) {
+      topbarActions.appendChild(
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: "Lock / Log out",
+          onclick: logout,
+        }),
+      );
+    } else {
+      topbarActions.appendChild(
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: "Owner PIN Sign-In",
+          onclick: () => renderPinPrompt(),
+        }),
+      );
+    }
+  }
+}
+
+async function openLandingView() {
+  if (typeof history !== "undefined" && history.replaceState) {
+    history.replaceState(null, "", window.location.pathname);
+  }
+  stopSyncLoop();
+  if (state.audioEl) state.audioEl.pause();
+  state.view = "landing";
+  renderLandingView();
+  if (!state.releaseInfo) {
+    try {
+      const res = await fetch("/api/release", { cache: "no-store" });
+      if (res.ok) state.releaseInfo = await res.json();
+    } catch {}
+    if (state.view === "landing") renderLandingView();
+  }
+}
+
+function renderLandingView() {
+  state.view = "landing";
+  renderTopbar();
+  clear(mainEl);
+
+  const info = state.releaseInfo;
+  const portable = info?.platforms?.windows_x64_portable;
+
+  const hero = el("section", { class: "landing-hero", "aria-labelledby": "landing-title" }, [
+    el("p", { class: "landing-eyebrow", text: "Local-First · Human-Authored · Privacy-First" }),
+    el("h2", { id: "landing-title", text: "PageMaster Studio" }),
+    el("p", {
+      class: "landing-lead",
+      text: "A quiet desktop studio for creating, illustrating, narrating, and reading children's and family books. Your words stay yours — AI never writes stories.",
+    }),
+    el("div", { class: "landing-ctas" }, [
+      el("button", {
+        class: "btn btn-primary",
+        type: "button",
+        text: portable?.available
+          ? `Download Windows Portable (v${info.version})`
+          : "Windows Download & Checksums",
+        onclick: () => openDownloadView(),
+      }),
       el("button", {
         class: "btn",
         type: "button",
-        text: "Lock / Log out",
-        onclick: logout,
+        text: "Open Web App",
+        onclick: () => openWebShelf(),
       }),
-    );
+    ]),
+    portable?.sha256
+      ? el("p", {
+          class: "meta landing-sha-note",
+          text: `Windows x64 Portable v${info.version || "0.1.0"} · SHA-256: ${portable.sha256.slice(0, 16)}…`,
+        })
+      : null,
+  ]);
+
+  const gallery = el("section", { class: "landing-section", "aria-labelledby": "gallery-heading" }, [
+    el("h3", { id: "gallery-heading", text: "Real Screenshots (Public-Domain Classics)" }),
+    el("div", { class: "landing-gallery" }, [
+      el("figure", { class: "landing-shot" }, [
+        el("img", {
+          src: "/screenshots/pagemaster-bookcase-public.png",
+          alt: "PageMaster Studio wooden bookcase displaying public-domain children's classics with real cover artwork",
+          loading: "lazy",
+        }),
+        el("figcaption", { text: "Cozy wooden bookcase organized by reading age with real cover art." }),
+      ]),
+      el("figure", { class: "landing-shot" }, [
+        el("img", {
+          src: "/screenshots/pagemaster-reader-public.png",
+          alt: "Open two-page book reader displaying an illustrated Beatrix Potter spread",
+          loading: "lazy",
+        }),
+        el("figcaption", { text: "Quiet two-page reader with viewport-fit pagination and zero clutter." }),
+      ]),
+      el("figure", { class: "landing-shot" }, [
+        el("img", {
+          src: "/screenshots/pagemaster-epub-preview.png",
+          alt: "EPUB fidelity checklist showing cover, chapters, headings, emphasis, and inline images before import",
+          loading: "lazy",
+        }),
+        el("figcaption", { text: "Offline EPUB fidelity checklist before importing into your library." }),
+      ]),
+    ]),
+  ]);
+
+  const pillars = el("section", { class: "landing-section landing-pillars", "aria-label": "Core principles" }, [
+    el("article", { class: "pillar-card" }, [
+      el("h3", { text: "Human Authorship First" }),
+      el("p", { text: "Write, import, format, and export verbatim manuscripts. No AI story rewriting, no account walls, and zero cloud lock-in." }),
+    ]),
+    el("article", { class: "pillar-card" }, [
+      el("h3", { text: "Local Kokoro Narration" }),
+      el("p", { text: "Optional offline Kokoro-82M voices (Heart, Sarah, Michael), plus local microphone recording and audio import — never silent cloud fallback." }),
+    ]),
+    el("article", { class: "pillar-card" }, [
+      el("h3", { text: "Per-Title Sharing Controls" }),
+      el("p", { text: "Share selected titles publicly, via unlisted token link, or behind a PIN — with separate download permissions, rights checks, and private feedback." }),
+    ]),
+  ]);
+
+  mainEl.appendChild(hero);
+  mainEl.appendChild(gallery);
+  mainEl.appendChild(pillars);
+}
+
+async function openWebShelf() {
+  if (typeof history !== "undefined" && history.replaceState) {
+    history.replaceState(null, "", "#app");
   }
+  await loadBooksAndRender();
 }
 
 function formatBytes(bytes) {
@@ -392,6 +535,36 @@ function renderDownloadView() {
             el("li", { text: "Download and extract the ZIP to a folder you own (no administrator install needed)." }),
             el("li", { text: "Double-click Launch-PageMaster-Portable.cmd (checks WebView2 Runtime before launching)." }),
             el("li", { text: "Create books locally, import .epub or .pagemaster files, and export whenever you choose." }),
+          ]),
+        ]),
+      );
+    } else if (portable?.sha256 && portable?.filename) {
+      wrap.appendChild(
+        el("div", { class: "download-primary" }, [
+          el("h3", { text: `Windows x64 Portable · v${info.version}` }),
+          el("p", {
+            class: "meta",
+            text: `${portable.filename}${portable.bytes ? ` · ${formatBytes(portable.bytes)}` : ""}`,
+          }),
+          el("p", { class: "meta", text: portable.reason }),
+          el("p", { class: "meta", style: "margin-top:0.5rem", text: "Verified SHA-256 Checksum:" }),
+          el("pre", { class: "checksum-box", tabindex: "0", text: portable.sha256 }),
+          portable.requirements ? el("p", { class: "meta", text: portable.requirements }) : null,
+          el("div", { class: "download-actions" }, [
+            portable.externalUrl
+              ? el("a", {
+                  class: "btn btn-primary",
+                  href: portable.externalUrl,
+                  rel: "noopener noreferrer",
+                  text: "Open Release Page on GitHub",
+                })
+              : null,
+            el("button", {
+              class: "btn",
+              type: "button",
+              text: "Open Web App Instead",
+              onclick: () => openWebShelf(),
+            }),
           ]),
         ]),
       );
@@ -704,6 +877,23 @@ function renderShelfResults() {
         el("span", { class: "badge", text: ageLabel(b.age_band) }),
         el("span", { class: "badge", text: `${b.page_count} pages` }),
         b.has_audio ? el("span", { class: "badge", text: "Audio" }) : null,
+        canManage
+          ? el("span", {
+              class: `badge badge-vis-${b.visibility || "pin"}`,
+              text:
+                b.visibility === "public"
+                  ? "Public"
+                  : b.visibility === "unlisted"
+                    ? "Unlisted link"
+                    : "PIN-only",
+            })
+          : null,
+        canManage
+          ? el("span", {
+              class: "badge",
+              text: b.allowDownload ? "Download: On" : "Download: Off",
+            })
+          : null,
       ]),
       el("div", { class: "card-actions" }, [
         el("button", {
@@ -756,6 +946,16 @@ function renderShelfResults() {
             el("button", {
               class: "btn",
               type: "button",
+              text: "Access & Share",
+              "aria-label": `Access and share settings for ${b.title}`,
+              onclick: () => {
+                state.accessModalSlug = b.slug;
+                renderShelfResults();
+              },
+            }),
+            el("button", {
+              class: "btn",
+              type: "button",
               text: "Replace",
               "aria-label": `Replace ${b.title}`,
               onclick: () => replaceInput.click(),
@@ -770,6 +970,95 @@ function renderShelfResults() {
                 renderShelfResults();
               },
             }),
+          ]),
+        );
+      }
+
+      if (state.accessModalSlug === b.slug) {
+        const visSel = el("select", { "aria-label": "Visibility" }, [
+          el("option", { value: "pin", text: "PIN-only (Private)", selected: (b.visibility || "pin") === "pin" }),
+          el("option", { value: "unlisted", text: "Unlisted link (Token)", selected: b.visibility === "unlisted" }),
+          el("option", { value: "public", text: "Public shelf", selected: b.visibility === "public" }),
+        ]);
+        const dlCheck = el("input", { type: "checkbox", checked: Boolean(b.allowDownload) });
+        const rightsCheck = el("input", { type: "checkbox", checked: Boolean(b.rightsConfirmed) });
+        const termsCheck = el("input", { type: "checkbox", checked: Boolean(b.termsAcceptedAt) });
+        const stmtInput = el("input", {
+          type: "text",
+          maxlength: "300",
+          placeholder: "e.g., US public domain / Author-owned original",
+          value: b.rightsStatement || "",
+        });
+        const errP = el("p", { class: "error", role: "alert", hidden: true });
+        cardChildren.push(
+          el("div", { class: "access-panel", role: "region", "aria-label": `Access controls for ${b.title}` }, [
+            el("strong", { text: "Access, Download & Rights" }),
+            el("label", { class: "access-field" }, [el("span", { text: "Visibility" }), visSel]),
+            el("label", { class: "access-check" }, [dlCheck, el("span", { text: "Allow .pagemaster download (safe publication ZIP only)" })]),
+            el("label", { class: "access-check" }, [rightsCheck, el("span", { text: "I confirm I have rights to share this edition" })]),
+            el("label", { class: "access-check" }, [termsCheck, el("span", { text: "I accept sharing terms (no private notes or unauthorized media)" })]),
+            el("label", { class: "access-field" }, [el("span", { text: "Rights statement" }), stmtInput]),
+            b.shareUrl
+              ? el("p", { class: "meta", style: "margin:0.25rem 0;word-break:break-all", text: `Unlisted URL: ${window.location.origin}${b.shareUrl}` })
+              : null,
+            errP,
+            el("div", { class: "card-manage" }, [
+              el("button", {
+                class: "btn btn-primary",
+                type: "button",
+                text: "Save access",
+                onclick: async () => {
+                  errP.hidden = true;
+                  const res = await fetch(`/api/books/${encodeURIComponent(b.slug)}/access`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      visibility: visSel.value,
+                      allowDownload: dlCheck.checked,
+                      rightsConfirmed: rightsCheck.checked,
+                      termsAccepted: termsCheck.checked,
+                      rightsStatement: stmtInput.value.trim(),
+                    }),
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    errP.textContent = data.error || `Failed (${res.status}).`;
+                    errP.hidden = false;
+                    return;
+                  }
+                  state.accessModalSlug = null;
+                  state.shelfNotice = `Updated access for “${b.title}” (${data.visibility}, download ${data.allowDownload ? "on" : "off"}).`;
+                  await loadBooksAndRender();
+                },
+              }),
+              b.visibility === "unlisted"
+                ? el("button", {
+                    class: "btn",
+                    type: "button",
+                    text: "Rotate link",
+                    onclick: async () => {
+                      const res = await fetch(`/api/books/${encodeURIComponent(b.slug)}/access`, {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ visibility: "unlisted", rotateToken: true }),
+                      });
+                      if (res.ok) {
+                        state.shelfNotice = `Rotated unlisted link for “${b.title}”. Old link revoked.`;
+                        await loadBooksAndRender();
+                      }
+                    },
+                  })
+                : null,
+              el("button", {
+                class: "btn",
+                type: "button",
+                text: "Cancel",
+                onclick: () => {
+                  state.accessModalSlug = null;
+                  renderShelfResults();
+                },
+              }),
+            ]),
           ]),
         );
       }
@@ -831,7 +1120,7 @@ function renderShelf() {
       }),
     ]),
   ]);
-  if (state.status?.allowUpload) {
+  if (state.status?.allowUpload && state.status?.authenticated) {
     const fileInput = el("input", {
       type: "file",
       accept: ".pagemaster",
@@ -844,8 +1133,26 @@ function renderShelf() {
       },
     });
     bar.appendChild(
-      el("div", {}, [
+      el("div", { style: "display:flex;flex-wrap:wrap;gap:0.45rem" }, [
         fileInput,
+        el("button", {
+          class: "btn",
+          type: "button",
+          text: state.feedbackInbox ? "Hide Feedback Inbox" : "Feedback Inbox",
+          onclick: async () => {
+            if (state.feedbackInbox) {
+              state.feedbackInbox = null;
+              renderShelf();
+              return;
+            }
+            const res = await fetch("/api/feedback");
+            if (res.ok) {
+              const d = await res.json();
+              state.feedbackInbox = d.feedback || [];
+              renderShelf();
+            }
+          },
+        }),
         el("button", {
           class: "btn btn-primary",
           type: "button",
@@ -856,6 +1163,27 @@ function renderShelf() {
     );
   }
   mainEl.appendChild(bar);
+
+  if (state.feedbackInbox) {
+    mainEl.appendChild(
+      el("section", { class: "feedback-inbox", "aria-label": "Private reader feedback" }, [
+        el("h3", { style: "margin:0 0 0.4rem", text: `Private Feedback (${state.feedbackInbox.length})` }),
+        state.feedbackInbox.length === 0
+          ? el("p", { class: "meta", text: "No private reader feedback submitted yet." })
+          : el(
+              "ul",
+              { class: "feedback-list" },
+              state.feedbackInbox.map((f) =>
+                el("li", {}, [
+                  el("strong", { text: `${f.title}${f.pageNumber ? ` · Page ${f.pageNumber}` : ""}` }),
+                  f.senderLabel ? el("span", { class: "meta", text: ` — ${f.senderLabel}` }) : null,
+                  el("p", { style: "margin:0.15rem 0 0", text: f.message }),
+                ]),
+              ),
+            ),
+      ]),
+    );
+  }
 
   const searchInput = el("input", {
     type: "search",
@@ -1201,6 +1529,24 @@ function renderReader() {
       text: view.label,
     }),
     el("div", { style: "display:flex;gap:0.4rem;flex-wrap:wrap" }, [
+      data.allowDownload
+        ? el("a", {
+            class: "btn",
+            href: `/api/books/${encodeURIComponent(data.slug)}/download${state.activeShareToken ? `?token=${encodeURIComponent(state.activeShareToken)}` : ""}`,
+            download: `${data.slug}.pagemaster`,
+            text: "Download",
+          })
+        : null,
+      el("button", {
+        class: "btn",
+        type: "button",
+        text: state.feedbackOpen ? "Close Feedback" : "Feedback",
+        onclick: () => {
+          state.feedbackOpen = !state.feedbackOpen;
+          state.feedbackStatus = "";
+          renderReader();
+        },
+      }),
       canSaveBookOffline(state.status)
         ? el("button", {
             class: "btn",
@@ -1219,6 +1565,54 @@ function renderReader() {
     ]),
   ]);
   mainEl.appendChild(toolbar);
+
+  if (state.feedbackOpen) {
+    const msgEl = el("textarea", {
+      rows: "2",
+      maxlength: "1000",
+      placeholder: "Send a private note to the book owner…",
+      "aria-label": "Private feedback message",
+    });
+    const senderEl = el("input", {
+      type: "text",
+      maxlength: "60",
+      placeholder: "Your name (optional)",
+      "aria-label": "Your name",
+    });
+    mainEl.appendChild(
+      el("form", {
+        class: "feedback-form",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const tokenQ = state.activeShareToken ? `?token=${encodeURIComponent(state.activeShareToken)}` : "";
+          const r = await fetch(`/api/books/${encodeURIComponent(data.slug)}/feedback${tokenQ}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: msgEl.value.trim(),
+              senderLabel: senderEl.value.trim(),
+              pageNumber: state.pageIndex > 0 ? state.pageIndex : null,
+            }),
+          });
+          if (!r.ok) {
+            const d = await r.json().catch(() => ({}));
+            state.feedbackStatus = d.error || "Could not send feedback.";
+          } else {
+            state.feedbackStatus = "Sent privately to the book owner. Thank you!";
+            msgEl.value = "";
+          }
+          renderReader();
+        },
+      }, [
+        senderEl,
+        msgEl,
+        el("button", { class: "btn btn-primary", type: "submit", text: "Send privately" }),
+      ]),
+    );
+  }
+  if (state.feedbackStatus) {
+    mainEl.appendChild(el("p", { class: "status-msg", role: "status", text: state.feedbackStatus }));
+  }
 
   if (state.offlineStatus) {
     mainEl.appendChild(el("p", { class: "status-msg", role: "status", text: state.offlineStatus }));
@@ -1468,31 +1862,38 @@ function turnPage(delta) {
   renderReader();
 }
 
-async function openBook(slug) {
-  const res = await fetch(`/api/books/${encodeURIComponent(slug)}`);
+async function openBook(slug, shareToken = "") {
+  const tokenParam = shareToken ? `?token=${encodeURIComponent(shareToken)}` : "";
+  const res = await fetch(`/api/books/${encodeURIComponent(slug)}${tokenParam}`);
   if (res.status === 401) {
     await purgeAllBookCaches();
     renderPinPrompt();
     return;
   }
   if (!res.ok) {
-    state.shelfError = "Could not open book.";
-    renderShelfResults();
+    state.shelfError = res.status === 403 ? "Share link is invalid or revoked." : "Could not open book.";
+    if (state.view !== "shelf") await loadBooksAndRender();
+    else renderShelfResults();
     return;
   }
   const data = await res.json();
   state.activeBook = data;
+  state.activeShareToken = shareToken || "";
   state.pageIndex = 0;
   state.activeAudioSlideIdx = null;
   state.pendingSeek = null;
   state.offlineStatus = "";
+  state.feedbackOpen = false;
+  state.feedbackStatus = "";
   state.view = "reader";
   render();
 }
 
 function render() {
   renderTopbar();
-  if (state.view === "reader" && state.activeBook) renderReader();
+  if (state.view === "landing") renderLandingView();
+  else if (state.view === "download") renderDownloadView();
+  else if (state.view === "reader" && state.activeBook) renderReader();
   else renderShelf();
 }
 
@@ -1543,14 +1944,21 @@ if (typeof document !== "undefined") {
     .then((r) => r.json())
     .then((s) => {
       state.status = s;
+      const hash = typeof window !== "undefined" ? window.location.hash : "";
+      const bookHashMatch = hash.match(/^#book\/([a-z0-9-]+)(?:\?(.*))?$/);
+      if (bookHashMatch) {
+        const params = new URLSearchParams(bookHashMatch[2] || "");
+        return openBook(bookHashMatch[1], params.get("token") || "");
+      }
       const wantsDownload =
         typeof window !== "undefined" &&
-        (window.location.hash === "#download" ||
+        (hash === "#download" ||
           new URLSearchParams(window.location.search).get("view") === "download");
       if (wantsDownload) return openDownloadView();
-      renderTopbar();
-      if (s.authRequired && !s.authenticated) renderPinPrompt();
-      else return loadBooksAndRender();
+      if (hash === "#app" || hash === "#shelf" || s.authenticated) {
+        return loadBooksAndRender();
+      }
+      return openLandingView();
     })
     .catch(() => {
       if (mainEl) {

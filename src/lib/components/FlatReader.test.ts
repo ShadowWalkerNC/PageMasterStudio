@@ -112,6 +112,23 @@ function mountReader(
   return { host, onBack };
 }
 
+function installSpreadMatchMedia(matches = true) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query.includes("min-width") ? matches : false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      onchange: null,
+      dispatchEvent: () => false,
+    }),
+  });
+}
+
 function getNavButtons(host: HTMLElement) {
   const btns = host.querySelectorAll<HTMLButtonElement>(".reader-nav button");
   return { prev: btns[0], counter: btns[1], next: btns[2] };
@@ -580,53 +597,46 @@ describe("FlatReader narration integration", () => {
       writable: true,
       value: undefined,
     });
-    // Tapping a word on a page with no recorded audio reports unavailable device voice honestly.
+    // Without Kokoro/recorded audio, tapping a word never silently falls back to Device Voice.
     const { host: h5 } = mountReader(makePublication(), { initialIndex: 2 });
     await vi.waitFor(() => {
       flushSync();
       expect(h5.querySelector('.quiet-word[data-word-index="0"]')).not.toBeNull();
     });
+    expect(h5.querySelector(".voice-source-pill")?.textContent?.trim()).toBe("No Kokoro audio");
+    expect(h5.textContent).not.toContain("Device Voice");
     (h5.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
-    await vi.waitFor(() => {
-      flushSync();
-      expect(h5.querySelector('[role="alert"]')?.textContent?.toLowerCase()).toContain("unavailable");
-    });
+    flushSync();
+    expect(h5.querySelector(".quiet-word.is-active-word")).toBeNull();
   });
 
-  it("highlights active word on speechSynthesis boundary events and clears on stop", async () => {
+  it("never silently triggers Device Voice playback when recorded Kokoro audio is absent", async () => {
     const speech = installFakeSpeech();
-    const { host } = mountReader(makePublication(), { initialIndex: 2 });
+    const onEdit = vi.fn();
+    const { host } = mountReader(makePublication(), { initialIndex: 2, onEdit });
     await vi.waitFor(() => {
       flushSync();
       expect(host.querySelector('.quiet-word[data-word-index="0"]')).not.toBeNull();
     });
 
-    const readBtn = host.querySelector<HTMLButtonElement>(
-      '.reader-voice-compact button[aria-label="Play with device voice"]',
-    )!;
-    expect(readBtn).not.toBeNull();
-    expect(readBtn.textContent?.trim()).toBe("Play");
-    readBtn.click();
+    expect(host.querySelector('.reader-voice-compact button[aria-label="Play with device voice"]')).toBeNull();
+    expect(host.querySelector(".voice-source-pill")?.textContent?.trim()).toBe("No Kokoro audio");
+    (host.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
     flushSync();
+    expect(speech.speak).not.toHaveBeenCalled();
 
-    expect(speech.speak).toHaveBeenCalledTimes(1);
-    const utter = speech.spoken[0];
-    expect(host.querySelector('.quiet-word[data-word-index="0"]')?.classList.contains("is-active-word")).toBe(true);
-
-    utter.onboundary?.({ charIndex: utter.text.indexOf("river") });
-    flushSync();
-    expect(host.querySelector('.quiet-word[data-word-index="4"]')?.classList.contains("is-active-word")).toBe(true);
-
-    readBtn.click();
-    flushSync();
-    expect(speech.cancel).toHaveBeenCalled();
-    expect(host.querySelector(".quiet-word.is-active-word")).toBeNull();
+    const addBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find(
+      (b) => b.textContent?.trim() === "Add narration",
+    );
+    expect(addBtn).toBeTruthy();
+    addBtn!.click();
+    expect(onEdit).toHaveBeenCalledWith("p2");
   });
 
-  it("enforces mutual exclusion between recorded audio and device voice", async () => {
+  it("keeps recorded Kokoro audio isolated and does not switch to Device Voice when Follow-along is off", async () => {
     const speech = installFakeSpeech();
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
-    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 
     const { host } = mountReader(makePublication(), { initialIndex: 1 });
     await vi.waitFor(() => {
@@ -647,28 +657,15 @@ describe("FlatReader narration integration", () => {
       expect(getPlayBtn().textContent?.trim()).toBe("Pause");
     });
 
-    // Turn off Follow-along so tapping a word explicitly switches to device voice (mutual exclusion).
     const followBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".reader-voice-compact button")).find(
       (b) => b.textContent?.trim() === "Follow-along",
     )!;
     followBtn.click();
     flushSync();
 
-    pauseSpy.mockClear();
     (host.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
     flushSync();
-    expect(pauseSpy).toHaveBeenCalled();
-    expect(speech.speak).toHaveBeenCalledTimes(1);
-    expect(getPlayBtn().textContent?.trim()).toBe("Play");
-
-    speech.cancel.mockClear();
-    getPlayBtn().click();
-    await vi.waitFor(() => {
-      flushSync();
-      expect(speech.cancel).toHaveBeenCalled();
-      expect(host.querySelector(".quiet-word.is-active-word")).toBeNull();
-      expect(playSpy).toHaveBeenCalledTimes(2);
-    });
+    expect(speech.speak).not.toHaveBeenCalled();
   });
 
   it("supports pause without reset and stop with currentTime reset to 0", async () => {
@@ -712,7 +709,7 @@ describe("FlatReader narration integration", () => {
     expect(audio.currentTime).toBe(0);
   });
 
-  it("ignores stale utterance onerror callbacks and stale async page audio loads", async () => {
+  it("ignores stale async page audio loads and does not invoke Device Voice on word tap", async () => {
     const speech = installFakeSpeech();
     let resolvePage1Audio!: (v: string | null) => void;
     mockedApi.readPageAudio.mockImplementationOnce(
@@ -734,13 +731,8 @@ describe("FlatReader narration integration", () => {
 
     (host.querySelector('.quiet-word[data-word-index="0"]') as HTMLElement).click();
     flushSync();
-    (host.querySelector('.quiet-word[data-word-index="2"]') as HTMLElement).click();
-    flushSync();
-    expect(speech.spoken.length).toBe(2);
-    speech.spoken[0].onerror?.();
-    flushSync();
+    expect(speech.spoken.length).toBe(0);
     expect(host.querySelector('[role="alert"]')).toBeNull();
-    expect(host.querySelector('.quiet-word[data-word-index="2"]')?.classList.contains("is-active-word")).toBe(true);
   });
 
   it("displays stale and unverified narration freshness notices", async () => {
@@ -811,6 +803,7 @@ describe("FlatReader narration integration", () => {
   });
 
   it("renders a single shared full-bleed backdrop when facing pages share image_file OR identical image bytes", async () => {
+    installSpreadMatchMedia(true);
     const sharedIdPub = makePublication({
       pages: [
         { ...makePublication().pages[0], id: "sp1", image_file: "spread-01.png", caption: "Left caption" },
@@ -850,6 +843,7 @@ describe("FlatReader narration integration", () => {
   });
 
   it("uses full-bleed per page for picture books with differing images, and keeps calm reflow for chapter/adult books", async () => {
+    installSpreadMatchMedia(true);
     const picPub = makePublication();
     const { host: hPic } = mountReader(picPub, { initialIndex: 1 });
     await vi.waitFor(() => {
@@ -879,6 +873,7 @@ describe("FlatReader narration integration", () => {
   });
 
   it("handles missing art and long text at 140% zoom without broken images or truncated words", async () => {
+    installSpreadMatchMedia(true);
     const noArtPub = makePublication({
       pages: [
         { ...makePublication().pages[0], id: "na1", image_file: null, layout: "art-top" },
@@ -915,7 +910,8 @@ describe("FlatReader narration integration", () => {
     expect(hLong.querySelector(".reader-text-block")?.textContent).toContain("TAIL_MARKER_END");
   });
 
-  it("renders a two-page open-book spread with companion leaf and turns page on companion click", async () => {
+  it("renders a two-page open-book spread, turns full spreads on Next, and persists bookmark resume", async () => {
+    installSpreadMatchMedia(true);
     const pub = makePublication();
     const { host } = mountReader(pub, { initialIndex: 1 });
 
@@ -929,16 +925,25 @@ describe("FlatReader narration integration", () => {
       expect(comp?.querySelector(".quiet-word")).toBeNull();
     });
 
-    (host.querySelector(".quiet-companion-sheet.is-right") as HTMLButtonElement).click();
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Pages 1–2 of 4");
+    // Next turns full spread: (1-2) -> (3-4)
+    getNavButtons(host).next.click();
     flushSync();
-    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 2 of 4");
-    expect(host.querySelector(".quiet-sheet.is-right-leaf")).not.toBeNull();
-    const leftComp = host.querySelector(".quiet-companion-sheet.is-left") as HTMLButtonElement;
-    expect(leftComp.textContent).toContain("velvet");
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Pages 3–4 of 4");
+    expect(getNavButtons(host).next.disabled).toBe(true);
 
-    leftComp.click();
+    // Clicking Prev returns to (1-2)
+    getNavButtons(host).prev.click();
     flushSync();
-    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 1 of 4");
+    expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Pages 1–2 of 4");
+
+    // Reopening from cover resumes saved bookmark with Restart from Cover action
+    const { host: hResume } = mountReader(pub);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hResume.querySelector(".reader-resume-banner")).not.toBeNull();
+    });
+    expect(hResume.querySelector(".reader-resume-banner")?.textContent).toContain("Restart from Cover");
 
     const threePagePub = makePublication({ pages: pub.pages.slice(0, 3) });
     const { host: h3 } = mountReader(threePagePub, { initialIndex: 3 });

@@ -683,14 +683,60 @@
 .quiet-sheet.is-picture-full-bleed.is-contain-plate,
 .quiet-companion-sheet.is-picture-full-bleed.is-contain-plate {
   background: var(--reader-sheet-bg, #fffdf8) !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .quiet-sheet-body,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-body {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: flex-start !important;
+  gap: 0.45rem;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  overflow: hidden !important;
+}
+
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .quiet-plate.is-full-bleed-plate,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-plate.is-full-bleed-plate {
+  position: relative !important;
+  inset: auto !important;
+  flex: 1 1 52% !important;
+  min-height: 0 !important;
+  max-height: 58% !important;
+  height: auto !important;
+  width: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  overflow: hidden !important;
 }
 
 .quiet-sheet.is-picture-full-bleed.is-contain-plate .quiet-plate.is-full-bleed-plate img,
 .quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-plate.is-full-bleed-plate img {
   object-fit: contain !important;
-  object-position: center top;
-  padding: 0.5rem 0.75rem 28%;
+  object-position: center center !important;
+  padding: 0.25rem !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
   box-sizing: border-box;
+}
+
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .reader-text-block,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-prose {
+  flex: 0 1 auto !important;
+  margin: 0 !important;
+  max-height: none !important;
+  overflow: hidden !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  padding: 0.25rem 0.45rem !important;
 }
 
 .quiet-sheet.is-picture-full-bleed .screen-flow,
@@ -737,8 +783,7 @@
   margin: auto 0 0.25rem;
   max-width: 100%;
   max-height: 58%;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden;
   padding: 0.55rem 0.85rem;
   border-radius: 10px;
   background: var(--reader-overlay-bg, rgba(255, 253, 248, 0.9));

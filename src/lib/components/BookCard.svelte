@@ -27,6 +27,8 @@
     onDelete,
   }: Props = $props();
   let menuOpen = $state(false);
+  let openUpward = $state(false);
+  let moreBtnEl = $state<HTMLButtonElement | null>(null);
   let confirmingDelete = $state(false);
   let failedCoverUri = $state<string | null>(null);
   let visibleCover = $derived(coverUri && failedCoverUri !== coverUri ? coverUri : null);
@@ -98,13 +100,19 @@
     {/if}
     <div class="action-menu-wrap">
       <button
+        bind:this={moreBtnEl}
         type="button"
         class="btn btn-secondary btn-compact"
         aria-expanded={menuOpen}
         aria-controls={`book-menu-${book.id}`}
         aria-label={`More actions for ${book.title}`}
         onclick={() => {
-          menuOpen = !menuOpen;
+          const nextOpen = !menuOpen;
+          if (nextOpen && moreBtnEl && typeof window !== "undefined") {
+            const rect = moreBtnEl.getBoundingClientRect();
+            openUpward = window.innerHeight - rect.bottom < 220;
+          }
+          menuOpen = nextOpen;
           if (!menuOpen) confirmingDelete = false;
         }}
         disabled={deleting}
@@ -112,7 +120,12 @@
         More &#9662;
       </button>
       {#if menuOpen}
-        <div id={`book-menu-${book.id}`} class="action-menu-popover" role="menu">
+        <div
+          id={`book-menu-${book.id}`}
+          class="action-menu-popover"
+          class:is-upward={openUpward}
+          role="menu"
+        >
           <button
             type="button"
             class="btn btn-secondary btn-compact"

@@ -34,7 +34,25 @@
     type AudienceMode,
     type DeskTheme,
   } from "../readerSettings";
-  import { parseStoryBlocks } from "../richtext";
+  import {
+    buildPageRenderBlocks,
+    buildReaderSlots,
+    computeSpreadPair,
+    formatReaderPositionLabel,
+    isAtLastStep,
+    nextStepSlot,
+    prevStepSlot,
+    resolveSlotForLocator,
+    type RenderBlock,
+    type ReaderSlot,
+  } from "../readerPagination";
+  import {
+    BOOKMARK_PAGE_KEY,
+    extractBookmarkFromReaderState,
+    loadLocalBookmark,
+    saveLocalBookmark,
+    type BookmarkData,
+  } from "../readerBookmark";
   import { inkCanvasBackingSize } from "../readerCanvasLayout";
   import {
     createNarrationController,
@@ -139,10 +157,20 @@
   });
 
   let headingEl = $state<HTMLHeadingElement | null>(null);
+  let stageCenterEl = $state<HTMLDivElement | null>(null);
   let sheetEl = $state<HTMLDivElement | null>(null);
   let storyRenderEl = $state<HTMLDivElement | null>(null);
-  // initialIndex is intentionally initial-only: later turns report via onIndexChange.
-  let index = $state(untrack(() => clampIndex(initialIndex)));
+  let spreadMode = $state(false);
+  let stageSize = $state<{ width: number; height: number }>({ width: 0, height: 0 });
+  let sliceRangesByPage = $state<Record<string, Array<[number, number]>>>({});
+  let slotIndex = $state(untrack(() => clampIndex(initialIndex)));
+  let bookmarkLoaded = $state(false);
+  let resumeBanner = $state<{
+    mode: "resumed" | "cover-hint";
+    pagePosition: number;
+    pageId: string;
+    wordIndex: number;
+  } | null>(null);
   let readerSettings = $state(untrack(() => loadSettings()));
   let wrapArt = $derived(readerSettings.wrapArt);
   let isKidsMode = $derived(
@@ -157,6 +185,227 @@
   let effectiveScale = $derived(
     Math.round(readerSettings.typeScale * baseAudienceScale * 100) / 100,
   );
+
+  // Track spread viewport (>= 52rem)
+  $effect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 52rem)");
+    const update = () => {
+      spreadMode = mq.matches;
+    };
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  });
+
+  // Measure open-book stage container for true viewport-fit pagination
+  $effect(() => {
+    const el = stageCenterEl;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0 && (w !== stageSize.width || h !== stageSize.height)) {
+        stageSize = { width: w, height: h };
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  let renderBlocksByPage = $derived.by(() => {
+    const map: Record<string, { blocks: RenderBlock[]; wordCount: number }> = {};
+    for (const p of publication.pages) {
+      map[p.id] = buildPageRenderBlocks(p.text);
+    }
+    return map;
+  });
+
+  function renderSliceHtmlForMeasure(blocks: RenderBlock[]): string {
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return blocks
+      .map((b) => {
+        const inner = b.runs
+          .map((r) => {
+            const t = r.parts.map((p) => (p.kind === "word" ? esc(p.word) : esc(p.text))).join("");
+            if (r.kind === "bold") return `<strong>${t}</strong>`;
+            if (r.kind === "italic") return `<em>${t}</em>`;
+            return t;
+          })
+          .join("");
+        return b.type === "heading" ? `<h3 style="margin:0 0 0.55rem;font-size:1.35em;line-height:1.3">${inner}</h3>` : `<p style="margin:0.2rem 0 0.7rem;line-height:1.7">${inner}</p>`;
+      })
+      .join("");
+  }
+
+  function fontSizeRemFor(size: string): number {
+    if (size === "sm") return 0.92;
+    if (size === "lg") return 1.38;
+    return 1.12;
+  }
+
+  // Re-measure exact viewport-fit slice boundaries when viewport, scale, or publication changes
+  $effect(() => {
+    const w = stageSize.width;
+    const h = stageSize.height;
+    const isSpread = spreadMode;
+    const scale = effectiveScale;
+    const kids = isKidsMode;
+    const wrap = wrapArt;
+    const pages = publication.pages;
+    const parsedMap = renderBlocksByPage;
+    if (!(w > 160 && h > 140) || typeof document === "undefined") {
+      return;
+    }
+
+    const leafW = isSpread ? Math.floor(w / 2) : w;
+    const padX = isSpread ? 56 : 36;
+    const leafTextW = Math.max(120, leafW - padX);
+    const leafInnerH = Math.max(140, h - 54);
+
+    const probe = document.createElement("div");
+    probe.setAttribute("aria-hidden", "true");
+    probe.style.position = "fixed";
+    probe.style.visibility = "hidden";
+    probe.style.pointerEvents = "none";
+    probe.style.left = "-99999px";
+    probe.style.top = "0";
+    probe.style.width = `${leafTextW}px`;
+    probe.style.boxSizing = "border-box";
+    probe.style.fontFamily = 'Georgia, "Times New Roman", serif';
+    probe.style.lineHeight = "1.7";
+    probe.style.overflowWrap = "anywhere";
+    probe.style.padding = "0";
+    probe.style.margin = "0";
+    document.body.appendChild(probe);
+
+    const nextRanges: Record<string, Array<[number, number]>> = {};
+    try {
+      for (const p of pages) {
+        const parsed = parsedMap[p.id];
+        if (!parsed || parsed.wordCount === 0) {
+          nextRanges[p.id] = [[0, 0]];
+          continue;
+        }
+        const remPx = 16;
+        probe.style.fontSize = `${(fontSizeRemFor(p.font_size) * scale * remPx).toFixed(2)}px`;
+        const hasArt = Boolean(p.image_file && p.layout !== "text-only");
+        const isFull = hasArt && (p.layout === "full-bleed" || (kids && !wrap));
+        const firstBudget = hasArt
+          ? isFull
+            ? Math.max(96, Math.floor(leafInnerH * 0.40))
+            : Math.max(100, Math.floor(leafInnerH * 0.36))
+          : Math.max(130, Math.floor(leafInnerH * 0.86));
+        const contBudget = Math.max(130, Math.floor(leafInnerH * 0.86));
+
+        const ranges: Array<[number, number]> = [];
+        let start = 0;
+        let safety = 0;
+        while (start < parsed.wordCount && safety < 64) {
+          safety += 1;
+          const budget = ranges.length === 0 ? firstBudget : contBudget;
+          const remaining = parsed.wordCount - start;
+          // Fast-path: check if entire remaining text fits
+          probe.innerHTML = renderSliceHtmlForMeasure(
+            parsed.blocks.length === 1 && start === 0
+              ? parsed.blocks
+              : (() => {
+                  const sBlocks: RenderBlock[] = [];
+                  for (const b of parsed.blocks) {
+                    const runs = [];
+                    for (const r of b.runs) {
+                      const parts = r.parts.filter((pt) => pt.kind !== "word" || (pt.index >= start && pt.index < parsed.wordCount));
+                      if (parts.some((pt) => pt.kind === "word")) runs.push({ kind: r.kind, parts });
+                    }
+                    if (runs.length > 0) sBlocks.push({ type: b.type, runs });
+                  }
+                  return sBlocks;
+                })(),
+          );
+          if (probe.scrollHeight <= budget) {
+            ranges.push([start, parsed.wordCount]);
+            break;
+          }
+          // Binary search largest word count fitting budget
+          let lo = 1;
+          let hi = remaining;
+          let best = 1;
+          while (lo <= hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            const end = start + mid;
+            const candidateBlocks: RenderBlock[] = [];
+            for (const b of parsed.blocks) {
+              const runs = [];
+              for (const r of b.runs) {
+                let started = false;
+                const parts = [];
+                for (const pt of r.parts) {
+                  if (pt.kind === "word") {
+                    if (pt.index >= start && pt.index < end) {
+                      parts.push(pt);
+                      started = true;
+                    }
+                  } else if (started) {
+                    parts.push(pt);
+                  }
+                }
+                while (parts.length > 0 && parts[parts.length - 1].kind !== "word") parts.pop();
+                if (parts.length > 0) runs.push({ kind: r.kind, parts });
+              }
+              if (runs.length > 0) candidateBlocks.push({ type: b.type, runs });
+            }
+            probe.innerHTML = renderSliceHtmlForMeasure(candidateBlocks);
+            if (probe.scrollHeight <= budget) {
+              best = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          ranges.push([start, start + best]);
+          start += best;
+        }
+        nextRanges[p.id] = ranges;
+      }
+    } finally {
+      probe.remove();
+    }
+
+    const prevKey = JSON.stringify(sliceRangesByPage);
+    const nextKey = JSON.stringify(nextRanges);
+    if (prevKey !== nextKey) {
+      const curSlot = slots[slotIndex];
+      sliceRangesByPage = nextRanges;
+      if (curSlot && curSlot.kind === "page-slice") {
+        const nextSlots = buildReaderSlots(pages, parsedMap, nextRanges);
+        slotIndex = resolveSlotForLocator(nextSlots, {
+          pageId: curSlot.pageId,
+          pagePosition: curSlot.pageIndex,
+          wordIndex: curSlot.startWordIndex,
+        });
+      }
+    }
+  });
+
+  let slots = $derived(
+    buildReaderSlots(publication.pages, renderBlocksByPage, sliceRangesByPage),
+  );
+  let maxSlot = $derived(Math.max(0, slots.length - 1));
+  let safeSlotIndex = $derived(Math.min(Math.max(0, slotIndex), maxSlot));
+  let spreadPair = $derived(computeSpreadPair(safeSlotIndex, maxSlot, spreadMode));
+  let activeSlot = $derived<ReaderSlot>(slots[safeSlotIndex] ?? slots[0]);
+  let leftSlot = $derived<ReaderSlot>(slots[spreadPair.leftSlot] ?? slots[0]);
+  let rightSlot = $derived<ReaderSlot | null>(
+    spreadPair.rightSlot !== null ? (slots[spreadPair.rightSlot] ?? null) : null,
+  );
+  let index = $derived(activeSlot.pageIndex);
+  let positionLabel = $derived(
+    formatReaderPositionLabel(slots, safeSlotIndex, publication.pages.length, spreadMode),
+  );
+  let atLastStep = $derived(isAtLastStep(safeSlotIndex, maxSlot, spreadMode));
 
   let annotating = $state(false);
   let inkStrokes = $state<InkStrokes>([]);
@@ -192,9 +441,23 @@
     });
   }
 
-  function setIndex(nextIdx: number, preservePendingAutoPlay = false) {
-    const clamped = clampIndex(nextIdx);
-    if (clamped === index) return;
+  function saveBookmarkNow(targetSlot: ReaderSlot) {
+    const bm: BookmarkData = {
+      version: 1,
+      pageId: targetSlot.pageId,
+      pagePosition: targetSlot.pageIndex,
+      wordIndex: targetSlot.startWordIndex,
+      updatedAt: Date.now(),
+    };
+    saveLocalBookmark(publication.id, bm);
+    void saveReaderState(publication.id, BOOKMARK_PAGE_KEY, JSON.stringify(bm), "[]").catch(() => {
+      // Keep localStorage fallback in test/restricted environments.
+    });
+  }
+
+  function setSlot(nextSlotIdx: number, preservePendingAutoPlay = false, userAction = true) {
+    const clamped = Math.min(Math.max(0, nextSlotIdx), maxSlot);
+    if (clamped === slotIndex) return;
     flushPendingReaderState();
     if (!preservePendingAutoPlay) {
       pendingAutoPlay = false;
@@ -202,8 +465,15 @@
     narrationCtrl.stopAll();
     audioCurrentTime = 0;
     audioDuration = 0;
-    index = clamped;
-    onIndexChange?.(clamped);
+    slotIndex = clamped;
+    const targetSlot = slots[clamped] ?? slots[0];
+    if (userAction && resumeBanner?.mode === "resumed") {
+      resumeBanner = null;
+    }
+    if (bookmarkLoaded || userAction) {
+      saveBookmarkNow(targetSlot);
+    }
+    onIndexChange?.(targetSlot.pageIndex);
     void tick().then(() => {
       if (flow) {
         flow.scrollLeft = 0;
@@ -211,6 +481,12 @@
       }
       measureFlow();
     });
+  }
+
+  function setIndex(nextIdx: number, preservePendingAutoPlay = false) {
+    const clamped = clampIndex(nextIdx);
+    const targetSlot = resolveSlotForLocator(slots, { pagePosition: clamped, wordIndex: 0 });
+    setSlot(targetSlot, preservePendingAutoPlay, true);
   }
 
   let coverUri = $state<string | null>(null);
@@ -415,27 +691,30 @@
   let currentStroke: InkPoint[] | null = null;
 
   let pageCount = $derived(publication.pages.length);
-  let isCover = $derived(index === 0);
-  let current = $derived(index > 0 ? (publication.pages[index - 1] ?? null) : null);
-  let blocks = $derived(current ? parseStoryBlocks(current.text) : []);
-  let isLeftLeaf = $derived(!isCover && index % 2 === 1);
-  let companionIndex = $derived.by((): number | null => {
-    if (isCover) return null;
-    if (isLeftLeaf) return index < pageCount ? index + 1 : null;
-    return index > 1 ? index - 1 : null;
+  let isCover = $derived(activeSlot.kind === "cover");
+  let current = $derived(activeSlot.kind === "page-slice" ? activeSlot.page : null);
+  let blocks = $derived(current ? renderBlocksByPage[current.id]?.blocks ?? [] : []);
+  let isLeftLeaf = $derived(!isCover && spreadPair.leftSlot === safeSlotIndex);
+  let companionSlot = $derived.by((): ReaderSlot | null => {
+    if (isCover || !spreadMode) return null;
+    if (spreadPair.leftSlot === safeSlotIndex) return rightSlot;
+    return leftSlot;
   });
-  let companionPage = $derived(
-    companionIndex !== null ? (publication.pages[companionIndex - 1] ?? null) : null,
-  );
-  let companionBlocks = $derived(companionPage ? parseStoryBlocks(companionPage.text) : []);
+  let companionIndex = $derived(companionSlot ? companionSlot.pageIndex : null);
+  let companionPage = $derived(companionSlot?.page ?? null);
+  let companionBlocks = $derived(companionSlot?.blocks ?? []);
   let companionHasArt = $derived(
-    !!companionPage?.image_file && companionPage.layout !== "text-only",
+    Boolean(companionSlot?.showArt && companionPage?.image_file && companionPage.layout !== "text-only"),
   );
   let pageId = $derived(isCover ? COVER_PAGE_ID : (current?.id ?? COVER_PAGE_ID));
-  let pageWords = $derived(collectPageWords(blocks));
-  let plainText = $derived(
-    blocks.map((b) => b.runs.map((r) => r.text).join("")).join(" "),
+  let pageWords = $derived(
+    current
+      ? activeSlot.blocks.flatMap((b) =>
+          b.runs.flatMap((r) => r.parts.filter((p) => p.kind === "word").map((p) => p.word)),
+        )
+      : [],
   );
+  let plainText = $derived(pageWords.join(" "));
   let wordCount = $derived(countWords(plainText));
   let sentenceCount = $derived(countSentences(plainText));
   let avgWords = $derived(
@@ -443,10 +722,11 @@
   );
   let notesKey = $derived(`pagemaster.notes.v1.${publication.id}.${pageId}`);
   let hasPageArt = $derived(
-    !isCover && !!current?.image_file && current.layout !== "text-only",
+    !isCover && activeSlot.showArt && !!current?.image_file && current.layout !== "text-only",
   );
   let isSharedSpreadArt = $derived.by(() => {
-    if (isCover || !current || !companionPage) return false;
+    if (isCover || !current || !companionPage || !activeSlot.showArt || !companionSlot?.showArt) return false;
+    if (current.id === companionPage.id) return false;
     if (current.layout === "text-only" || companionPage.layout === "text-only") return false;
     const sameFilename =
       !!current.image_file &&
@@ -465,6 +745,7 @@
   let activeFullBleed = $derived(
     !isCover &&
       !isSharedSpreadArt &&
+      activeSlot.showArt &&
       imageUri !== null &&
       current !== null &&
       current.layout !== "text-only" &&
@@ -473,6 +754,7 @@
   let companionFullBleed = $derived(
     !isCover &&
       !isSharedSpreadArt &&
+      Boolean(companionSlot?.showArt) &&
       companionImageUri !== null &&
       companionPage !== null &&
       companionPage.layout !== "text-only" &&
@@ -489,10 +771,7 @@
   let hasRecorded = $derived(!isCover && !!current?.audio_file);
   let hasRecordedAudio = $derived(!isCover && Boolean(narration.audioUri));
   let voiceSourceLabel = $derived.by(() => {
-    if (isCover || !current) return "";
-    if (!hasRecordedAudio) {
-      return pageWords.length > 0 ? "Device Voice" : "";
-    }
+    if (isCover || !current || !hasRecordedAudio) return "";
     const statusRow = narrationStatusMap[current.id];
     const hasExactTimings = narration.timingMode === "exact";
     const isKokoro =
@@ -541,31 +820,16 @@
     }
   });
 
-  interface RenderRun {
-    kind: "plain" | "bold" | "italic";
-    parts: RunPart[];
-  }
-  interface RenderBlock {
-    type: "heading" | "paragraph";
-    runs: RenderRun[];
-  }
-  let renderBlocks = $derived.by((): RenderBlock[] => {
-    let next = 0;
-    return blocks.map((b) => ({
-      type: b.type,
-      runs: b.runs.map((r) => {
-        const parts = splitRunPreservingSpaces(r.text, next);
-        for (const p of parts) {
-          if (p.kind === "word") next += 1;
-        }
-        return { kind: r.kind, parts };
-      }),
-    }));
-  });
+  let renderBlocks = $derived<RenderBlock[]>(activeSlot.blocks);
 
   $effect(() => {
     void publication.id;
-    index = untrack(() => clampIndex(initialIndex));
+    slotIndex = untrack(() =>
+      resolveSlotForLocator(slots, { pagePosition: clampIndex(initialIndex), wordIndex: 0 }),
+    );
+    sliceRangesByPage = {};
+    bookmarkLoaded = false;
+    resumeBanner = null;
     notesOpen = false;
     menuOpen = false;
     markersOpen = false;
@@ -776,9 +1040,37 @@
           next[r.page_key] = { note_text: r.note_text, ink_json: r.ink_json };
         }
         pageStateMap = next;
+        const bm = extractBookmarkFromReaderState(rows) ?? loadLocalBookmark(bookId);
+        if (initialIndex === 0 && bm && bm.pagePosition >= 1 && bm.pageId !== "cover") {
+          const targetSlot = resolveSlotForLocator(slots, bm);
+          if (targetSlot > 0) {
+            slotIndex = targetSlot;
+            resumeBanner = {
+              mode: "resumed",
+              pagePosition: bm.pagePosition,
+              pageId: bm.pageId,
+              wordIndex: bm.wordIndex,
+            };
+          }
+        }
+        bookmarkLoaded = true;
       })
       .catch(() => {
-        // Non-fatal fallback to localStorage if backend state cannot be read.
+        if (!active) return;
+        const bm = loadLocalBookmark(bookId);
+        if (initialIndex === 0 && bm && bm.pagePosition >= 1 && bm.pageId !== "cover") {
+          const targetSlot = resolveSlotForLocator(slots, bm);
+          if (targetSlot > 0) {
+            slotIndex = targetSlot;
+            resumeBanner = {
+              mode: "resumed",
+              pagePosition: bm.pagePosition,
+              pageId: bm.pageId,
+              wordIndex: bm.wordIndex,
+            };
+          }
+        }
+        bookmarkLoaded = true;
       });
     return () => {
       active = false;
@@ -848,9 +1140,7 @@
     pendingAutoPlay = false;
     if (followAlong && narration.audioUri && audioEl && currentFreshness !== "stale") {
       void narrationCtrl.seekToWord(wordIndex, audioEl.duration);
-      return;
     }
-    narrationCtrl.speakFromWord(wordIndex);
   }
 
   function handleStoryClick(event: MouseEvent) {
@@ -1110,16 +1400,16 @@
   }
 
   function prev() {
-    if (index > 0) {
+    if (safeSlotIndex > 0) {
       stopAudio();
-      setIndex(index - 1);
+      setSlot(prevStepSlot(safeSlotIndex, spreadMode));
     }
   }
 
   function next() {
-    if (index < pageCount) {
+    if (!atLastStep) {
       stopAudio();
-      setIndex(index + 1);
+      setSlot(nextStepSlot(safeSlotIndex, maxSlot, spreadMode));
     }
   }
 
@@ -1459,6 +1749,60 @@
     </div>
   {/if}
 
+  {#if !controlsHidden && resumeBanner}
+    <div class="reader-resume-banner" role="status" aria-live="polite">
+      {#if resumeBanner.mode === "resumed"}
+        <span>Resumed at Page {resumeBanner.pagePosition} of {pageCount}.</span>
+        <span class="reader-resume-actions">
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            onclick={() => {
+              const saved = resumeBanner;
+              if (!saved) return;
+              stopAudio();
+              setSlot(0, false, true);
+              resumeBanner = { ...saved, mode: "cover-hint" };
+            }}
+          >
+            Restart from Cover
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            onclick={() => (resumeBanner = null)}
+          >
+            Dismiss
+          </button>
+        </span>
+      {:else}
+        <span>Saved spot: Page {resumeBanner.pagePosition} of {pageCount}.</span>
+        <span class="reader-resume-actions">
+          <button
+            type="button"
+            class="btn btn-primary btn-compact"
+            onclick={() => {
+              const saved = resumeBanner;
+              if (!saved) return;
+              stopAudio();
+              setSlot(resolveSlotForLocator(slots, saved), false, true);
+              resumeBanner = null;
+            }}
+          >
+            Resume Page {resumeBanner.pagePosition}
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-compact"
+            onclick={() => (resumeBanner = null)}
+          >
+            Dismiss
+          </button>
+        </span>
+      {/if}
+    </div>
+  {/if}
+
   {#if !isCover && narration.errorMessage}
     <p class="reader-audio-error" role="alert">{narration.errorMessage}</p>
   {/if}
@@ -1476,16 +1820,16 @@
         <button
           type="button"
           class="reader-edge-turn is-prev"
-          aria-label="Previous page"
+          aria-label={spreadMode ? "Previous spread" : "Previous page"}
           aria-hidden={annotating ? "true" : undefined}
           tabindex={annotating ? -1 : undefined}
           onclick={prev}
-          disabled={annotating || index === 0}
+          disabled={annotating || safeSlotIndex === 0}
         >
           <span aria-hidden="true">&lsaquo;</span>
         </button>
 
-        <div class="quiet-stage-center">
+        <div class="quiet-stage-center" bind:this={stageCenterEl}>
           {#if isCover}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions: edge-click page turns supplement explicit arrow buttons and keyboard navigation -->
             <div
@@ -1564,7 +1908,7 @@
                       onpointerup={endInkStroke}
                       onpointercancel={endInkStroke}
                     ></canvas>
-                    {#if imageUri && current.layout !== "text-only" && !isSharedSpreadArt}
+                    {#if imageUri && current.layout !== "text-only" && activeSlot.showArt && !isSharedSpreadArt}
                       <figure class="reader-art quiet-plate" class:is-full-bleed-plate={activeFullBleed}>
                         <img
                           src={imageUri}
@@ -1658,11 +2002,11 @@
                   class:is-shared-spread-leaf={isSharedSpreadArt && sharedSpreadArtUri !== null}
                   class:wrap-art={wrapArt && companionHasArt && !isSharedSpreadArt && companionBlocks.length > 0 && companionPage.layout !== "full-bleed"}
                   disabled={annotating}
-                  onclick={() => goToPage(companionIndex)}
-                  aria-label={`Turn to page ${companionIndex} of ${pageCount}`}
+                  onclick={() => companionSlot && setSlot(companionSlot.slotIndex)}
+                  aria-label={`Focus page ${companionIndex} of ${pageCount}`}
                 >
                   <span class="quiet-companion-body">
-                    {#if companionImageUri && companionPage.layout !== "text-only" && !isSharedSpreadArt}
+                    {#if companionImageUri && companionPage.layout !== "text-only" && companionSlot?.showArt && !isSharedSpreadArt}
                       <span class="quiet-companion-plate" class:is-full-bleed-plate={companionFullBleed}>
                         <img
                           src={companionImageUri}
@@ -1679,13 +2023,13 @@
                           {#if block.type === "heading"}
                             <span class="quiet-companion-heading">
                               {#each block.runs as run, ri (ri)}
-                                {#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}
+                                {#if run.kind === "bold"}<strong>{#each run.parts as part}{#if part.kind === "word"}{part.word}{:else}{part.text}{/if}{/each}</strong>{:else if run.kind === "italic"}<em>{#each run.parts as part}{#if part.kind === "word"}{part.word}{:else}{part.text}{/if}{/each}</em>{:else}{#each run.parts as part}{#if part.kind === "word"}{part.word}{:else}{part.text}{/if}{/each}{/if}
                               {/each}
                             </span>
                           {:else}
                             <span class="quiet-companion-p">
                               {#each block.runs as run, ri (ri)}
-                                {#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}
+                                {#if run.kind === "bold"}<strong>{#each run.parts as part}{#if part.kind === "word"}{part.word}{:else}{part.text}{/if}{/each}</strong>{:else if run.kind === "italic"}<em>{#each run.parts as part}{#if part.kind === "word"}{part.word}{:else}{part.text}{/if}{/each}</em>{:else}{#each run.parts as part}{#if part.kind === "word"}{part.word}{:else}{part.text}{/if}{/each}{/if}
                               {/each}
                             </span>
                           {/if}
@@ -1738,11 +2082,11 @@
         <button
           type="button"
           class="reader-edge-turn is-next"
-          aria-label="Next page"
+          aria-label={spreadMode ? "Next spread" : "Next page"}
           aria-hidden={annotating ? "true" : undefined}
           tabindex={annotating ? -1 : undefined}
           onclick={next}
-          disabled={annotating || index === pageCount}
+          disabled={annotating || atLastStep}
         >
           <span aria-hidden="true">&rsaquo;</span>
         </button>
@@ -1817,8 +2161,8 @@
             type="button"
             class="btn btn-secondary btn-compact"
             onclick={prev}
-            disabled={index === 0}
-            title="Previous page"
+            disabled={safeSlotIndex === 0}
+            title={spreadMode ? "Previous spread" : "Previous page"}
           >
             &larr; Prev
           </button>
@@ -1829,14 +2173,14 @@
             aria-label="Jump to page"
             onclick={() => (markersOpen = !markersOpen)}
           >
-            {index === 0 ? "Cover" : `Page ${index} of ${pageCount}`}
+            {positionLabel}
           </button>
           <button
             type="button"
             class="btn btn-secondary btn-compact"
             onclick={next}
-            title="Next page"
-            disabled={index === pageCount}
+            title={spreadMode ? "Next spread" : "Next page"}
+            disabled={atLastStep}
           >
             Next &rarr;
           </button>
@@ -1866,6 +2210,7 @@
             }}
             onToggleFollowAlong={() => (followAlong = !followAlong)}
             onToggleAutoAdvance={() => (autoAdvance = !autoAdvance)}
+            onOpenNarration={onEdit ? () => { stopAllNarration(); onEdit(current?.id ?? null); } : undefined}
           />
         {/if}
       </footer>

@@ -1263,7 +1263,7 @@ it("distinguishes pending local Kokoro voice discovery from an error and recover
   mockedApi.listOfflineVoices.mockResolvedValueOnce([
     {name:"kokoro:af_heart",culture:"en-US",gender:"Female",engine:"kokoro-local",label:"Kokoro · Heart (Warm Female)"},
   ]);
-  Array.from(panel.querySelectorAll("button")).find(b=>b.textContent?.trim()==="Retry voices")!.click();flushSync();
+  Array.from(panel.querySelectorAll("button")).find(b=>b.textContent?.trim()==="Retry Kokoro Check")!.click();flushSync();
   await vi.waitFor(()=>{flushSync();expect(panel.querySelector('select[aria-label="Offline voice"]')).not.toBeNull();});
   expect((panel.querySelector('select[aria-label="Offline voice"]') as HTMLSelectElement).value).toBe("kokoro:af_heart");
   expect(panel.textContent).toContain("Generate Voice");
@@ -1276,7 +1276,7 @@ it("uses no-voice wording only after an explicitly empty discovery result",async
   host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();flushSync();
   const panel=host.querySelector("#builder-panel-narration")!;
   await vi.waitFor(()=>{flushSync();expect(panel.textContent).toContain("No approved local Kokoro voices");});
-  expect(panel.textContent).toContain("Retry voices");
+  expect(panel.textContent).toContain("Retry Kokoro Check");
   expect(panel.querySelector('select[aria-label="Offline voice"]')).toBeNull();
 });
 
@@ -1545,6 +1545,7 @@ it("keeps compact top bar <= 5 buttons, provides Menu actions, visual layout thu
     "Import Story & Art",
     "Import EPUB",
     "Cover & Settings",
+    "Personalize Local Copy…",
     "Export PDF",
     "Export EPUB",
     "Backup",

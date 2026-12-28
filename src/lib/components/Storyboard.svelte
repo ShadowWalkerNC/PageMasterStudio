@@ -5,6 +5,7 @@
   import {
     addPage,
     confirmClose,
+    createBook,
     deletePage,
     estimateIllustrationJob,
     exportBackup,
@@ -77,6 +78,10 @@
     type UpdateBookErrors,
   } from "../validation";
   import { parseStoryBlocks } from "../richtext";
+  import {
+    buildPersonalizedEditionPlan,
+    extractTemplateSlots,
+  } from "../personalize";
   import EpubImportModal from "./EpubImportModal.svelte";
   import GuidedIntakeModal from "./GuidedIntakeModal.svelte";
   import PdfPreflightModal from "./PdfPreflightModal.svelte";
@@ -196,6 +201,14 @@
   let recordChunks: Blob[] = [];
   let recordTimer: ReturnType<typeof setInterval> | null = null;
   let recordAborted = false;
+  let coverPreviewMode = $state<"front" | "wrap">("wrap");
+  let showSafeZones = $state(true);
+  let showPersonalizeModal = $state(false);
+  let personalizeTitle = $state("");
+  let personalizeDedication = $state("");
+  let personalizeValues = $state<Record<string, string>>({});
+  let personalizeBusy = $state(false);
+  let personalizeError = $state<string | null>(null);
   let formatState = $state<FormatState>({ bold: false, italic: false, heading: false });
   let historyState = $state<HistoryState>({ canUndo: false, canRedo: false });
 
@@ -1708,6 +1721,28 @@
                 >
                   Cover &amp; Settings
                 </button>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-compact"
+                  role="menuitem"
+                  onclick={() => {
+                    menuOpen = false;
+                    guardNavigation(() => {
+                      if (!loaded) return;
+                      const slots = extractTemplateSlots(loaded.book, loaded.pages);
+                      const vals: Record<string, string> = {};
+                      for (const k of slots) vals[k] = "";
+                      personalizeValues = vals;
+                      personalizeTitle = `${loaded.book.title} (Gift Copy)`;
+                      personalizeDedication = loaded.book.dedication || "";
+                      personalizeError = null;
+                      showPersonalizeModal = true;
+                    });
+                  }}
+                  disabled={busy || exporting !== null || coverBusy}
+                >
+                  Personalize Local Copy…
+                </button>
               {/if}
               <button
                 type="button"
@@ -2622,12 +2657,13 @@
                   ? voiceDiscoveryError
                   : `${voiceDiscoveryError} Record, Import Audio, and existing playback remain available.`
                 : "Local Kokoro voice-over is unavailable. Record, Import Audio, and existing playback remain available."}
+              Run <code>kokoro-setup\Setup-Kokoro-Local.cmd</code> to install and verify local Kokoro (Heart, Sarah, Michael).
             </span>
           {:else if voiceDiscovery === "empty"}
-            <span class="narration-hint narration-stale-alert" role="alert">No approved local Kokoro voices (Heart, Sarah, Michael) found. Legacy Windows generation is disabled; use Record or Import Audio.</span>
+            <span class="narration-hint narration-stale-alert" role="alert">No approved local Kokoro voices (Heart, Sarah, Michael) found. Legacy Windows generation is disabled; run <code>kokoro-setup\Setup-Kokoro-Local.cmd</code> or use Record / Import Audio.</span>
           {/if}
           {#if voiceDiscovery === "error" || voiceDiscovery === "empty"}
-            <button type="button" class="btn btn-secondary btn-compact" disabled={busy || audioBusy || isRecording} onclick={() => voiceDiscoveryAttempt += 1}>Retry voices</button>
+            <button type="button" class="btn btn-secondary btn-compact" disabled={busy || audioBusy || isRecording} onclick={() => voiceDiscoveryAttempt += 1}>Retry Kokoro Check</button>
           {/if}
         {/if}
         {#if audioUri}
@@ -2971,23 +3007,95 @@
           </div>
 
           <div class="cover-modal-art">
-            <div
-              class="cover-preview-card"
-              style={`--cover-color: ${bookCoverColor}; --trim-aspect: ${trimAspectRatio(bookTrim)}`}
-            >
-              <div class="cover-preview-band" aria-hidden="true"></div>
-              {#if coverUri}
-                <img
-                  src={coverUri}
-                  alt={bookCoverAlt || `${bookTitle || loaded.book.title} cover`}
-                />
-              {:else}
-                <div class="cover-cloth-preview">
-                  <span class="cover-cloth-title">{bookTitle || loaded.book.title}</span>
-                  <span class="cover-cloth-author">by {bookAuthor || loaded.book.author}</span>
-                </div>
-              {/if}
+            <div class="cover-preview-controls" role="group" aria-label="Cover preview mode">
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact"
+                class:is-pressed={coverPreviewMode === "front"}
+                aria-pressed={coverPreviewMode === "front"}
+                onclick={() => (coverPreviewMode = "front")}
+              >
+                Front
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact"
+                class:is-pressed={coverPreviewMode === "wrap"}
+                aria-pressed={coverPreviewMode === "wrap"}
+                onclick={() => (coverPreviewMode = "wrap")}
+              >
+                Full Wrap
+              </button>
+              <label class="cover-safe-toggle">
+                <input type="checkbox" bind:checked={showSafeZones} />
+                Bleed &amp; safe zones
+              </label>
             </div>
+
+            {#if coverPreviewMode === "wrap"}
+              {@const spinePx = Math.max(22, Math.min(44, Math.round(14 + (loaded.pages.length || 4) * 0.45)))}
+              <div
+                class="cover-wrap-preview"
+                class:show-safe-zones={showSafeZones}
+                style={`--cover-color: ${bookCoverColor}; --trim-aspect: ${trimAspectRatio(bookTrim)}; --spine-width: ${spinePx}px`}
+                aria-label="Full wraparound cover preview: back, spine, and front"
+              >
+                <div class="cover-wrap-guides" aria-hidden="true">
+                  <div class="cover-wrap-bleed"></div>
+                </div>
+                <div class="cover-wrap-back">
+                  <span class="cover-wrap-kicker">Back Cover</span>
+                  <span class="cover-wrap-back-age">{ageBandLabel(bookAgeBand)}</span>
+                  {#if bookCredits.trim()}
+                    <p class="cover-wrap-credits">{bookCredits.trim()}</p>
+                  {:else}
+                    <p class="cover-wrap-credits is-muted">Neutral fallback back cover (no artwork generated).</p>
+                  {/if}
+                  <div class="cover-barcode-safe" aria-label="Barcode safe area">Barcode area</div>
+                </div>
+                <div class="cover-wrap-spine" aria-label="Book spine">
+                  <span class="cover-wrap-spine-text">{bookTitle || loaded.book.title}</span>
+                </div>
+                <div class="cover-wrap-front">
+                  {#if coverUri}
+                    <img
+                      src={coverUri}
+                      alt={bookCoverAlt || `${bookTitle || loaded.book.title} cover`}
+                    />
+                  {:else}
+                    <div class="cover-cloth-preview">
+                      <span class="cover-cloth-title">{bookTitle || loaded.book.title}</span>
+                      <span class="cover-cloth-author">by {bookAuthor || loaded.book.author}</span>
+                    </div>
+                  {/if}
+                </div>
+              </div>
+              {#if showSafeZones}
+                <p class="cover-safe-legend">Red dashed: 0.125&quot; bleed &middot; Solid: trim &middot; Green dashed: 0.25&quot; safe zone</p>
+              {/if}
+            {:else}
+              <div
+                class="cover-preview-card"
+                class:show-safe-zones={showSafeZones}
+                style={`--cover-color: ${bookCoverColor}; --trim-aspect: ${trimAspectRatio(bookTrim)}`}
+              >
+                <div class="cover-preview-band" aria-hidden="true"></div>
+                {#if coverUri}
+                  <img
+                    src={coverUri}
+                    alt={bookCoverAlt || `${bookTitle || loaded.book.title} cover`}
+                  />
+                {:else}
+                  <div class="cover-cloth-preview">
+                    <span class="cover-cloth-title">{bookTitle || loaded.book.title}</span>
+                    <span class="cover-cloth-author">by {bookAuthor || loaded.book.author}</span>
+                  </div>
+                {/if}
+              </div>
+              {#if showSafeZones}
+                <p class="cover-safe-legend">Red dashed: 0.125&quot; bleed &middot; Solid: trim &middot; Green dashed: 0.25&quot; safe zone</p>
+              {/if}
+            {/if}
 
             <div class="form-actions">
               <button
@@ -3109,6 +3217,120 @@
           </button>
         </div>
       </form>
+    </div>
+  </dialog>
+{/if}
+
+{#if showPersonalizeModal && loaded}
+  {@const slotKeys = extractTemplateSlots(loaded.book, loaded.pages)}
+  <dialog open class="bundle-modal-dialog" aria-labelledby="personalize-heading">
+    <div class="cover-modal-card">
+      <header class="cover-modal-head">
+        <h2 id="personalize-heading">Personalize Private Local Copy</h2>
+        <button
+          type="button"
+          class="btn btn-secondary btn-compact"
+          onclick={() => (showPersonalizeModal = false)}
+          disabled={personalizeBusy}
+        >
+          Close
+        </button>
+      </header>
+      <p class="narration-hint">
+        Private local gift copy &middot; stays on this PC &middot; never uploaded. Replaces only explicit
+        <code>&#123;&#123;SLOT&#125;&#125;</code> placeholders and leaves all other prose verbatim. The master template book is never modified.
+      </p>
+      {#if personalizeError}
+        <p class="error" role="alert">{personalizeError}</p>
+      {/if}
+      <div class="field">
+        <label for="personalize-title">New edition title</label>
+        <input id="personalize-title" type="text" maxlength={120} bind:value={personalizeTitle} disabled={personalizeBusy} />
+      </div>
+      {#each slotKeys as slotKey (slotKey)}
+        <div class="field">
+          <label for={`slot-${slotKey}`}>&#123;&#123;{slotKey}&#125;&#125;</label>
+          <input
+            id={`slot-${slotKey}`}
+            type="text"
+            maxlength={80}
+            value={personalizeValues[slotKey] ?? ""}
+            oninput={(e) => {
+              personalizeValues = { ...personalizeValues, [slotKey]: e.currentTarget.value };
+            }}
+            disabled={personalizeBusy}
+            placeholder={`Value for ${slotKey}`}
+          />
+        </div>
+      {/each}
+      <div class="field">
+        <label for="personalize-dedication">Dedication (optional)</label>
+        <textarea id="personalize-dedication" class="quiet-notes-input" rows="2" bind:value={personalizeDedication} disabled={personalizeBusy}></textarea>
+      </div>
+      <div class="cover-modal-footer">
+        <button type="button" class="btn btn-secondary" onclick={() => (showPersonalizeModal = false)} disabled={personalizeBusy}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={personalizeBusy || !personalizeTitle.trim()}
+          onclick={async () => {
+            if (!loaded || personalizeBusy) return;
+            personalizeBusy = true;
+            personalizeError = null;
+            try {
+              const plan = buildPersonalizedEditionPlan(loaded, {
+                editionTitle: personalizeTitle,
+                slotValues: personalizeValues,
+                dedicationNote: personalizeDedication,
+              });
+              const created = await createBook({
+                title: plan.title,
+                author: plan.author,
+                age_band: plan.age_band,
+                page_count: Math.max(4, Math.min(64, plan.pages.length)),
+                trim: plan.trim,
+              });
+              await updateBook({
+                id: created.book.id,
+                title: plan.title,
+                author: plan.author,
+                age_band: plan.age_band,
+                trim: plan.trim,
+                cover_color: plan.cover_color,
+                cover_alt: plan.cover_alt,
+                dedication: plan.dedication,
+                credits: plan.credits,
+              });
+              for (let i = 0; i < plan.pages.length && i < created.pages.length; i += 1) {
+                const srcPage = plan.pages[i];
+                const dstPage = created.pages[i];
+                await savePage({
+                  id: created.book.id,
+                  page_id: dstPage.id,
+                  original_text: dstPage.text,
+                  text: srcPage.text,
+                  text_align: srcPage.text_align,
+                  font_size: srcPage.font_size,
+                  layout: srcPage.layout,
+                  image_alt: srcPage.image_alt,
+                  caption: srcPage.caption,
+                  image_fit: srcPage.image_fit,
+                });
+              }
+              showPersonalizeModal = false;
+              toastSuccess(`Created separate local edition “${plan.title}” (${plan.replacedCount} placeholder replacements).`);
+            } catch (err: unknown) {
+              personalizeError = err instanceof Error ? err.message : String(err);
+            } finally {
+              personalizeBusy = false;
+            }
+          }}
+        >
+          {personalizeBusy ? "Creating…" : "Create Private Edition"}
+        </button>
+      </div>
     </div>
   </dialog>
 {/if}

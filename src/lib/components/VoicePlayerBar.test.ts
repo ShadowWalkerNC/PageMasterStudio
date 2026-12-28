@@ -169,17 +169,20 @@ describe("VoicePlayerBar", () => {
     expect(props.onToggleAutoAdvance).toHaveBeenCalledTimes(1);
   });
 
-  it("uses device-voice fallback mode when no recorded audio is attached", () => {
+  it("shows honest No Kokoro audio pill and Add narration action instead of Device Voice fallback", () => {
+    const onOpenNarration = vi.fn();
     const { host, props } = mountPlayer({
       hasRecordedAudio: false,
       hasWords: true,
       speaking: false,
-      voiceSourceLabel: "Device Voice",
-    });
+      voiceSourceLabel: "",
+      onOpenNarration,
+    } as Partial<VoicePlayerProps> & { onOpenNarration: () => void });
 
     expect(host.querySelector('input[type="range"]')).toBeNull();
     expect(host.querySelector('select[aria-label="Playback speed"]')).toBeNull();
-    expect(host.querySelector(".voice-source-pill")?.textContent?.trim()).toBe("Device Voice");
+    expect(host.querySelector(".voice-source-pill")?.textContent?.trim()).toBe("No Kokoro audio");
+    expect(host.textContent).not.toContain("Device Voice");
 
     const playButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).filter(
       (b) => {
@@ -187,29 +190,15 @@ describe("VoicePlayerBar", () => {
         return t === "Play" || t === "Pause";
       },
     );
-    expect(playButtons).toHaveLength(1);
-    expect(playButtons[0].textContent?.trim()).toBe("Play");
-    playButtons[0].click();
-    expect(props.onToggleDeviceVoice).toHaveBeenCalledTimes(1);
-    expect(props.onTogglePlay).not.toHaveBeenCalled();
+    expect(playButtons).toHaveLength(0);
 
-    // Active speaking state shows Pause + Stop
-    const { host: speakingHost, props: speakingProps } = mountPlayer({
-      hasRecordedAudio: false,
-      hasWords: true,
-      speaking: true,
-      voiceSourceLabel: "Device Voice",
-    });
-    const speakingBtn = Array.from(
-      speakingHost.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((b) => b.textContent?.trim() === "Pause")!;
-    expect(speakingBtn.getAttribute("aria-pressed")).toBe("true");
-    const stopBtn = Array.from(speakingHost.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.trim() === "Stop",
+    const addBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "Add narration",
     );
-    expect(stopBtn).toBeTruthy();
-    stopBtn!.click();
-    expect(speakingProps.onStop).toHaveBeenCalledTimes(1);
+    expect(addBtn).toBeTruthy();
+    addBtn!.click();
+    expect(onOpenNarration).toHaveBeenCalledTimes(1);
+    expect(props.onToggleDeviceVoice).not.toHaveBeenCalled();
   });
 
   it("shows honest Word timing unavailable badge instead of guessing when exact timings are absent", () => {

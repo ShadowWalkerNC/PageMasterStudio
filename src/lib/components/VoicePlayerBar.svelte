@@ -20,6 +20,7 @@
     onSpeedChange: (speed: number) => void;
     onToggleFollowAlong: () => void;
     onToggleAutoAdvance: () => void;
+    onOpenNarration?: () => void;
   }
 
   let {
@@ -43,6 +44,7 @@
     onSpeedChange,
     onToggleFollowAlong,
     onToggleAutoAdvance,
+    onOpenNarration,
   }: Props = $props();
 
   function formatTime(seconds: number): string {
@@ -156,30 +158,16 @@
         </button>
       </div>
     {:else}
-      <button
-        type="button"
-        class="btn btn-secondary btn-compact voice-play-btn"
-        aria-label={speaking ? "Pause device voice" : "Play with device voice"}
-        aria-pressed={speaking}
-        {disabled}
-        onclick={onToggleDeviceVoice}
-      >
-        {speaking ? "Pause" : "Play"}
-      </button>
-
-      {#if speaking}
+      <span class="voice-source-pill voice-source-missing" role="status">No Kokoro audio</span>
+      {#if onOpenNarration}
         <button
           type="button"
-          class="btn btn-secondary btn-compact voice-stop-btn"
+          class="btn btn-secondary btn-compact voice-add-btn"
           {disabled}
-          onclick={onStop}
+          onclick={onOpenNarration}
         >
-          Stop
+          Add narration
         </button>
-      {/if}
-
-      {#if voiceSourceLabel}
-        <span class="voice-source-pill">{voiceSourceLabel}</span>
       {/if}
     {/if}
   </div>

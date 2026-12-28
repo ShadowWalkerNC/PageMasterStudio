@@ -203,12 +203,15 @@ test("serves portable synthetic .pagemaster v3 archive with Range audio, strips 
     const swRes = await fetch(`${base}/sw.js`);
     assert.equal(swRes.status, 200);
 
-    // 2. Unauthenticated health check succeeds while /api/books requires PIN.
+    // 2. Unauthenticated health check succeeds; anonymous /api/books returns ONLY public titles (empty for PIN-only).
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);
     assert.deepEqual(await healthRes.json(), { ok: true });
 
-    assert.equal((await fetch(`${base}/api/books`)).status, 401);
+    const anonList = await fetch(`${base}/api/books`);
+    assert.equal(anonList.status, 200);
+    assert.deepEqual((await anonList.json()).books, []);
+    assert.equal((await fetch(`${base}/api/books/lantern-garden-fixture`)).status, 401);
     assert.equal(
       (
         await fetch(`${base}/api/auth`, {
@@ -260,7 +263,26 @@ test("serves portable synthetic .pagemaster v3 archive with Range audio, strips 
     assert.equal(bookData.pages[0].image_sha256, bookData.pages[1].image_sha256);
     assert.notEqual(bookData.pages[0].image_sha256, bookData.pages[2].image_sha256);
 
-    // 4b. Downloaded archive MUST be sanitized publication-only ZIP (no private data!).
+    // 4b. Download is disabled by default (separate owner permission -> 403).
+    const dlBlocked = await fetch(`${base}/api/books/${listData.books[0].slug}/download`, { headers });
+    assert.equal(dlBlocked.status, 403);
+    // Explicitly enable allowDownload via library-meta.json to verify safe sanitized publication ZIP
+    fs.writeFileSync(
+      path.join(libDir, "library-meta.json"),
+      JSON.stringify({
+        version: 1,
+        books: {
+          [listData.books[0].slug]: {
+            visibility: "pin",
+            allowDownload: true,
+            rightsConfirmed: true,
+            rightsStatement: "Synthetic test fixture",
+            termsAcceptedAt: new Date().toISOString(),
+          },
+        },
+      }),
+      "utf8",
+    );
     const dlRes = await fetch(`${base}/api/books/${listData.books[0].slug}/download`, { headers });
     assert.equal(dlRes.status, 200);
     const dlBuf = Buffer.from(await dlRes.arrayBuffer());
@@ -696,7 +718,7 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v5/);
+  assert.match(sw, /pagemaster-shell-v6/);
   assert.match(sw, /PURGE_BOOK_CACHES/);
   assert.match(sw, /res\.status === 401 \|\| res\.status === 403/);
 
@@ -1079,8 +1101,11 @@ test("GET /api/release and /downloads serve manifested package unauthenticated a
     const unlistedRes = await fetch(`${base}/downloads/secret-unlisted.txt`);
     assert.equal(unlistedRes.status, 404);
 
-    const apiStillLocked = await fetch(`${base}/api/books`);
-    assert.equal(apiStillLocked.status, 401);
+    const anonBooksRes = await fetch(`${base}/api/books`);
+    assert.equal(anonBooksRes.status, 200);
+    assert.deepEqual((await anonBooksRes.json()).books, []);
+    const anonFeedback = await fetch(`${base}/api/feedback`);
+    assert.equal(anonFeedback.status, 401);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(libDir, { recursive: true, force: true });
@@ -1163,8 +1188,11 @@ test("simultaneous multi-session reads, concurrent upload, independent logout, a
     });
     assert.equal(outRes.status, 200);
     assert.match(outRes.headers.get("set-cookie") || "", /Max-Age=0/);
-    const noCookie = await fetch(`${started.base}/api/books`);
-    assert.equal(noCookie.status, 401);
+    const noCookieList = await fetch(`${started.base}/api/books`);
+    assert.equal(noCookieList.status, 200);
+    assert.deepEqual((await noCookieList.json()).books, []);
+    const noCookieBook = await fetch(`${started.base}/api/books/book-one`);
+    assert.equal(noCookieBook.status, 401);
     const stillB = await fetch(`${started.base}/api/books/book-two`, { headers: { Cookie: cookieB } });
     assert.equal(stillB.status, 200);
 
@@ -1179,6 +1207,173 @@ test("simultaneous multi-session reads, concurrent upload, independent logout, a
     const afterRestart = await fetch(`${started.base}/api/books`, { headers: { Cookie: cookieB } });
     assert.equal(afterRestart.status, 200);
     assert.equal((await afterRestart.json()).books.length, 3);
+  } finally {
+    await new Promise((resolve) => started.server.close(resolve));
+    fs.rmSync(libDir, { recursive: true, force: true });
+  }
+});
+
+test("per-title access controls: public/unlisted/pin, rights-terms gate, separate download, revoke, private feedback, and restart", async () => {
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-access-"));
+  const secret = "access-test-secret-2026";
+  const makeArchive = (title) =>
+    buildZipBuffer([
+      {
+        name: "manifest.json",
+        data: Buffer.from(
+          JSON.stringify({
+            format: "pagemaster-archive",
+            version: 3,
+            book: {
+              id: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+              title,
+              author: "Public Domain Test",
+              age_band: "4-7",
+              trim: "square-8x8",
+              cover_color: "#2a5c4f",
+            },
+            pages: [{ id: "p1", text: `Story for ${title}.`, layout: "text-only" }],
+          }),
+          "utf8",
+        ),
+      },
+    ]);
+  fs.writeFileSync(path.join(libDir, "private-book.pagemaster"), makeArchive("Private Book"));
+  fs.writeFileSync(path.join(libDir, "shared-book.pagemaster"), makeArchive("Shared Book"));
+
+  let started = await startTestServer({
+    libraryDir: libDir,
+    pin: "778899",
+    allowUpload: true,
+    sessionSecret: secret,
+  });
+
+  try {
+    // Anonymous sees empty list, 401 on books and feedback, 401 on PATCH access
+    assert.deepEqual((await (await fetch(`${started.base}/api/books`)).json()).books, []);
+    assert.equal((await fetch(`${started.base}/api/books/shared-book`)).status, 401);
+    assert.equal((await fetch(`${started.base}/api/feedback`)).status, 401);
+    assert.equal(
+      (
+        await fetch(`${started.base}/api/books/shared-book/access`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visibility: "public" }),
+        })
+      ).status,
+      401,
+    );
+
+    const authRes = await fetch(`${started.base}/api/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: "778899" }),
+    });
+    const cookie = authRes.headers.get("set-cookie").split(";")[0];
+
+    // Fail closed when publishing without rights/terms/statement
+    const badPub = await fetch(`${started.base}/api/books/shared-book/access`, {
+      method: "PATCH",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ visibility: "public", rightsConfirmed: false }),
+    });
+    assert.equal(badPub.status, 400);
+
+    // Publish shared-book as UNLISTED with download disabled
+    const unlistRes = await fetch(`${started.base}/api/books/shared-book/access`, {
+      method: "PATCH",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        visibility: "unlisted",
+        allowDownload: false,
+        rightsConfirmed: true,
+        termsAccepted: true,
+        rightsStatement: "US public domain fixture",
+      }),
+    });
+    assert.equal(unlistRes.status, 200);
+    const unlistJson = await unlistRes.json();
+    assert.ok(unlistJson.shareToken && unlistJson.shareToken.length >= 16);
+
+    // Anonymous list still hides unlisted & private books!
+    assert.deepEqual((await (await fetch(`${started.base}/api/books`)).json()).books, []);
+    // Without token -> 403; with token -> 200 read, 403 download!
+    assert.equal((await fetch(`${started.base}/api/books/shared-book`)).status, 403);
+    assert.equal(
+      (await fetch(`${started.base}/api/books/shared-book?token=${unlistJson.shareToken}`)).status,
+      200,
+    );
+    assert.equal(
+      (await fetch(`${started.base}/api/books/shared-book/download?token=${unlistJson.shareToken}`)).status,
+      403,
+    );
+
+    // Unlisted reader submits private feedback -> visible ONLY to authenticated owner
+    const fbPost = await fetch(`${started.base}/api/books/shared-book/feedback?token=${unlistJson.shareToken}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Lovely page one!", pageNumber: 1, senderLabel: "Tester" }),
+    });
+    assert.equal(fbPost.status, 201);
+    assert.equal((await fetch(`${started.base}/api/feedback`)).status, 401);
+    const fbInbox = await (await fetch(`${started.base}/api/feedback`, { headers: { Cookie: cookie } })).json();
+    assert.equal(fbInbox.feedback.length, 1);
+    assert.equal(fbInbox.feedback[0].message, "Lovely page one!");
+
+    // Rotate token -> old token revoked immediately, new token works
+    const rot = await (
+      await fetch(`${started.base}/api/books/shared-book/access`, {
+        method: "PATCH",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ visibility: "unlisted", rotateToken: true }),
+      })
+    ).json();
+    assert.notEqual(rot.shareToken, unlistJson.shareToken);
+    assert.equal(
+      (await fetch(`${started.base}/api/books/shared-book?token=${unlistJson.shareToken}`)).status,
+      403,
+    );
+    assert.equal(
+      (await fetch(`${started.base}/api/books/shared-book?token=${rot.shareToken}`)).status,
+      200,
+    );
+
+    // Promote shared-book to PUBLIC with allowDownload: true
+    const pub = await (
+      await fetch(`${started.base}/api/books/shared-book/access`, {
+        method: "PATCH",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ visibility: "public", allowDownload: true }),
+      })
+    ).json();
+    assert.equal(pub.visibility, "public");
+    assert.equal(pub.allowDownload, true);
+
+    // Restart server -> permissions, public shelf, download permission, and private feedback persist
+    await new Promise((resolve) => started.server.close(resolve));
+    started = await startTestServer({
+      libraryDir: libDir,
+      pin: "778899",
+      allowUpload: true,
+      sessionSecret: secret,
+    });
+    const anonAfter = await (await fetch(`${started.base}/api/books`)).json();
+    assert.equal(anonAfter.books.length, 1);
+    assert.equal(anonAfter.books[0].slug, "shared-book");
+    assert.equal((await fetch(`${started.base}/api/books/shared-book/download`)).status, 200);
+    assert.equal((await fetch(`${started.base}/api/books/private-book`)).status, 401);
+    const fbAfter = await (await fetch(`${started.base}/api/feedback`, { headers: { Cookie: cookie } })).json();
+    assert.equal(fbAfter.feedback.length, 1);
+
+    // Revoke back to PIN-only -> anonymous read & download denied immediately
+    await fetch(`${started.base}/api/books/shared-book/access`, {
+      method: "PATCH",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ visibility: "pin", allowDownload: false }),
+    });
+    assert.deepEqual((await (await fetch(`${started.base}/api/books`)).json()).books, []);
+    assert.equal((await fetch(`${started.base}/api/books/shared-book`)).status, 401);
+    assert.equal((await fetch(`${started.base}/api/books/shared-book/download`)).status, 401);
   } finally {
     await new Promise((resolve) => started.server.close(resolve));
     fs.rmSync(libDir, { recursive: true, force: true });

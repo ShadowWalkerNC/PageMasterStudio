@@ -266,7 +266,7 @@
           More &#9662;
         </button>
         {#if moreOpen}
-          <div class="action-menu-popover" role="menu">
+          <div class="action-menu-popover is-upward" role="menu">
             <button
               type="button"
               class="btn btn-secondary btn-compact"

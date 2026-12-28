@@ -189,6 +189,104 @@ export function createPageMasterServer(options = {}) {
 
   fs.mkdirSync(libraryDir, { recursive: true });
 
+  const META_PATH = path.join(libraryDir, "library-meta.json");
+  const FEEDBACK_PATH = path.join(libraryDir, "private-feedback.jsonl");
+  const FALLBACK_RELEASE_META_PATH = path.join(__dirname, "release-meta.json");
+
+  function defaultBookMeta() {
+    return {
+      visibility: "pin",
+      allowDownload: false,
+      shareToken: null,
+      rightsConfirmed: false,
+      rightsStatement: "",
+      termsAcceptedAt: null,
+      updatedAt: null,
+    };
+  }
+
+  function loadLibraryMeta() {
+    try {
+      if (!fs.existsSync(META_PATH)) return { version: 1, books: {} };
+      const parsed = JSON.parse(fs.readFileSync(META_PATH, "utf8"));
+      if (!parsed || typeof parsed !== "object" || typeof parsed.books !== "object" || !parsed.books) {
+        return { version: 1, books: {} };
+      }
+      return { version: 1, books: { ...parsed.books } };
+    } catch {
+      return { version: 1, books: {} };
+    }
+  }
+
+  function saveLibraryMeta(metaObj) {
+    const tmp = `${META_PATH}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, books: metaObj.books ?? {} }, null, 2) + "\n", "utf8");
+      fs.renameSync(tmp, META_PATH);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
+      throw err;
+    }
+  }
+
+  function getBookMeta(slug, allMeta = loadLibraryMeta()) {
+    const raw = allMeta.books?.[slug];
+    if (!raw || typeof raw !== "object") return defaultBookMeta();
+    const vis = raw.visibility === "public" || raw.visibility === "unlisted" ? raw.visibility : "pin";
+    return {
+      visibility: vis,
+      allowDownload: Boolean(raw.allowDownload),
+      shareToken: typeof raw.shareToken === "string" && raw.shareToken.length >= 16 ? raw.shareToken : null,
+      rightsConfirmed: Boolean(raw.rightsConfirmed),
+      rightsStatement: typeof raw.rightsStatement === "string" ? raw.rightsStatement.trim() : "",
+      termsAcceptedAt: typeof raw.termsAcceptedAt === "string" ? raw.termsAcceptedAt : null,
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
+    };
+  }
+
+  function extractShareToken(req, url) {
+    const q = url.searchParams.get("token");
+    if (q && q.trim()) return q.trim();
+    const h = req.headers["x-pagemaster-token"];
+    if (typeof h === "string" && h.trim()) return h.trim();
+    return "";
+  }
+
+  function isAuthorizedToRead(req, url, meta) {
+    if (isAuthenticated(req)) return true;
+    if (meta.visibility === "public") return true;
+    if (meta.visibility === "unlisted" && meta.shareToken) {
+      const provided = extractShareToken(req, url);
+      if (provided && safeTimingEqual(provided, meta.shareToken)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function readJsonBody(req, maxBytes = 16 * 1024) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > maxBytes) {
+        const err = new Error("Request too large.");
+        err.statusCode = 413;
+        throw err;
+      }
+      chunks.push(chunk);
+    }
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      const err = new Error("Invalid JSON.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   function isSafeReleaseFilename(name) {
     return typeof name === "string" && /^[A-Za-z0-9._-]+$/.test(name) && !name.includes("..");
   }
@@ -208,19 +306,28 @@ export function createPageMasterServer(options = {}) {
   }
 
   function readReleaseManifest() {
-    if (!downloadsDir) return null;
-    const mf = resolveDownloadFile("release-manifest.json");
-    if (!mf) return null;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(mf.path, "utf8"));
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch {
-      return null;
+    if (downloadsDir) {
+      const mf = resolveDownloadFile("release-manifest.json");
+      if (mf) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(mf.path, "utf8"));
+          if (parsed && typeof parsed === "object") return { data: parsed, staged: true };
+        } catch {}
+      }
     }
+    try {
+      if (fs.existsSync(FALLBACK_RELEASE_META_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(FALLBACK_RELEASE_META_PATH, "utf8"));
+        if (parsed && typeof parsed === "object") return { data: parsed, staged: false };
+      }
+    } catch {}
+    return null;
   }
 
   function loadReleaseInfo() {
-    const manifest = readReleaseManifest();
+    const loaded = readReleaseManifest();
+    const manifest = loaded?.data ?? null;
+    const isStaged = Boolean(loaded?.staged);
     const version =
       manifest && typeof manifest.version === "string" && manifest.version.trim()
         ? manifest.version.trim()
@@ -229,11 +336,19 @@ export function createPageMasterServer(options = {}) {
       manifest && isSafeReleaseFilename(manifest.filename) ? manifest.filename : null;
     const checksumFile =
       manifest && isSafeReleaseFilename(manifest.checksumFile) ? manifest.checksumFile : null;
-    const fileInfo = filename ? resolveDownloadFile(filename) : null;
-    const checksumInfo = checksumFile ? resolveDownloadFile(checksumFile) : null;
+    const fileInfo = isStaged && filename ? resolveDownloadFile(filename) : null;
+    const checksumInfo = isStaged && checksumFile ? resolveDownloadFile(checksumFile) : null;
     const sha256 =
       manifest && typeof manifest.sha256 === "string" && /^[A-Fa-f0-9]{64}$/.test(manifest.sha256.trim())
         ? manifest.sha256.trim().toUpperCase()
+        : null;
+    const metaBytes =
+      manifest && Number.isFinite(Number(manifest.bytes)) && Number(manifest.bytes) > 0
+        ? Math.floor(Number(manifest.bytes))
+        : null;
+    const externalUrl =
+      manifest && typeof manifest.externalUrl === "string" && /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\//.test(manifest.externalUrl.trim())
+        ? manifest.externalUrl.trim()
         : null;
 
     return {
@@ -252,10 +367,22 @@ export function createPageMasterServer(options = {}) {
                 requirements:
                   "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
               }
-            : {
-                available: false,
-                reason: "No portable Windows package is staged on this server instance yet.",
-              },
+            : sha256 && filename
+              ? {
+                  available: false,
+                  filename,
+                  sha256,
+                  bytes: metaBytes,
+                  externalUrl,
+                  reason:
+                    "Verified checksum published below; binary archive is not staged on this server instance yet.",
+                  requirements:
+                    "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
+                }
+              : {
+                  available: false,
+                  reason: "No portable Windows package is staged on this server instance yet.",
+                },
         windows_installer: {
           available: false,
           reason:
@@ -458,10 +585,17 @@ export function createPageMasterServer(options = {}) {
 
       // Public session status + auth / logout endpoints
       if (pathname === "/api/status" && req.method === "GET") {
+        const allMeta = loadLibraryMeta();
+        const lib = scanLibrary();
+        let publicBookCount = 0;
+        for (const slug of lib.keys()) {
+          if (getBookMeta(slug, allMeta).visibility === "public") publicBookCount += 1;
+        }
         sendJson(res, 200, {
           authRequired: Boolean(pin),
           authenticated: isAuthenticated(req),
           allowUpload,
+          publicBookCount,
         });
         return;
       }
@@ -518,60 +652,264 @@ export function createPageMasterServer(options = {}) {
         return;
       }
 
-      // Gate all remaining /api/* routes when PIN is active
+      // Remaining /api/* routes apply explicit per-title authorization (public / unlisted token / PIN)
       if (pathname.startsWith("/api/")) {
-        if (!isAuthenticated(req)) {
-          sendJson(res, 401, { error: "PIN required." });
-          return;
-        }
+        const ownerAuthed = isAuthenticated(req);
 
         if (pathname === "/api/books" && req.method === "GET") {
           const lib = scanLibrary();
-          const list = Array.from(lib.values()).map((entry) => ({
-            slug: entry.slug,
-            filename: entry.filename,
-            version: entry.version,
-            ...entry.book,
-            cover_url: entry.book.cover_image
-              ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${entry.book.cover_image}`
-              : null,
-            download_url: `/api/books/${encodeURIComponent(entry.slug)}/download`,
-          }));
+          const allMeta = loadLibraryMeta();
+          const list = [];
+          for (const entry of lib.values()) {
+            const meta = getBookMeta(entry.slug, allMeta);
+            if (!ownerAuthed && meta.visibility !== "public") continue;
+            const shareQuery =
+              meta.visibility === "unlisted" && meta.shareToken && ownerAuthed
+                ? `?token=${encodeURIComponent(meta.shareToken)}`
+                : "";
+            list.push({
+              slug: entry.slug,
+              filename: entry.filename,
+              version: entry.version,
+              ...entry.book,
+              visibility: meta.visibility,
+              allowDownload: meta.allowDownload,
+              ...(ownerAuthed
+                ? {
+                    shareToken: meta.shareToken,
+                    shareUrl:
+                      meta.visibility === "unlisted" && meta.shareToken
+                        ? `/#book/${encodeURIComponent(entry.slug)}${shareQuery}`
+                        : null,
+                    rightsConfirmed: meta.rightsConfirmed,
+                    rightsStatement: meta.rightsStatement,
+                    termsAcceptedAt: meta.termsAcceptedAt,
+                  }
+                : {}),
+              cover_url: entry.book.cover_image
+                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${entry.book.cover_image}`
+                : null,
+              download_url:
+                meta.allowDownload
+                  ? `/api/books/${encodeURIComponent(entry.slug)}/download`
+                  : null,
+            });
+          }
           sendJson(res, 200, { books: list });
+          return;
+        }
+
+        const accessMatch = pathname.match(/^\/api\/books\/([a-z0-9-]+)\/access$/);
+        if (accessMatch && req.method === "PATCH") {
+          if (!ownerAuthed) {
+            sendJson(res, 401, { error: "PIN required." });
+            return;
+          }
+          if (!allowUpload) {
+            sendJson(res, 403, { error: "Book management is disabled on this server." });
+            return;
+          }
+          const slug = accessMatch[1];
+          const entry = scanLibrary().get(slug);
+          if (!entry) {
+            sendJson(res, 404, { error: "Book not found." });
+            return;
+          }
+          let body;
+          try {
+            body = await readJsonBody(req, 8192);
+          } catch (err) {
+            sendJson(res, err.statusCode || 400, { error: err.message });
+            return;
+          }
+          const allMeta = loadLibraryMeta();
+          const current = getBookMeta(slug, allMeta);
+          const nextVis =
+            body.visibility === undefined ? current.visibility : String(body.visibility).trim();
+          if (nextVis !== "pin" && nextVis !== "unlisted" && nextVis !== "public") {
+            sendJson(res, 400, { error: "visibility must be 'pin', 'unlisted', or 'public'." });
+            return;
+          }
+          const rightsConfirmed =
+            body.rightsConfirmed === undefined ? current.rightsConfirmed : Boolean(body.rightsConfirmed);
+          const termsAccepted =
+            body.termsAccepted === undefined ? Boolean(current.termsAcceptedAt) : Boolean(body.termsAccepted);
+          const rightsStatement =
+            body.rightsStatement === undefined
+              ? current.rightsStatement
+              : String(body.rightsStatement ?? "").trim().slice(0, 500);
+          if ((nextVis === "public" || nextVis === "unlisted") && (!rightsConfirmed || !termsAccepted || rightsStatement.length < 5)) {
+            sendJson(res, 400, {
+              error:
+                "Rights confirmation, terms acceptance, and a brief rights statement (5+ characters) are required before publishing or sharing an unlisted link.",
+            });
+            return;
+          }
+          const allowDownload =
+            body.allowDownload === undefined ? current.allowDownload : Boolean(body.allowDownload);
+          let shareToken = current.shareToken;
+          if (nextVis === "unlisted") {
+            if (!shareToken || body.rotateToken === true) {
+              shareToken = crypto.randomBytes(12).toString("hex");
+            }
+          } else if (nextVis === "pin") {
+            shareToken = null;
+          }
+          const nextMeta = {
+            visibility: nextVis,
+            allowDownload,
+            shareToken,
+            rightsConfirmed,
+            rightsStatement,
+            termsAcceptedAt:
+              termsAccepted ? current.termsAcceptedAt || new Date().toISOString() : null,
+            updatedAt: new Date().toISOString(),
+          };
+          allMeta.books[slug] = nextMeta;
+          saveLibraryMeta(allMeta);
+          sendJson(res, 200, {
+            ok: true,
+            slug,
+            ...nextMeta,
+            shareUrl:
+              nextMeta.visibility === "unlisted" && nextMeta.shareToken
+                ? `/#book/${encodeURIComponent(slug)}?token=${encodeURIComponent(nextMeta.shareToken)}`
+                : null,
+          });
+          return;
+        }
+
+        const feedbackPostMatch = pathname.match(/^\/api\/books\/([a-z0-9-]+)\/feedback$/);
+        if (feedbackPostMatch && req.method === "POST") {
+          const slug = feedbackPostMatch[1];
+          const entry = scanLibrary().get(slug);
+          if (!entry) {
+            sendJson(res, 404, { error: "Book not found." });
+            return;
+          }
+          const meta = getBookMeta(slug);
+          if (!isAuthorizedToRead(req, url, meta)) {
+            sendJson(res, meta.visibility === "unlisted" ? 403 : 401, {
+              error: "Authorization required to send feedback for this book.",
+            });
+            return;
+          }
+          let body;
+          try {
+            body = await readJsonBody(req, 8192);
+          } catch (err) {
+            sendJson(res, err.statusCode || 400, { error: err.message });
+            return;
+          }
+          const message = String(body.message ?? "").trim();
+          if (!message || message.length > 1000) {
+            sendJson(res, 400, { error: "Feedback message must be 1 to 1000 characters." });
+            return;
+          }
+          const rawPage = body.pageNumber;
+          const pageNumber =
+            rawPage === undefined || rawPage === null || rawPage === ""
+              ? null
+              : Number.isInteger(Number(rawPage)) && Number(rawPage) >= 1 && Number(rawPage) <= 500
+                ? Number(rawPage)
+                : null;
+          const senderLabel = String(body.senderLabel ?? "").trim().slice(0, 60);
+          const item = {
+            id: crypto.randomBytes(8).toString("hex"),
+            slug,
+            title: entry.book.title,
+            pageNumber,
+            senderLabel,
+            message,
+            createdAt: new Date().toISOString(),
+          };
+          fs.appendFileSync(FEEDBACK_PATH, JSON.stringify(item) + "\n", "utf8");
+          sendJson(res, 201, { ok: true, id: item.id });
+          return;
+        }
+
+        if (pathname === "/api/feedback" && req.method === "GET") {
+          if (!ownerAuthed) {
+            sendJson(res, 401, { error: "PIN required." });
+            return;
+          }
+          let items = [];
+          try {
+            if (fs.existsSync(FEEDBACK_PATH)) {
+              const lines = fs
+                .readFileSync(FEEDBACK_PATH, "utf8")
+                .split(/\r?\n/)
+                .filter((l) => l.trim().length > 0);
+              items = lines
+                .slice(-200)
+                .reverse()
+                .map((l) => {
+                  try {
+                    return JSON.parse(l);
+                  } catch {
+                    return null;
+                  }
+                })
+                .filter(Boolean);
+            }
+          } catch {}
+          sendJson(res, 200, { feedback: items });
           return;
         }
 
         const bookMatch = pathname.match(/^\/api\/books\/([a-z0-9-]+)$/);
         if (bookMatch && req.method === "GET") {
-          const entry = scanLibrary().get(bookMatch[1]);
+          const slug = bookMatch[1];
+          const entry = scanLibrary().get(slug);
           if (!entry) {
+            if (!ownerAuthed) {
+              sendJson(res, 401, { error: "PIN required." });
+              return;
+            }
             sendJson(res, 404, { error: "Book not found." });
             return;
           }
+          const meta = getBookMeta(slug);
+          if (!isAuthorizedToRead(req, url, meta)) {
+            sendJson(res, meta.visibility === "unlisted" ? 403 : 401, {
+              error: meta.visibility === "unlisted" ? "Valid share link token required." : "PIN required.",
+            });
+            return;
+          }
+          const tokenSuffix =
+            !ownerAuthed && meta.visibility === "unlisted" && meta.shareToken
+              ? `?token=${encodeURIComponent(meta.shareToken)}`
+              : "";
           sendJson(res, 200, {
             slug: entry.slug,
             version: entry.version,
+            visibility: meta.visibility,
+            allowDownload: meta.allowDownload,
             book: {
               ...entry.book,
               cover_url: entry.book.cover_image
-                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${entry.book.cover_image}`
+                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${entry.book.cover_image}${tokenSuffix}`
                 : null,
             },
             pages: entry.pages.map((p) => ({
               ...p,
               image_url: p.image
-                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${p.image}`
+                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${p.image}${tokenSuffix}`
                 : null,
               audio_url: p.audio
-                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${p.audio}`
+                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${p.audio}${tokenSuffix}`
                 : null,
             })),
-            ...(entry.reader_state ? { reader_state: entry.reader_state } : {}),
+            ...(entry.reader_state && ownerAuthed ? { reader_state: entry.reader_state } : {}),
           });
           return;
         }
 
         if (bookMatch && req.method === "DELETE") {
+          if (!ownerAuthed) {
+            sendJson(res, 401, { error: "PIN required." });
+            return;
+          }
           if (!allowUpload) {
             sendJson(res, 403, { error: "Book management is disabled on this server." });
             return;
@@ -583,6 +921,11 @@ export function createPageMasterServer(options = {}) {
             return;
           }
           fs.unlinkSync(entry.fullPath);
+          const allMeta = loadLibraryMeta();
+          if (allMeta.books[slug]) {
+            delete allMeta.books[slug];
+            saveLibraryMeta(allMeta);
+          }
           sendJson(res, 200, { ok: true, deleted: slug });
           return;
         }
@@ -596,7 +939,18 @@ export function createPageMasterServer(options = {}) {
           }
           const entry = scanLibrary().get(slug);
           if (!entry) {
+            if (!ownerAuthed) {
+              sendJson(res, 401, { error: "PIN required." });
+              return;
+            }
             sendJson(res, 404, { error: "Book not found." });
+            return;
+          }
+          const metaBook = getBookMeta(slug);
+          if (!isAuthorizedToRead(req, url, metaBook)) {
+            sendJson(res, metaBook.visibility === "unlisted" ? 403 : 401, {
+              error: "Authorization required.",
+            });
             return;
           }
           const loaded = readPagemasterFile(entry.fullPath, { includePrivateNotes: false });
@@ -675,9 +1029,25 @@ export function createPageMasterServer(options = {}) {
 
         const dlMatch = pathname.match(/^\/api\/books\/([a-z0-9-]+)\/download$/);
         if (dlMatch && req.method === "GET") {
-          const entry = scanLibrary().get(dlMatch[1]);
+          const slug = dlMatch[1];
+          const entry = scanLibrary().get(slug);
           if (!entry) {
+            if (!ownerAuthed) {
+              sendJson(res, 401, { error: "PIN required." });
+              return;
+            }
             sendJson(res, 404, { error: "Book not found." });
+            return;
+          }
+          const metaBook = getBookMeta(slug);
+          if (!isAuthorizedToRead(req, url, metaBook)) {
+            sendJson(res, metaBook.visibility === "unlisted" ? 403 : 401, {
+              error: "Authorization required.",
+            });
+            return;
+          }
+          if (!metaBook.allowDownload) {
+            sendJson(res, 403, { error: "Downloads are disabled by the book owner." });
             return;
           }
           const rawDisk = fs.readFileSync(entry.fullPath);
@@ -693,6 +1063,10 @@ export function createPageMasterServer(options = {}) {
         }
 
         if (pathname === "/api/upload" && req.method === "POST") {
+          if (!ownerAuthed) {
+            sendJson(res, 401, { error: "PIN required." });
+            return;
+          }
           if (!allowUpload) {
             sendJson(res, 403, { error: "Uploads are disabled on this server." });
             return;
