@@ -12,9 +12,11 @@ import {
   canSaveBookOffline,
   computeSpreadView,
   hasSharedSpreadIllustration,
+  pageSliceTag,
   parseStoryBlocks,
   purgeAllBookCaches,
   shouldWrapPageIllustration,
+  splitPageTextIntoTwo,
 } from "./public/app.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -718,8 +720,10 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v7/);
+  assert.match(sw, /pagemaster-shell-v8/);
   assert.match(sw, /SW_UPDATED/);
+  assert.match(sw, /client\.navigate/);
+  assert.match(sw, /cache:\s*"reload"/);
   assert.match(sw, /PURGE_BOOK_CACHES/);
   assert.match(sw, /res\.status === 401 \|\| res\.status === 403/);
 
@@ -1421,10 +1425,61 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
     assert.match(appJs, /return openLandingView\(\);/);
 
     const swJs = await (await fetch(`${base}/sw.js`)).text();
-    assert.match(swJs, /pagemaster-shell-v7/);
+    assert.match(swJs, /pagemaster-shell-v8/);
     assert.match(swJs, /SW_UPDATED/);
+    assert.match(swJs, /client\.navigate/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(libDir, { recursive: true, force: true });
   }
+});
+
+test("web continuation spread labels never repeat Pages 1-1 and splitPageTextIntoTwo keeps CONTENTS with its body", () => {
+  const splitSlides = [
+    { kind: "cover" },
+    { kind: "page", partIndex: 0, partCount: 2, page: { id: "p1", position: 1, text: "First half" } },
+    { kind: "page", partIndex: 1, partCount: 2, page: { id: "p1", position: 1, text: "Second half" } },
+    { kind: "page", partIndex: 0, partCount: 1, page: { id: "p2", position: 2, text: "Page two" } },
+  ];
+  assert.equal(pageSliceTag(splitSlides[1]), "1 (1/2)");
+  assert.equal(pageSliceTag(splitSlides[2]), "1 (2/2)");
+  assert.equal(pageSliceTag(splitSlides[3]), "2");
+
+  const view = computeSpreadView(splitSlides, 1, true, 47);
+  assert.equal(view.label, "Pages 1 (1/2)–1 (2/2) of 47");
+  assert.notEqual(view.label, "Pages 1–1 of 47");
+
+  const trailingSingle = computeSpreadView(
+    [
+      { kind: "cover" },
+      { kind: "page", partIndex: 0, partCount: 2, page: { id: "p1", position: 1, text: "A" } },
+      { kind: "page", partIndex: 1, partCount: 2, page: { id: "p1", position: 1, text: "B" } },
+      { kind: "page", partIndex: 0, partCount: 2, page: { id: "p2", position: 2, text: "C" } },
+    ],
+    3,
+    true,
+    47,
+  );
+  assert.equal(trailingSingle.label, "Page 2 (1/2) of 47");
+
+  // Orphan heading guard: "CONTENTS" must move to leaf 2 alongside its table lines
+  const textWithContents = [
+    "THE BASKET OF FLOWERS",
+    "By Christoph von Schmid",
+    "PUBLISHER'S NOTE",
+    "A charming classic edition.",
+    "CONTENTS",
+    "CHAP I. The Gardener's Daughter.",
+    "CHAP II. The Basket of Flowers.",
+    "CHAP III. The Missing Ring.",
+  ].join("\n");
+  const [left, right] = splitPageTextIntoTwo(textWithContents);
+  assert.ok(!left.trimEnd().endsWith("CONTENTS"), "CONTENTS must not be orphaned on leaf 1");
+  assert.ok(right.startsWith("CONTENTS\n"), "CONTENTS must move to start of leaf 2");
+
+  // Also test markdown heading
+  const mdText = ["Line one.", "Line two.", "# Chapter 1", "Body A.", "Body B.", "Body C."].join("\n");
+  const [mdLeft, mdRight] = splitPageTextIntoTwo(mdText);
+  assert.ok(!mdLeft.trimEnd().endsWith("# Chapter 1"));
+  assert.ok(mdRight.startsWith("# Chapter 1\n"));
 });

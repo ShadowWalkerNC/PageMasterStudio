@@ -1260,6 +1260,14 @@ export function isSpreadViewport() {
   return false;
 }
 
+export function pageSliceTag(slide) {
+  if (!slide || slide.kind !== "page") return "";
+  if (slide.partCount && slide.partCount > 1) {
+    return `${slide.page.position} (${(slide.partIndex || 0) + 1}/${slide.partCount})`;
+  }
+  return `${slide.page.position}`;
+}
+
 function slideLabel(slide, totalPages) {
   if (!slide) return "";
   if (slide.kind === "cover") return "Cover";
@@ -1319,9 +1327,9 @@ export function computeSpreadView(slides, pageIndex, spreadMode = isSpreadViewpo
   const rightSlide = rightIdx !== null ? slides[rightIdx] : null;
   let label;
   if (leftSlide?.kind === "page" && rightSlide?.kind === "page") {
-    label = `Pages ${leftSlide.page.position}–${rightSlide.page.position} of ${pageCount}`;
+    label = `Pages ${pageSliceTag(leftSlide)}–${pageSliceTag(rightSlide)} of ${pageCount}`;
   } else if (leftSlide?.kind === "page" && !rightSlide) {
-    label = `Page ${leftSlide.page.position} of ${pageCount}`;
+    label = `Page ${pageSliceTag(leftSlide)} of ${pageCount}`;
   } else if (rightSlide) {
     label = `${slideLabel(leftSlide, pageCount)} · ${slideLabel(rightSlide, pageCount)}`;
   } else {
@@ -1488,11 +1496,12 @@ function renderBookPageCard(slide, slideIdx, sideClass, data, totalPages, shared
   }
   pageEl.appendChild(bodyEl);
 
+  const leafTag = pageSliceTag(slide);
   const footerChildren = [
     el("span", {
       class: "page-number",
-      "aria-label": `Page ${p.position} of ${totalPages}`,
-      text: `${p.position}`,
+      "aria-label": `Page ${leafTag} of ${totalPages}`,
+      text: leafTag,
     }),
   ];
   if (p.audio_url) {
@@ -1523,11 +1532,24 @@ function toggleSlideAudio(slideIdx) {
   renderReader();
 }
 
-function splitPageTextIntoTwo(text) {
+function isHeadingOrSectionLabel(line) {
+  const s = String(line || "").trim();
+  if (!s) return false;
+  if (s.startsWith("# ")) return true;
+  if (s.length > 48 || /[.!?]$/.test(s)) return false;
+  if (/^[A-Z0-9\s'":,&-]+$/.test(s) && /[A-Z]/.test(s)) return true;
+  return /^(chapter|part|book|contents|preface|introduction|publisher'?s note)\b/i.test(s);
+}
+
+export function splitPageTextIntoTwo(text) {
   const raw = String(text || "");
   const paras = raw.split(/\n+/).filter((s) => s.trim().length > 0);
   if (paras.length >= 2) {
-    const mid = Math.ceil(paras.length / 2);
+    let mid = Math.ceil(paras.length / 2);
+    // Never leave a heading or short section label (e.g., "CONTENTS") orphaned at the bottom of leaf 1.
+    while (mid > 1 && isHeadingOrSectionLabel(paras[mid - 1])) {
+      mid -= 1;
+    }
     return [paras.slice(0, mid).join("\n"), paras.slice(mid).join("\n")];
   }
   const words = raw.trim().split(/\s+/);
@@ -2071,15 +2093,15 @@ if (typeof document !== "undefined") {
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     const triggerSwReloadOnce = () => {
       try {
-        if (sessionStorage.getItem("pm.sw.upgraded") === "v7") return;
-        sessionStorage.setItem("pm.sw.upgraded", "v7");
+        if (sessionStorage.getItem("pm.sw.upgraded") === "v8") return;
+        sessionStorage.setItem("pm.sw.upgraded", "v8");
       } catch {
         return;
       }
       window.location.reload();
     };
     navigator.serviceWorker.addEventListener("message", (event) => {
-      if (event.data?.type === "SW_UPDATED" && event.data?.cache === "pagemaster-shell-v7") {
+      if (event.data?.type === "SW_UPDATED" && event.data?.cache === "pagemaster-shell-v8") {
         triggerSwReloadOnce();
       }
     });

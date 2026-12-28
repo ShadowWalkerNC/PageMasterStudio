@@ -1,4 +1,4 @@
-const SHELL_CACHE = "pagemaster-shell-v7";
+const SHELL_CACHE = "pagemaster-shell-v8";
 const SHELL_ASSETS = ["/", "/app", "/style.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 async function purgeBookCaches() {
@@ -28,7 +28,16 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then(async (cache) => {
+        await Promise.all(
+          SHELL_ASSETS.map(async (assetUrl) => {
+            const res = await fetch(new Request(assetUrl, { cache: "reload" }));
+            if (res && res.ok) {
+              await cache.put(assetUrl, res);
+            }
+          }),
+        );
+      })
       .then(() => self.skipWaiting()),
   );
 });
@@ -37,18 +46,22 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== SHELL_CACHE && !k.startsWith("pagemaster-book-"))
-            .map((k) => caches.delete(k)),
-        ),
-      )
-      .then(() => self.clients.claim())
-      .then(async () => {
+      .then(async (keys) => {
+        const legacyKeys = keys.filter(
+          (k) => k !== SHELL_CACHE && !k.startsWith("pagemaster-book-"),
+        );
+        await Promise.all(legacyKeys.map((k) => caches.delete(k)));
+        await self.clients.claim();
         const clients = await self.clients.matchAll({ type: "window" });
         for (const client of clients) {
           client.postMessage({ type: "SW_UPDATED", cache: SHELL_CACHE });
+          if (legacyKeys.length > 0 && typeof client.navigate === "function") {
+            // Never await client.navigate() inside activate.waitUntil() — that deadlocks Chromium/Edge.
+            const targetUrl = client.url;
+            setTimeout(() => {
+              client.navigate(targetUrl).catch(() => {});
+            }, 0);
+          }
         }
       }),
   );
@@ -113,9 +126,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Shell & static assets are network-first so returning profiles always receive updates without clearing storage.
+  // Shell & static assets are network-first bypassing stale HTTP cache so returning profiles always receive updates without clearing storage.
   event.respondWith(
-    fetch(req)
+    fetch(new Request(req, { cache: "no-cache" }))
       .then((res) => {
         if (res && res.ok && isCacheableShellPath(url.pathname)) {
           const clone = res.clone();
