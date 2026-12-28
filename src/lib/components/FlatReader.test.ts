@@ -949,4 +949,24 @@ describe("FlatReader narration integration", () => {
     const { host: h3 } = mountReader(threePagePub, { initialIndex: 3 });
     expect(h3.querySelector(".quiet-companion-sheet.quiet-verso-leaf")).not.toBeNull();
   });
+
+  it("enforces overflow hidden on reader leaves (no internal scrollbars) and exposes progress % in aria-label", async () => {
+    installSpreadMatchMedia(true);
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const readerCss = fs.readFileSync(path.resolve("src/styles/reader.css"), "utf8");
+    const appCss = fs.readFileSync(path.resolve("src/app.css"), "utf8");
+    expect(readerCss).toMatch(/\.quiet-sheet\.screen-page\s+\.screen-flow\s*\{[^}]*overflow-y:\s*hidden/);
+    expect(readerCss).toMatch(/\.quiet-companion-sheet\s*\{[^}]*overflow:\s*hidden/);
+    expect(appCss).toMatch(/\.story-render p:last-child/);
+    expect(appCss).toMatch(/\.quiet-companion-p\{display:block;line-height:1\.7;margin:0 0 \.7rem\}/);
+
+    const pub = makePublication();
+    const { host } = mountReader(pub, { initialIndex: 1 });
+    await vi.waitFor(() => {
+      flushSync();
+      const countBtn = host.querySelector(".reader-count");
+      expect(countBtn?.getAttribute("aria-label")).toMatch(/Pages 1–2 of 4,\s*25% through book/);
+    });
+  });
 });

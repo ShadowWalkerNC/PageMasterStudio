@@ -340,3 +340,101 @@ export function extractWordsFromRenderBlocks(blocks: RenderBlock[]): string[] {
   }
   return words;
 }
+
+export interface LeafBoxMetrics {
+  textWidthPx: number;
+  textBudgetPx: number;
+  artTextBudgetPx: number;
+  fullBleedTextBudgetPx: number;
+}
+
+/**
+ * Compute leaf prose width and vertical height budgets from live root font size
+ * (never hardcoding 16px when the app uses 18px root font) and actual paddings/footer.
+ */
+export function computeLeafMetrics(input: {
+  stageWidth: number;
+  stageHeight: number;
+  spreadMode: boolean;
+  rootFontPx: number;
+  leafPadLeft?: number;
+  leafPadRight?: number;
+  leafPadTop?: number;
+  leafPadBottom?: number;
+  footerHeightPx?: number;
+  borderPx?: number;
+  safetyPx?: number;
+}): LeafBoxMetrics {
+  const rem = Number.isFinite(input.rootFontPx) && input.rootFontPx > 0 ? input.rootFontPx : 18;
+  const leafW = input.spreadMode ? Math.floor(input.stageWidth / 2) : input.stageWidth;
+  const isShort = input.stageHeight <= 760;
+  const padL = input.leafPadLeft ?? (input.spreadMode ? Math.round(1.0 * rem) : Math.round(0.9 * rem));
+  const padR = input.leafPadRight ?? (input.spreadMode ? Math.round(1.0 * rem) : Math.round(0.9 * rem));
+  const padT = input.leafPadTop ?? (isShort ? Math.round(0.65 * rem) : Math.round(1.0 * rem));
+  const padB = input.leafPadBottom ?? (isShort ? Math.round(0.45 * rem) : Math.round(0.7 * rem));
+  const footerH = input.footerHeightPx ?? Math.round(1.65 * rem);
+  const border = input.borderPx ?? (input.spreadMode ? 4 : 0);
+  const safety = input.safetyPx ?? 14;
+
+  const textWidthPx = Math.max(120, Math.floor(leafW - padL - padR - (input.spreadMode ? 2 : 0)));
+  const innerH = Math.max(110, Math.floor(input.stageHeight - padT - padB - footerH - border - safety));
+  return {
+    textWidthPx,
+    textBudgetPx: innerH,
+    artTextBudgetPx: Math.max(88, Math.floor(innerH * 0.4)),
+    fullBleedTextBudgetPx: Math.max(88, Math.floor(innerH * 0.42)),
+  };
+}
+
+/**
+ * Partition a page's parsed blocks into contiguous `[startWord, endWord)` slices
+ * using an exact caller-supplied block height measurer and canonical `sliceRenderBlocks`.
+ */
+export function paginatePageByMeasure(
+  parsed: { blocks: RenderBlock[]; wordCount: number },
+  budgetForSlice: (sliceIdx: number) => number,
+  measureBlocksHeight: (blocks: RenderBlock[]) => number,
+  maxSlices = 64,
+): Array<[number, number]> {
+  const totalWords = parsed.wordCount;
+  if (totalWords <= 0) return [[0, 0]];
+
+  const ranges: Array<[number, number]> = [];
+  let start = 0;
+  let safety = 0;
+  while (start < totalWords && safety < maxSlices) {
+    safety += 1;
+    const budget = Math.max(48, budgetForSlice(ranges.length));
+    const remainingSlice = sliceRenderBlocks(parsed.blocks, start, totalWords);
+    if (measureBlocksHeight(remainingSlice) <= budget) {
+      ranges.push([start, totalWords]);
+      break;
+    }
+
+    let lo = 1;
+    let hi = totalWords - start;
+    let best = 1;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = sliceRenderBlocks(parsed.blocks, start, start + mid);
+      if (measureBlocksHeight(candidate) <= budget) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    ranges.push([start, start + best]);
+    start += best;
+  }
+  return ranges.length > 0 ? ranges : [[0, totalWords]];
+}
+
+/**
+ * Leaf footer label showing slice progress for multi-slice pages so facing slices
+ * of the same source page are clearly distinguishable (e.g. "1 (1/4)", "1 (2/4)").
+ */
+export function formatLeafFooterLabel(slot: ReaderSlot | null | undefined): string {
+  if (!slot || slot.kind !== "page-slice") return "";
+  return formatSliceTag(slot);
+}

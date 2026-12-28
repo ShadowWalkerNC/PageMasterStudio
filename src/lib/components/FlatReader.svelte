@@ -37,10 +37,13 @@
   import {
     buildPageRenderBlocks,
     buildReaderSlots,
+    computeLeafMetrics,
     computeSpreadPair,
+    formatLeafFooterLabel,
     formatReaderPositionLabel,
     isAtLastStep,
     nextStepSlot,
+    paginatePageByMeasure,
     prevStepSlot,
     resolveSlotForLocator,
     type RenderBlock,
@@ -156,12 +159,19 @@
     };
   });
 
+  let readerShellEl = $state<HTMLElement | null>(null);
   let headingEl = $state<HTMLHeadingElement | null>(null);
   let stageCenterEl = $state<HTMLDivElement | null>(null);
   let sheetEl = $state<HTMLDivElement | null>(null);
+  let companionSheetEl = $state<HTMLElement | null>(null);
+  let companionBodyEl = $state<HTMLElement | null>(null);
   let storyRenderEl = $state<HTMLDivElement | null>(null);
   let spreadMode = $state(false);
   let stageSize = $state<{ width: number; height: number }>({ width: 0, height: 0 });
+  let fontsReadyTick = $state(0);
+  let displayScaleTick = $state(0);
+  let overflowTightenByPage = $state<Record<string, number>>({});
+  let lastTightenResetKey = "";
   let sliceRangesByPage = $state<Record<string, Array<[number, number]>>>({});
   let slotIndex = $state(untrack(() => clampIndex(initialIndex)));
   let bookmarkLoaded = $state(false);
@@ -247,7 +257,40 @@
     return 1.12;
   }
 
-  // Re-measure exact viewport-fit slice boundaries when viewport, scale, or publication changes
+  // Track fonts ready and display scaling / visualViewport changes for re-measurement
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    let active = true;
+    const fontSet = document.fonts;
+    const bumpFonts = () => {
+      if (active) fontsReadyTick += 1;
+    };
+    if (fontSet?.ready) {
+      void fontSet.ready.then(bumpFonts).catch(() => {});
+    }
+    fontSet?.addEventListener?.("loadingdone", bumpFonts);
+
+    const bumpScale = () => {
+      if (active) displayScaleTick += 1;
+    };
+    window.visualViewport?.addEventListener("resize", bumpScale);
+    window.addEventListener("resize", bumpScale);
+    const dprQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+        : null;
+    dprQuery?.addEventListener?.("change", bumpScale);
+
+    return () => {
+      active = false;
+      fontSet?.removeEventListener?.("loadingdone", bumpFonts);
+      window.visualViewport?.removeEventListener("resize", bumpScale);
+      window.removeEventListener("resize", bumpScale);
+      dprQuery?.removeEventListener?.("change", bumpScale);
+    };
+  });
+
+  // Re-measure exact viewport-fit slice boundaries when viewport, fonts, scale, or publication changes
   $effect(() => {
     const w = stageSize.width;
     const h = stageSize.height;
@@ -255,32 +298,84 @@
     const scale = effectiveScale;
     const kids = isKidsMode;
     const wrap = wrapArt;
+    const fontsTick = fontsReadyTick;
+    const scaleTick = displayScaleTick;
     const pages = publication.pages;
     const parsedMap = renderBlocksByPage;
+    const pubId = publication.id;
+    const tightenMap = overflowTightenByPage;
+    void fontsTick;
+    void scaleTick;
     if (!(w > 160 && h > 140) || typeof document === "undefined") {
       return;
     }
 
-    const leafW = isSpread ? Math.floor(w / 2) : w;
-    const padX = isSpread ? 56 : 36;
-    const leafTextW = Math.max(120, leafW - padX);
-    const leafInnerH = Math.max(140, h - 54);
+    const resetKey = `${pubId}:${w}x${h}:${isSpread ? 1 : 0}:${scale}:${kids ? 1 : 0}:${wrap ? 1 : 0}:${fontsTick}:${scaleTick}`;
+    if (resetKey !== lastTightenResetKey) {
+      lastTightenResetKey = resetKey;
+      if (Object.keys(untrack(() => overflowTightenByPage)).length > 0) {
+        overflowTightenByPage = {};
+        return;
+      }
+    }
 
+    const rootFontPx =
+      parseFloat(window.getComputedStyle(document.documentElement).fontSize || "") || 18;
+    const mountedSheet = sheetEl && sheetEl.classList.contains("screen-page") ? sheetEl : null;
+    const sheetStyle = mountedSheet ? window.getComputedStyle(mountedSheet) : null;
+    const footerEl = mountedSheet?.querySelector(".quiet-sheet-page-num") as HTMLElement | null;
+    const footerHeightPx = footerEl
+      ? Math.ceil(
+          footerEl.getBoundingClientRect().height +
+            (parseFloat(window.getComputedStyle(footerEl).marginTop || "") || 0),
+        )
+      : undefined;
+    const metrics = computeLeafMetrics({
+      stageWidth: w,
+      stageHeight: h,
+      spreadMode: isSpread,
+      rootFontPx,
+      leafPadLeft: sheetStyle ? parseFloat(sheetStyle.paddingLeft) || undefined : undefined,
+      leafPadRight: sheetStyle ? parseFloat(sheetStyle.paddingRight) || undefined : undefined,
+      leafPadTop: sheetStyle ? parseFloat(sheetStyle.paddingTop) || undefined : undefined,
+      leafPadBottom: sheetStyle ? parseFloat(sheetStyle.paddingBottom) || undefined : undefined,
+      footerHeightPx,
+    });
+    const availW = [
+      flow && flow.clientWidth > 120 ? Math.floor(flow.clientWidth) : 0,
+      companionBodyEl && companionBodyEl.clientWidth > 120 ? Math.floor(companionBodyEl.clientWidth) : 0,
+      metrics.textWidthPx,
+    ].filter((v) => v > 0);
+    const probeWidthPx = Math.max(120, Math.min(...availW) - 2);
+    const availH = [
+      flow && flow.clientHeight > 110 ? Math.floor(flow.clientHeight) - 10 : 0,
+      companionBodyEl && companionBodyEl.clientHeight > 110
+        ? Math.floor(companionBodyEl.clientHeight) - 10
+        : 0,
+      metrics.textBudgetPx,
+    ].filter((v) => v > 0);
+    const probeBudgetPx = Math.max(88, Math.min(...availH));
+
+    const probeHost = readerShellEl ?? document.body;
     const probe = document.createElement("div");
     probe.setAttribute("aria-hidden", "true");
+    probe.className = "quiet-measure-probe";
     probe.style.position = "fixed";
     probe.style.visibility = "hidden";
     probe.style.pointerEvents = "none";
     probe.style.left = "-99999px";
     probe.style.top = "0";
-    probe.style.width = `${leafTextW}px`;
+    probe.style.width = `${probeWidthPx}px`;
     probe.style.boxSizing = "border-box";
-    probe.style.fontFamily = 'Georgia, "Times New Roman", serif';
-    probe.style.lineHeight = "1.7";
     probe.style.overflowWrap = "anywhere";
-    probe.style.padding = "0";
-    probe.style.margin = "0";
-    document.body.appendChild(probe);
+    probe.style.letterSpacing = "normal";
+    probe.style.wordSpacing = "normal";
+    probe.style.setProperty("--quiet-scale", String(scale));
+    const inner = document.createElement("div");
+    inner.style.boxSizing = "border-box";
+    inner.style.width = "100%";
+    probe.appendChild(inner);
+    probeHost.appendChild(probe);
 
     const nextRanges: Record<string, Array<[number, number]>> = {};
     try {
@@ -290,85 +385,24 @@
           nextRanges[p.id] = [[0, 0]];
           continue;
         }
-        const remPx = 16;
-        probe.style.fontSize = `${(fontSizeRemFor(p.font_size) * scale * remPx).toFixed(2)}px`;
+        inner.className = `story-render align-${p.text_align} size-${p.font_size}`;
         const hasArt = Boolean(p.image_file && p.layout !== "text-only");
         const isFull = hasArt && (p.layout === "full-bleed" || (kids && !wrap));
-        const firstBudget = hasArt
+        const tighten = tightenMap[p.id] ?? 0;
+        const firstRaw = hasArt
           ? isFull
-            ? Math.max(96, Math.floor(leafInnerH * 0.40))
-            : Math.max(100, Math.floor(leafInnerH * 0.36))
-          : Math.max(130, Math.floor(leafInnerH * 0.86));
-        const contBudget = Math.max(130, Math.floor(leafInnerH * 0.86));
+            ? Math.min(metrics.fullBleedTextBudgetPx, Math.floor(probeBudgetPx * 0.42))
+            : Math.min(metrics.artTextBudgetPx, Math.floor(probeBudgetPx * 0.4))
+          : probeBudgetPx;
 
-        const ranges: Array<[number, number]> = [];
-        let start = 0;
-        let safety = 0;
-        while (start < parsed.wordCount && safety < 64) {
-          safety += 1;
-          const budget = ranges.length === 0 ? firstBudget : contBudget;
-          const remaining = parsed.wordCount - start;
-          // Fast-path: check if entire remaining text fits
-          probe.innerHTML = renderSliceHtmlForMeasure(
-            parsed.blocks.length === 1 && start === 0
-              ? parsed.blocks
-              : (() => {
-                  const sBlocks: RenderBlock[] = [];
-                  for (const b of parsed.blocks) {
-                    const runs = [];
-                    for (const r of b.runs) {
-                      const parts = r.parts.filter((pt) => pt.kind !== "word" || (pt.index >= start && pt.index < parsed.wordCount));
-                      if (parts.some((pt) => pt.kind === "word")) runs.push({ kind: r.kind, parts });
-                    }
-                    if (runs.length > 0) sBlocks.push({ type: b.type, runs });
-                  }
-                  return sBlocks;
-                })(),
-          );
-          if (probe.scrollHeight <= budget) {
-            ranges.push([start, parsed.wordCount]);
-            break;
-          }
-          // Binary search largest word count fitting budget
-          let lo = 1;
-          let hi = remaining;
-          let best = 1;
-          while (lo <= hi) {
-            const mid = Math.floor((lo + hi) / 2);
-            const end = start + mid;
-            const candidateBlocks: RenderBlock[] = [];
-            for (const b of parsed.blocks) {
-              const runs = [];
-              for (const r of b.runs) {
-                let started = false;
-                const parts = [];
-                for (const pt of r.parts) {
-                  if (pt.kind === "word") {
-                    if (pt.index >= start && pt.index < end) {
-                      parts.push(pt);
-                      started = true;
-                    }
-                  } else if (started) {
-                    parts.push(pt);
-                  }
-                }
-                while (parts.length > 0 && parts[parts.length - 1].kind !== "word") parts.pop();
-                if (parts.length > 0) runs.push({ kind: r.kind, parts });
-              }
-              if (runs.length > 0) candidateBlocks.push({ type: b.type, runs });
-            }
-            probe.innerHTML = renderSliceHtmlForMeasure(candidateBlocks);
-            if (probe.scrollHeight <= budget) {
-              best = mid;
-              lo = mid + 1;
-            } else {
-              hi = mid - 1;
-            }
-          }
-          ranges.push([start, start + best]);
-          start += best;
-        }
-        nextRanges[p.id] = ranges;
+        nextRanges[p.id] = paginatePageByMeasure(
+          parsed,
+          (sliceIdx) => Math.max(64, (sliceIdx === 0 ? firstRaw : probeBudgetPx) - tighten),
+          (candidateBlocks) => {
+            inner.innerHTML = renderSliceHtmlForMeasure(candidateBlocks);
+            return inner.getBoundingClientRect().height;
+          },
+        );
       }
     } finally {
       probe.remove();
@@ -390,6 +424,65 @@
     }
   });
 
+  // Post-render true-DOM fit guard: tighten any visible leaf still overflowing by >= 1px
+  $effect(() => {
+    void safeSlotIndex;
+    void sliceRangesByPage;
+    void imageUri;
+    void companionImageUri;
+    void fontsReadyTick;
+    void displayScaleTick;
+    const activePageId = activeSlot.kind === "page-slice" ? activeSlot.pageId : null;
+    const compPageId =
+      companionSlot && companionSlot.kind === "page-slice" ? companionSlot.pageId : null;
+    if (!activePageId && !compPageId) return;
+    let cancelled = false;
+    const verify = () => {
+      if (cancelled) return;
+      const updates: Record<string, number> = {};
+      if (activePageId && flow && flow.clientHeight > 0) {
+        const ov = Math.ceil(flow.scrollHeight - flow.clientHeight);
+        if (ov >= 1) {
+          const prev = untrack(() => overflowTightenByPage[activePageId] ?? 0);
+          if (prev < 280) updates[activePageId] = prev + Math.max(24, ov + 16);
+        }
+      }
+      if (compPageId) {
+        const bodyOv =
+          companionBodyEl && companionBodyEl.clientHeight > 0
+            ? Math.ceil(companionBodyEl.scrollHeight - companionBodyEl.clientHeight)
+            : 0;
+        const sheetOv =
+          companionSheetEl && companionSheetEl.clientHeight > 0
+            ? Math.ceil(companionSheetEl.scrollHeight - companionSheetEl.clientHeight)
+            : 0;
+        const ov = Math.max(bodyOv, sheetOv);
+        if (ov >= 1) {
+          const prev = untrack(() => overflowTightenByPage[compPageId] ?? 0);
+          if (prev < 280) {
+            updates[compPageId] = Math.max(
+              updates[compPageId] ?? 0,
+              prev + Math.max(24, ov + 16),
+            );
+          }
+        }
+      }
+      if (Object.keys(updates).length > 0) {
+        overflowTightenByPage = { ...untrack(() => overflowTightenByPage), ...updates };
+      }
+    };
+    void tick().then(() => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => verify());
+      } else {
+        verify();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
   let slots = $derived(
     buildReaderSlots(publication.pages, renderBlocksByPage, sliceRangesByPage),
   );
@@ -404,6 +497,9 @@
   let index = $derived(activeSlot.pageIndex);
   let positionLabel = $derived(
     formatReaderPositionLabel(slots, safeSlotIndex, publication.pages.length, spreadMode),
+  );
+  let progressPct = $derived(
+    maxSlot > 0 ? Math.round((Math.min(safeSlotIndex, maxSlot) / maxSlot) * 100) : 0,
   );
   let atLastStep = $derived(isAtLastStep(safeSlotIndex, maxSlot, spreadMode));
 
@@ -1525,6 +1621,7 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <section
+  bind:this={readerShellEl}
   class={`quiet-reader-shell theme-${readerSettings.deskTheme}`}
   class:controls-hidden={controlsHidden}
 >
@@ -1986,13 +2083,14 @@
                     </div>
                   </div>
                 </div>
-                <span class="quiet-sheet-page-num" aria-hidden="true">{index}</span>
+                <span class="quiet-sheet-page-num" aria-hidden="true">{formatLeafFooterLabel(activeSlot)}</span>
               </div>
             {/snippet}
 
             {#snippet companionLeaf()}
               {#if companionPage && companionIndex !== null}
                 <button
+                  bind:this={companionSheetEl}
                   type="button"
                   class="quiet-companion-sheet"
                   class:is-left={!isLeftLeaf}
@@ -2005,7 +2103,7 @@
                   onclick={() => companionSlot && setSlot(companionSlot.slotIndex)}
                   aria-label={`Focus page ${companionIndex} of ${pageCount}`}
                 >
-                  <span class="quiet-companion-body">
+                  <span class="quiet-companion-body" bind:this={companionBodyEl}>
                     {#if companionImageUri && companionPage.layout !== "text-only" && companionSlot?.showArt && !isSharedSpreadArt}
                       <span class="quiet-companion-plate" class:is-full-bleed-plate={companionFullBleed}>
                         <img
@@ -2042,7 +2140,7 @@
                       {/if}
                     </span>
                   </span>
-                  <span class="quiet-companion-page-num" aria-hidden="true">{companionIndex}</span>
+                  <span class="quiet-companion-page-num" aria-hidden="true">{formatLeafFooterLabel(companionSlot)}</span>
                 </button>
               {:else}
                 <div class="quiet-companion-sheet quiet-verso-leaf is-right" aria-hidden="true">
@@ -2170,7 +2268,7 @@
             type="button"
             class="btn btn-secondary btn-compact reader-count"
             aria-expanded={markersOpen}
-            aria-label="Jump to page"
+            aria-label={`Jump to page (${positionLabel}, ${progressPct}% through book)`}
             onclick={() => (markersOpen = !markersOpen)}
           >
             {positionLabel}

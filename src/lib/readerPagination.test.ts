@@ -3,11 +3,14 @@ import type { PublicationPage } from "./types";
 import {
   buildPageRenderBlocks,
   buildReaderSlots,
+  computeLeafMetrics,
   computeSpreadPair,
   extractWordsFromRenderBlocks,
+  formatLeafFooterLabel,
   formatReaderPositionLabel,
   isAtLastStep,
   nextStepSlot,
+  paginatePageByMeasure,
   prevStepSlot,
   resolveSlotForLocator,
   sliceRenderBlocks,
@@ -111,5 +114,77 @@ describe("readerPagination", () => {
     expect(formatReaderPositionLabel(slots, 1, 2, true)).toBe("Pages 1 (1/2)–1 (2/2) of 2");
     expect(formatReaderPositionLabel(slots, 3, 2, true)).toBe("Page 2 of 2");
     expect(formatReaderPositionLabel(slots, 1, 2, false)).toBe("Page 1 (1/2) of 2");
+    expect(formatLeafFooterLabel(slots[0])).toBe("");
+    expect(formatLeafFooterLabel(slots[1])).toBe("1 (1/2)");
+    expect(formatLeafFooterLabel(slots[2])).toBe("1 (2/2)");
+    expect(formatLeafFooterLabel(slots[3])).toBe("2");
+  });
+
+  it("computes leaf box metrics using live root font size rather than hardcoded 16px", () => {
+    const m16 = computeLeafMetrics({
+      stageWidth: 1200,
+      stageHeight: 590,
+      spreadMode: true,
+      rootFontPx: 16,
+    });
+    const m18 = computeLeafMetrics({
+      stageWidth: 1200,
+      stageHeight: 590,
+      spreadMode: true,
+      rootFontPx: 18,
+    });
+    expect(m18.textWidthPx).toBeLessThan(m16.textWidthPx);
+    expect(m18.textBudgetPx).toBeLessThan(m16.textBudgetPx);
+
+    const exact = computeLeafMetrics({
+      stageWidth: 1200,
+      stageHeight: 590,
+      spreadMode: true,
+      rootFontPx: 18,
+      leafPadLeft: 20,
+      leafPadRight: 20,
+      leafPadTop: 12,
+      leafPadBottom: 10,
+      footerHeightPx: 26,
+      borderPx: 4,
+      safetyPx: 6,
+    });
+    expect(exact.textWidthPx).toBe(558);
+    expect(exact.textBudgetPx).toBe(532);
+  });
+
+  it("paginates a 14-paragraph page with zero word loss under tight budgets", () => {
+    const text = Array.from(
+      { length: 14 },
+      (_, i) => `Paragraph ${i + 1} tells a gentle **story** about *flowers* in the sunny garden lane.`,
+    ).join("\n");
+    const parsed = buildPageRenderBlocks(text);
+    const allWords = extractWordsFromRenderBlocks(parsed.blocks);
+
+    // Simulated deterministic height measurer: each line costs 24px, each paragraph break costs 12px
+    const measure = (blocks: ReturnType<typeof sliceRenderBlocks>) => {
+      let h = 0;
+      blocks.forEach((b, idx) => {
+        const words = extractWordsFromRenderBlocks([b]).length;
+        const lines = Math.max(1, Math.ceil(words / 6));
+        h += lines * 24 + (idx < blocks.length - 1 ? 12 : 0);
+      });
+      return h;
+    };
+
+    const rangesNormal = paginatePageByMeasure(parsed, () => 220, measure);
+    const rangesTight = paginatePageByMeasure(parsed, () => 140, measure);
+    expect(rangesNormal.length).toBeGreaterThanOrEqual(2);
+    expect(rangesTight.length).toBeGreaterThan(rangesNormal.length);
+
+    for (const ranges of [rangesNormal, rangesTight]) {
+      const rebuilt: string[] = [];
+      for (const [s, e] of ranges) {
+        const sliced = sliceRenderBlocks(parsed.blocks, s, e);
+        expect(measure(sliced)).toBeLessThanOrEqual(ranges === rangesNormal ? 220 : 140);
+        rebuilt.push(...extractWordsFromRenderBlocks(sliced));
+      }
+      expect(rebuilt).toEqual(allWords);
+    }
   });
 });
