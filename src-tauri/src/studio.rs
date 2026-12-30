@@ -2271,10 +2271,11 @@ mod tests {
 
     #[test]
     fn bundle_import_real_gutenberg_source_bytes_preserved_and_thumbnails_decoded() {
+        // Public PG14838 derivative with the original 28 illustrations and cover.
         const PINNED_PG14838_SHA256: &str =
-            "11cf577316a5813923382a62c683478754c4496f31e4a01198504cc6c53f4d00";
-        let real_dir = Path::new(r"C:\Users\white\Portfolio-QA\PageMaster-Public-Domain-Real-Books-20261224\Native-Private-Review");
-        let peter = real_dir.join("PG14838-The-Tale-of-Peter-Rabbit.pagemaster");
+            "96106d8061251632892685bc4463eebc8a8202ed12209b0fe09d8062c1f3b439";
+        let peter = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pg14838/The-Tale-of-Peter-Rabbit.pagemaster");
         assert!(peter.is_file(), "required real fixture missing: {}", peter.display());
         let orig_bytes = fs::read(&peter).unwrap();
         let orig_sha = sha256_hex(&orig_bytes);
@@ -2340,6 +2341,25 @@ mod tests {
         assert!(rep.cover_dimensions.is_some());
         assert_eq!(rep.matched_image_pages.len(), 28);
         assert_eq!(rep.missing_image_pages, vec![29]);
+        fn assert_png_thumbnail(uri: &str) {
+            use base64::Engine as _;
+            let encoded = uri.strip_prefix("data:image/png;base64,").expect("PNG thumbnail URI");
+            let bytes = BASE64.decode(encoded).expect("valid base64 thumbnail");
+            let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .expect("decodable PNG thumbnail");
+            assert!(decoded.width() > 0 && decoded.height() > 0);
+        }
+        assert_png_thumbnail(rep.cover_thumbnail_data_uri.as_deref().unwrap());
+        assert_eq!(rep.pages.len(), 29);
+        for (i, page) in rep.pages.iter().enumerate() {
+            let n = i + 1;
+            assert_eq!(page.image_sha256.as_ref(), expected_page_shas.get(&n), "page {n}");
+            if expected_page_shas.contains_key(&n) {
+                assert_png_thumbnail(page.image_thumbnail_data_uri.as_deref().unwrap());
+            } else {
+                assert!(page.image_thumbnail_data_uri.is_none());
+            }
+        }
 
         let db_dir = tempfile::tempdir().unwrap();
         let db_path = db_dir.path().join("pg.db");
