@@ -497,6 +497,23 @@ function renderLandingView() {
   ]);
 
   mainEl.appendChild(hero);
+  const desktop = el("section", { class: "landing-section", "aria-labelledby": "desktop-heading" }, [
+    el("h3", { id: "desktop-heading", text: "Inside PageMaster Studio 0.1.0 for Windows" }),
+    el("div", { class: "landing-gallery desktop-gallery" }, [
+      ["bookcase", "Peter Rabbit on the Picture Books shelf", "Find a favorite on the wooden bookcase."],
+      ["grid", "Peter Rabbit grid card with Read and Builder buttons", "Choose Read or Builder from the same book card."],
+      ["reader-tools", "Reader display, type size and theme settings", "Choose a reading view, text size and theme."],
+    ].map(([name, alt, caption]) => el("figure", { class: "landing-shot" }, [
+      el("img", { src: "/screenshots/windows-0.1.0-" + name + ".png", alt, loading: "lazy" }),
+      el("figcaption", { text: caption }),
+    ]))),
+    el("p", { class: "meta" }, [
+      "Cropped views of the installed Windows app. This copy of ",
+      el("a", { href: "https://www.gutenberg.org/ebooks/14838", rel: "noreferrer", text: "The Tale of Peter Rabbit" }),
+      " was imported from EPUB as 39 pages. The 1902 edition on the public shelf has 29 pages.",
+    ]),
+  ]);
+  mainEl.appendChild(desktop);
   mainEl.appendChild(gallery);
   mainEl.appendChild(pillars);
   mainEl.appendChild(projectLinks());
