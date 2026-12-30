@@ -724,7 +724,7 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v12/);
+  assert.match(sw, /pagemaster-shell-v13/);
   assert.match(sw, /SW_UPDATED/);
   assert.match(sw, /client\.navigate/);
   assert.match(sw, /cache:\s*"reload"/);
@@ -1472,7 +1472,7 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
     assert.match(appJs, /return openLandingView\(\);/);
 
     const swJs = await (await fetch(`${base}/sw.js`)).text();
-    assert.match(swJs, /pagemaster-shell-v12/);
+    assert.match(swJs, /pagemaster-shell-v13/);
     assert.match(swJs, /SW_UPDATED/);
     assert.match(swJs, /client\.navigate/);
   } finally {

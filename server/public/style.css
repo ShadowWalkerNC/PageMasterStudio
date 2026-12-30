@@ -1055,6 +1055,11 @@ main {
   object-fit: contain;
   border-radius: 6px;
 }
+.desktop-gallery .landing-shot img {
+  height: auto;
+  aspect-ratio: 5 / 3;
+  background: var(--paper);
+}
 .landing-shot figcaption {
   margin-top: 0.4rem;
   font-size: 0.82rem;

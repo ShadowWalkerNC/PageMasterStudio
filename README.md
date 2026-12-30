@@ -24,17 +24,19 @@ No account, no GPU required, no network calls from the desktop app, and no cloud
 
 See [CHANGELOG.md](CHANGELOG.md) for recent changes and [ROADMAP.md](ROADMAP.md) for shipped slices and future milestones.
 
-## Earlier desktop screenshots
+## Inside the Windows app
 
-These historical examples show an older layout. The public catalog and locally installed library are separate.
+These screenshots show the regular installed PageMaster Studio 0.1.0 on Windows x64. Each image is cropped to the relevant controls or public book. The [Peter Rabbit EPUB](https://www.gutenberg.org/ebooks/14838) shown here imported as 39 pages. The [hosted 1902 edition](https://pagemaster-web-production.up.railway.app/app#book/the-tale-of-peter-rabbit-1902-illustrated-edition) has 29 pages. The desktop library is separate from the hosted catalog.
 
-| Empty Shelf (Direct Import & Create) | Wooden Bookcase & Collection Bays |
-| --- | --- |
-| ![Empty shelf showing Create, Import Backup, and Import EPUB](docs/screenshots/pagemaster-empty-shelf.png) | ![Wooden bookcase with public-domain classics](docs/screenshots/pagemaster-bookcase-public.png) |
+| Bookcase | Grid | Reader tools |
+| --- | --- | --- |
+| ![Peter Rabbit on the Picture Books shelf](server/public/screenshots/windows-0.1.0-bookcase.png) | ![Grid card with the Read and Builder buttons](server/public/screenshots/windows-0.1.0-grid.png) | ![Quiet Page, type size and theme controls](server/public/screenshots/windows-0.1.0-reader-tools.png) |
 
-| Two-Page Reader (Uncropped Vintage Plates) | EPUB Fidelity Preview |
-| --- | --- |
-| ![The Tale of Peter Rabbit two-page spread](docs/screenshots/pagemaster-reader-public.png) | ![EPUB import fidelity preview for The Basket of Flowers](docs/screenshots/pagemaster-epub-preview.png) |
+### Replacing an earlier Windows installation
+
+Back up your books and verify the backup before removing an earlier installation. Close PageMaster and use **Settings → Apps → Installed apps → PageMaster Studio → Uninstall**. The supplied uninstaller leaves the separate book data folder in place. Keep your backup until your library is verified. If Windows blocks an action or requests deletion of book data, stop. Setup cannot overwrite or repair an existing installation.
+
+For an earlier build that also displays 0.1.0, compare the installer checksum above. After installation, the [release manifest](scripts/windows-x64/payload/RELEASE-MANIFEST.json) identifies the matching GUI and CLI hashes.
 
 ## Features (`review/release-sprint-20261227`)
 
