@@ -99,10 +99,22 @@ body {
   width: 2.35rem;
   height: 2.35rem;
   border-radius: 10px;
-  background: var(--accent);
-  font-weight: 700;
-  font-size: 1rem;
+  object-fit: contain;
+  background: transparent;
 }
+.pm-ui-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 0.35em;
+  vertical-align: -0.12em;
+  background-color: currentColor;
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+}
+.pm-icon-library { mask-image: url("/icons/library.svg"); }
+.pm-icon-export { mask-image: url("/icons/export.svg"); }
 .brand h1 { margin: 0; font-size: 1.15rem; line-height: 1.2; overflow-wrap: anywhere; }
 .brand-sub { margin: 0; font-size: 0.76rem; color: #e8dac6; overflow-wrap: anywhere; }
 .topbar-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; min-width: 0; }
