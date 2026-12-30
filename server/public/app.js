@@ -866,6 +866,42 @@ function filteredBooks() {
   );
 }
 
+function shelfCover(book) {
+  const box = el("div", { class: "cover-box", style: `--trim-aspect:${trimAspect(book.trim)}` });
+  const heading = el("h3", { text: book.title });
+  const author = el("p", { class: "meta", text: `by ${book.author}` });
+  const parts = [box, heading, author];
+
+  function typeset() {
+    const title = String(book.title);
+    const match = title.match(/^(.*?) \(([^()]*Edition[^()]*|1922 Text and Original Art)\)(?: - (Part \d+ of \d+))?$/i);
+    const [mainTitle, ...subtitle] = (match?.[1] || title).split(" / ");
+    const edition = [match?.[2], match?.[3]].filter(Boolean).join(" · ");
+    const palette = ["pine", "oxblood", "ink", "plum", "teal", "umber"];
+    const key = Array.from(title).reduce((sum, ch) => sum + ch.codePointAt(0), 0);
+    box.className = "cover-box type-cover " + palette[key % palette.length];
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", "Typeset cover");
+    const face = el("div", { class: "type-face" });
+    if (edition) face.appendChild(el("p", { class: "type-edition", text: edition }));
+    heading.textContent = mainTitle;
+    heading.className = mainTitle.length > 36 ? "type-long" : "";
+    author.className = "type-author";
+    face.append(heading, el("span", { class: "type-ornament", "aria-hidden": "true", text: "◆" }), author);
+    box.replaceChildren(face);
+    if (subtitle.length) face.after(el("p", { class: "type-subtitle", text: subtitle.join(" / ") }));
+  }
+
+  if (book.cover_url) {
+    const image = el("img", { src: book.cover_url, alt: book.cover_alt || "", onerror: typeset });
+    box.appendChild(image);
+  } else {
+    typeset();
+    parts.length = 1;
+  }
+  return parts;
+}
+
 function renderShelfResults() {
   if (!shelfResultsEl) return;
   clear(shelfResultsEl);
@@ -963,21 +999,8 @@ function renderShelfResults() {
 
   const grid = el("ul", { class: "shelf-grid" });
   for (const b of pageItems) {
-    const coverBox = el("div", {
-      class: "cover-box",
-      style: `--cover-color:${b.cover_color || "#8c3f1d"};--trim-aspect:${trimAspect(b.trim)}`,
-    });
-    if (b.cover_url) {
-      coverBox.appendChild(el("img", { src: b.cover_url, alt: b.cover_alt || `${b.title} cover` }));
-    } else {
-      coverBox.setAttribute("aria-hidden", "true");
-      coverBox.appendChild(el("span", { text: "Cover unavailable" }));
-    }
-
     const cardChildren = [
-      coverBox,
-      el("h3", { text: b.title }),
-      el("p", { class: "meta", style: "margin:0", text: `by ${b.author}` }),
+      ...shelfCover(b),
       el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem" }, [
         el("span", { class: "badge", text: ageLabel(b.age_band) }),
         el("span", { class: "badge", text: `${b.page_count} pages` }),

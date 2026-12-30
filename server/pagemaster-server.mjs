@@ -507,6 +507,43 @@ export function createPageMasterServer(options = {}) {
     return safeTimingEqual(sig, expected);
   }
 
+  // These three admitted editions contain the original cover as an interior
+  // plate. Never infer a cover from the first illustration or change the ZIP.
+  const coverPlates = new Map([
+    ["pg-46-public-illustrated-1", {
+      file: "assets/pg46-art-0001.jpg", caption: "A Christmas Carol, 1843 first-edition cover",
+      sha256: "5c6250447a3b1b65d5c4667d9d5fab4af52701531ca463cda87068a9fa2edd97",
+    }],
+    ["pg-74-public-illustrated-1", {
+      file: "assets/pg74-art-0001.jpg", caption: "Blue and gold cover of The Adventures of Tom Sawyer",
+      sha256: "3462846b5d6e7d157aee1176ba2ad0b4c51da0970ff9e6099127ef336bfa9bc2",
+    }],
+    ["pg-70841-public-illustrated", {
+      file: "assets/pg70841-art-001.jpg", caption: "Robinson Crusoe, 1920 illustrated edition cover",
+      sha256: "b73ca17d62ec5f8328cc70e354dee44f0ad12cd7d93001ea17b26330b528d97a",
+    }],
+  ]);
+
+  function verifiedPlate(parsed) {
+    const plate = coverPlates.get(parsed.book.id);
+    if (!plate || parsed.book.cover_image || !parsed.pages.some((page) => page.image === plate.file)) return null;
+    const entry = parsed.entries.get(plate.file);
+    if (!entry) return null;
+    try {
+      const bytes = extractZipEntry(parsed.buf, entry, 512 * 1024);
+      return crypto.createHash("sha256").update(bytes).digest("hex") === plate.sha256 ? plate : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function displayBook(entry, meta) {
+    const plate = meta.visibility === "public" && entry.plate;
+    return plate
+      ? { ...entry.book, cover_image: plate.file, cover_alt: plate.caption }
+      : entry.book;
+  }
+
   function scanLibrary() {
     const books = new Map();
     if (!fs.existsSync(libraryDir)) return books;
@@ -533,6 +570,7 @@ export function createPageMasterServer(options = {}) {
           mtimeMs: Math.round(st.mtimeMs),
           version: parsed.version,
           book: parsed.book,
+          plate: verifiedPlate(parsed),
           pages: parsed.pages,
           ...(parsed.reader_state ? { reader_state: parsed.reader_state } : {}),
         });
@@ -726,11 +764,12 @@ export function createPageMasterServer(options = {}) {
               meta.visibility === "unlisted" && meta.shareToken && ownerAuthed
                 ? `?token=${encodeURIComponent(meta.shareToken)}`
                 : "";
+            const book = displayBook(entry, meta);
             list.push({
               slug: entry.slug,
               filename: entry.filename,
               version: entry.version,
-              ...entry.book,
+              ...book,
               visibility: meta.visibility,
               allowDownload: meta.allowDownload,
               ...(ownerAuthed
@@ -745,8 +784,8 @@ export function createPageMasterServer(options = {}) {
                     termsAcceptedAt: meta.termsAcceptedAt,
                   }
                 : {}),
-              cover_url: entry.book.cover_image
-                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${entry.book.cover_image}`
+              cover_url: book.cover_image
+                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${book.cover_image}`
                 : null,
               download_url:
                 meta.allowDownload
@@ -935,6 +974,7 @@ export function createPageMasterServer(options = {}) {
             });
             return;
           }
+          const book = displayBook(entry, meta);
           const tokenSuffix =
             !ownerAuthed && meta.visibility === "unlisted" && meta.shareToken
               ? `?token=${encodeURIComponent(meta.shareToken)}`
@@ -945,9 +985,9 @@ export function createPageMasterServer(options = {}) {
             visibility: meta.visibility,
             allowDownload: meta.allowDownload,
             book: {
-              ...entry.book,
-              cover_url: entry.book.cover_image
-                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${entry.book.cover_image}${tokenSuffix}`
+              ...book,
+              cover_url: book.cover_image
+                ? `/api/books/${encodeURIComponent(entry.slug)}/asset/${book.cover_image}${tokenSuffix}`
                 : null,
             },
             pages: entry.pages.map((p) => ({
