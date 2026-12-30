@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  buildPublicDownloadZip,
   buildSafePublicationZip,
   extractZipEntry,
   isSafeAssetPath,
@@ -1081,7 +1082,9 @@ export function createPageMasterServer(options = {}) {
             return;
           }
           const rawDisk = fs.readFileSync(entry.fullPath);
-          const payload = includePrivateNotes ? rawDisk : buildSafePublicationZip(rawDisk);
+          const payload = includePrivateNotes ? rawDisk
+            : metaBook.visibility === "public" ? buildPublicDownloadZip(rawDisk)
+            : buildSafePublicationZip(rawDisk);
           res.writeHead(200, {
             "Content-Type": "application/octet-stream",
             "Content-Length": payload.length,

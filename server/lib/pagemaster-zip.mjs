@@ -365,6 +365,20 @@ export function readPagemasterFile(filePath, opts = {}) {
  * book metadata, pages, referenced safe assets, and valid word-timing cues only.
  */
 export function buildSafePublicationZip(rawBuf) {
+  return rebuildPublication(rawBuf, false);
+}
+
+// Only allow dates from reviewed source records keyed by the entire sanitized
+// download. Never copy private upload timestamps or infer dates from file times.
+const publicEditionDates = new Map(Object.entries(JSON.parse(
+  fs.readFileSync(new URL("./public-edition-dates.json", import.meta.url), "utf8"),
+)));
+
+export function buildPublicDownloadZip(rawBuf) {
+  return rebuildPublication(rawBuf, true);
+}
+
+function rebuildPublication(rawBuf, publicDownload) {
   const parsed = readPagemasterManifest(rawBuf, { includePrivateNotes: false });
   const narrationMeta = [];
   for (const p of parsed.pages) {
@@ -424,5 +438,14 @@ export function buildSafePublicationZip(rawBuf) {
     });
   }
 
+  const sanitized = buildZipBuffer(outEntries);
+  if (!publicDownload) return sanitized;
+  const fingerprint = crypto.createHash("sha256").update(sanitized).digest("hex");
+  const dates = publicEditionDates.get(fingerprint);
+  if (!dates) return sanitized;
+  const [created, updated] = dates;
+  cleanManifest.book.created_at = created;
+  cleanManifest.book.updated_at = updated;
+  outEntries[0].data = Buffer.from(JSON.stringify(cleanManifest), "utf8");
   return buildZipBuffer(outEntries);
 }

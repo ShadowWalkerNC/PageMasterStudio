@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildZipBuffer, MAX_ARCHIVE_BYTES, readPagemasterManifest } from "./lib/pagemaster-zip.mjs";
+import { extractZipEntry, buildPublicDownloadZip, buildSafePublicationZip, buildZipBuffer, MAX_ARCHIVE_BYTES, readPagemasterManifest } from "./lib/pagemaster-zip.mjs";
 import { createPageMasterServer, isLoopbackHost, parseArgs } from "./pagemaster-server.mjs";
 import { runUploadCli, validateUploadFilePath } from "./pagemaster-upload.mjs";
 import {
@@ -1589,4 +1589,20 @@ test("PG24160 measured continuation planner keeps stable denominator, zero orpha
   const denoms = new Set(desktopSlides.slice(1).map((s) => s.partCount));
   assert.equal(denoms.size, 1);
   assert.equal([...denoms][0], p2Slices.length);
+});
+
+test("unrecognized public downloads never copy upload timestamps or notes", () => {
+  const raw = makeSyntheticArchive("Uncatalogued");
+  const unpack = bytes => JSON.parse(extractZipEntry(bytes, readPagemasterManifest(bytes).entries.get("manifest.json"), 4194304));
+  const manifest = unpack(raw);
+  manifest.book.created_at = "PRIVATE_CREATION";
+  manifest.book.updated_at = "PRIVATE_EDIT";
+  const archive = buildZipBuffer([{ name: "manifest.json", data: JSON.stringify(manifest) }]);
+  const sanitized = buildSafePublicationZip(archive);
+  const download = buildPublicDownloadZip(archive);
+  assert.deepEqual(download, sanitized);
+  const clean = unpack(download);
+  assert.equal(clean.book.created_at, undefined);
+  assert.equal(clean.book.updated_at, undefined);
+  assert.equal(clean.reader_state, undefined);
 });
