@@ -131,17 +131,13 @@ h2[tabindex="-1"]:focus {
 }
 
 .brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.15rem;
-  height: 2.15rem;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 800;
-  font-size: 0.95rem;
-  letter-spacing: 0.03em;
+  display: block;
+  width: clamp(7rem, 19vw, 10rem);
+  height: auto;
+  object-fit: contain;
+  border-radius: 5px;
+  background: #fff8ea;
+  flex-shrink: 0;
 }
 
 .brand-text {
@@ -152,8 +148,14 @@ h2[tabindex="-1"]:focus {
 }
 
 .brand-title {
-  font-size: 1.15rem;
-  font-weight: 800;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0,0,0,0);
+  white-space: nowrap;
 }
 
 .brand-sub {
@@ -4347,5 +4349,285 @@ h2[tabindex="-1"]:focus {
   .bookcase-frame .book-spine:hover:not(:disabled),
   .bookcase-frame .book-spine:focus-visible:not(:disabled) {
     transform: none !important;
+  }
+}
+
+/* R5.1 authoring workspace: focus editing rather than three cramped panels.
+   Output layout remains a book property; the editing arrangement is independent. */
+.is-builder .builder-topbar-left { flex: 1 1 16rem; }
+.is-builder .builder-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-builder .builder-progress { flex: 0 1 auto; min-width: 0; }
+.is-builder .builder-workspace-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .65rem; flex-shrink: 0; }
+.is-builder .builder-focus-controls { display: flex; flex-wrap: wrap; gap: .25rem; }
+.is-builder .builder-focus-controls .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.is-builder .builder-workspace-toolbar .layout-control { flex-wrap: wrap; align-items: center; border-right: 0; }
+.is-builder .builder-workspace .builder-spread { grid-template-columns: minmax(0,1fr) minmax(0,1fr); grid-template-rows: minmax(0,1fr); min-height: 0; }
+.is-builder .builder-workspace .builder-spread.layout-text-only { grid-template-columns: minmax(0,1fr); }
+.is-builder .builder-workspace .builder-spread .art-pane { display: flex; flex-direction: column; background: var(--card); border-color: var(--border); min-height: 0; }
+.is-builder .builder-workspace .builder-spread.layout-text-only .art-pane { display: none; }
+.is-builder .builder-workspace .builder-spread .art-frame { flex: 1 1 auto; height: auto; max-height: none; min-height: 7rem; background: var(--cream); border-color: var(--border); }
+.is-builder .builder-workspace .builder-spread .art-frame img { width: 100%; height: 100%; object-fit: contain; }
+.is-builder .builder-workspace .builder-spread .pane-header,
+.is-builder .builder-workspace .builder-spread .alt-field { background: transparent; padding: 0; }
+.is-builder .builder-workspace[data-edit-view="story"] .builder-spread,
+.is-builder .builder-workspace[data-edit-view="art"] .builder-spread { grid-template-columns: minmax(0,1fr); }
+.is-builder .builder-workspace[data-edit-view="story"] .art-pane,
+.is-builder .builder-workspace[data-edit-view="art"] .text-pane { display: none; }
+.is-builder .builder-workspace[data-edit-view="art"] .builder-spread.layout-text-only .art-pane { display: flex; }
+.is-builder .builder-workspace .text-pane { min-height: 0; overflow-y: auto; }
+.is-builder .builder-workspace .editor-body { min-height: 5rem; }
+.is-builder .builder-context-details { border: 1px solid var(--border); border-radius: 7px; padding: .25rem .45rem; flex-shrink: 0; }
+.is-builder .builder-context-details summary { cursor: pointer; font-weight: 700; color: var(--ink-soft); min-height: 32px; display: list-item; line-height: 32px; }
+.is-builder .builder-context-details[open] > .art-meta-fields,
+.is-builder .builder-context-details[open] > .layout-thumb-strip { margin-top: .4rem; }
+.is-builder .builder-context-details .art-meta-fields { grid-template-columns: minmax(0,1fr); }
+.is-builder .builder-tabpanel > .editor-footer { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .35rem .6rem; margin-top: .3rem; flex-shrink: 0; }
+.is-builder .dock-page-label { font-weight: 700; font-size: .82rem; white-space: nowrap; }
+.is-builder .page-management-menu { position: relative; }
+.is-builder .page-management-menu > summary { cursor: pointer; font-weight: 700; font-size: .82rem; padding: .35rem .45rem; }
+.is-builder .page-management-actions { display: flex; flex-wrap: wrap; gap: .25rem; }
+@media (max-height: 760px) {
+  .is-builder .builder-progress .progress-track { display: none; }
+  .is-builder .builder-progress .progress-metrics { gap: .25rem; }
+  .is-builder .builder-workspace-toolbar .btn { min-height: 32px; padding: .23rem .45rem; }
+  .is-builder .builder-workspace.has-live-preview { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  .is-builder .builder-workspace.has-live-preview > .builder-spread { display: none; }
+  .is-builder .builder-workspace .spread-live-preview { max-height: none; min-height: 0; overflow-y: auto; }
+  .is-builder .builder-workspace .spread-preview-sheet { max-width: 34rem; flex: 0 0 auto; overflow-y: visible; }
+  .is-builder .builder-workspace .spread-preview-sheet.reader-layout-full-bleed.has-art .spread-preview-prose { background: #fffdf8; }
+  .is-builder .builder-dock .page-chip { min-height: 36px; min-width: 40px; }
+}
+@media (max-width: 70rem) {
+  .is-builder .builder-workspace.has-live-preview > .builder-spread { display: none; }
+  .is-builder .builder-workspace.has-live-preview { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+}
+@media (max-width: 60rem) {
+  .is-builder .builder-workspace[data-edit-view="both"] .builder-spread { grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto; }
+  .is-builder .builder-workspace[data-edit-view="both"] .spread-pane { min-height: 16rem; }
+  .is-builder .builder-workspace-toolbar .layout-control { flex: 1 1 9rem; }
+  .is-builder .builder-dock { gap: .25rem; }
+  .is-builder .dock-nav { flex: 1 1 15rem; }
+}
+
+/* Art Top is an output setting; compact authoring keeps the same two-pane or focused arrangement. */
+@media (max-height: 760px) {
+  .is-builder .builder-tabpanel .builder-workspace .builder-spread.layout-art-top { grid-template-rows: minmax(0,1fr); }
+  .is-builder .builder-tabpanel .builder-workspace .builder-spread.layout-art-top .art-frame { height: auto; max-height: none; min-height: 7rem; }
+}
+@media (max-width: 60rem) and (max-height: 760px) {
+  .is-builder .builder-tabpanel .builder-workspace[data-edit-view="both"] .builder-spread.layout-art-top { grid-template-rows: auto auto; }
+}
+
+
+/* Compact Builder layout preview: fit in the available stage, not the
+   window width. Detail mode deliberately uses one scrolling region. */
+.is-builder .builder-workspace .spread-live-preview.is-fit-preview {
+  overflow: hidden;
+  min-height: 0;
+}
+.preview-view-controls { display: flex; flex-wrap: wrap; gap: .2rem; }
+.preview-view-controls .btn[aria-pressed="true"] {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--ink);
+}
+.spread-preview-stage { min-width: 0; min-height: 0; }
+.spread-preview-stage.is-fit-stage {
+  display: grid;
+  place-items: center;
+  flex: 1 1 0;
+  container-type: size;
+  overflow: hidden;
+}
+.is-builder .builder-workspace .is-fit-stage .spread-preview-sheet {
+  width: min(100cqw, calc(100cqh * var(--preview-ratio, 1)));
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  height: auto;
+  margin: 0;
+  padding: clamp(.12rem, 1.5cqh, .65rem);
+  overflow: auto;
+}
+.is-fit-stage .spread-preview-sheet .spread-preview-prose {
+  font-size: clamp(.32rem, 3.2cqh, 1rem);
+}
+.is-fit-stage .spread-preview-sheet .spread-preview-plate {
+  margin: 0 auto .2rem;
+  padding: .1rem;
+}
+.is-fit-stage .spread-preview-sheet .spread-preview-plate img {
+  max-height: 48cqh;
+  object-fit: contain;
+}
+.is-fit-stage .spread-preview-sheet .spread-preview-plate figcaption {
+  font-size: clamp(.28rem, 2.5cqh, .75rem);
+}
+/* Match the reader's text-safe fallback rather than previewing an opaque
+   plaque over an illustration with no declared author safe region. */
+.spread-preview-sheet.reader-layout-full-bleed.has-art.has-preview-copy {
+  padding: .35rem;
+  justify-content: flex-start;
+}
+.spread-preview-sheet.reader-layout-full-bleed.has-art.has-preview-copy .spread-preview-plate {
+  position: relative;
+  inset: auto;
+  flex: 1 1 50%;
+  min-height: 0;
+  width: 100%;
+  max-height: 58%;
+  overflow: hidden;
+}
+.spread-preview-sheet.reader-layout-full-bleed.has-art.has-preview-copy .spread-preview-plate img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.spread-preview-sheet.reader-layout-full-bleed.has-art.has-preview-copy .spread-preview-prose {
+  position: static;
+  flex: 0 0 auto;
+  margin: .2rem 0;
+  padding: .15rem .2rem;
+  border: none;
+  background: transparent;
+}
+.is-builder .builder-workspace .spread-live-preview:not(.is-fit-preview) {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.is-builder .spread-live-preview:not(.is-fit-preview) .spread-preview-sheet {
+  overflow: visible;
+  height: auto;
+  max-height: none;
+}
+
+.spread-preview-sheet.has-art:not(.has-preview-copy) .spread-preview-prose {
+  display: none;
+}
+
+/* Design Bible final control targets. Existing menus group secondary controls;
+   compact viewport rules reduce surrounding chrome, never the action target.
+   Keep page/layout sizing and measured reader stage unchanged. */
+:root {
+  --pm-compact-target: 40px;
+  --pm-save-target: 44px;
+  --pm-control-border: #8e785e;
+}
+@media (any-pointer: coarse), (max-width: 44rem) {
+  :root {
+    --pm-compact-target: 44px;
+    --pm-save-target: 48px;
+  }
+}
+/* Visible keyboard focus on dark espresso, dark reader, and shelf surfaces. */
+.app-header,
+.bookcase-frame {
+  --focus: #ffd091;
+}
+.is-reader .quiet-reader-shell.theme-paper,
+.is-reader .quiet-reader-shell.theme-cream,
+.is-reader .quiet-reader-shell.theme-dark {
+  --reader-chrome-btn-border: var(--pm-control-border);
+  --reader-input-border: var(--pm-control-border);
+}
+.is-reader .quiet-reader-shell.theme-dark {
+  --pm-control-border: #8c9bb2;
+}
+
+/* Readable interaction boundaries without making every decorative border dark. */
+:is(.btn-secondary, .tool-btn, .layout-thumb-btn, .builder-tab-btn, .page-chip,
+    .shelf-search-input, .reader-speed-select, .layout-select):not(:disabled):not([aria-selected="true"]):not([aria-pressed="true"]):not(.is-current):not(.is-pressed):not(.is-dirty) {
+  border-color: var(--pm-control-border);
+}
+/* Press and selected feedback is visible without movement or color alone. */
+:is(.btn, .brand-btn, .tool-btn, .layout-thumb-btn, .builder-tab-btn,
+    .page-chip, .reader-edge-turn):active:not(:disabled) {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+
+:is(.btn, .tool-btn, .layout-thumb-btn, .builder-tab-btn, .page-chip):is([aria-pressed="true"], [aria-selected="true"], .is-current, .is-pressed):not(:disabled) {
+  box-shadow: inset 0 -3px 0 currentColor;
+}
+
+/* The current page-first reader uses a popover for views/theme/type tools.
+   Keep that panel separately scrollable; the reading stage itself stays fixed. */
+.is-reader .quiet-reader-shell .quiet-tools .btn,
+.is-reader .quiet-reader-shell .reader-nav .btn,
+.is-reader .quiet-reader-shell .toolbar .btn,
+.is-reader .quiet-reader-shell .text-spread-nav .btn,
+.is-reader .reader-mode-bar .btn,
+.is-reader .quiet-reader-shell .reader-topbar .btn,
+.is-reader .quiet-reader-shell .reader-bottom-bar .btn,
+.is-reader .quiet-reader-shell .reader-tools-popover .btn,
+.is-reader .quiet-reader-shell .reader-show-controls-pill,
+.is-reader .quiet-reader-shell .reader-speed-select,
+.is-reader .quiet-reader-shell .reader-seek-slider {
+  min-height: var(--pm-compact-target);
+}
+.is-reader .quiet-reader-shell .reader-bottom-bar .reader-nav .btn {
+  min-height: var(--pm-compact-target);
+  min-width: var(--pm-compact-target);
+}
+.is-reader .quiet-reader-shell .reader-edge-turn {
+  width: var(--pm-compact-target);
+  min-width: var(--pm-compact-target);
+  min-height: var(--pm-compact-target);
+}
+.is-reader .quiet-reader-shell .reader-topbar,
+.is-reader .quiet-reader-shell .reader-bottom-bar {
+  padding-block: .1rem;
+  gap: .25rem;
+}
+.is-reader .quiet-reader-shell .reader-topbar-right,
+.is-reader .quiet-reader-shell .reader-bottom-bar .reader-nav,
+.is-reader .quiet-reader-shell .reader-voice-compact {
+  gap: .2rem;
+}
+.is-reader .quiet-reader-shell .reader-tools-popover {
+  top: calc(var(--pm-compact-target) + .65rem);
+  max-height: calc(100% - var(--pm-compact-target) - 1rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Library and editor controls keep their established group/menu structure. */
+.is-library .library-links .btn,
+.is-library .hero-actions .btn,
+.is-library .shelf-pagination .btn,
+.is-library .shelf-search-input,
+.is-builder .builder-topbar .btn,
+.is-builder .builder-tool-tabs .builder-tab-btn,
+.is-builder .builder-dock .btn,
+.is-builder .builder-workspace-toolbar .btn,
+.is-builder .builder-tabpanel .art-pane .btn,
+.is-builder .builder-tabpanel .alt-field input,
+.is-builder .builder-tabpanel .layout-thumb-btn,
+.is-builder .builder-tabpanel .tool-btn,
+.is-builder .builder-tabpanel .layout-select,
+.is-builder .builder-dock .page-chip {
+  min-height: var(--pm-compact-target);
+}
+.is-builder .builder-tabpanel .tool-btn,
+.is-builder .builder-dock .page-chip {
+  min-width: var(--pm-compact-target);
+}
+.is-builder .builder-context-details summary,
+.is-builder .page-management-menu > summary {
+  min-height: var(--pm-compact-target);
+  line-height: var(--pm-compact-target);
+  padding-block: 0;
+}
+.is-builder .builder-tabpanel .editor-footer .btn {
+  min-height: var(--pm-save-target);
+}
+@media (max-height: 760px) {
+  .is-builder .builder-topbar,
+  .is-builder .builder-dock,
+  .is-builder .builder-tabpanel > .editor-footer {
+    padding-block: .15rem;
+  }
+  .is-builder .builder-workspace-toolbar,
+  .is-builder .builder-focus-controls,
+  .is-builder .builder-topbar-actions,
+  .is-builder .builder-tabpanel .format-toolbar {
+    gap: .2rem;
   }
 }

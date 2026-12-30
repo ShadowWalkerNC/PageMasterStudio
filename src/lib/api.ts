@@ -4,12 +4,18 @@ import type {
   Book,
   BookWithPages,
   BundleInspectionReport,
+  CreatePrivateEditionInput,
+  CreatePrivateEditionResult,
+  PrivateEditionSceneReadiness,
   EpubCommitOverrides,
   EpubFidelityReport,
   IllustrationEstimate,
   IllustrationSettings,
+  KokoroCacheStats,
+  KokoroPrepareResult,
   NewBookInput,
   OfflineVoice,
+  OfflinePackReceipt,
   Page,
   PageNarrationStatus,
   PdfPreflightReport,
@@ -37,6 +43,17 @@ export async function createBook(input: NewBookInput): Promise<BookWithPages> {
 
 export async function updateBook(input: UpdateBookInput): Promise<Book> {
   return invoke<Book>("update_book", { input });
+}
+
+export async function createPrivateEdition(
+  input: CreatePrivateEditionInput,
+): Promise<CreatePrivateEditionResult> {
+  return invoke<CreatePrivateEditionResult>("create_private_edition", { input });
+}
+
+/** Initial private edition hold decisions, persisted locally; no personal slot values returned. */
+export async function getPrivateEditionReadiness(id:string): Promise<PrivateEditionSceneReadiness[] | null> {
+  return invoke<PrivateEditionSceneReadiness[] | null>("get_private_edition_readiness",{id});
 }
 
 export async function deleteBook(id: string): Promise<void> {
@@ -109,6 +126,32 @@ export async function generatePageTts(
   rate = 0,
 ): Promise<Page> {
   return invoke<Page>("generate_page_tts", { id, pageId, voice, rate });
+}
+
+export async function prepareNextPageNarration(
+  id: string,
+  currentPageId: string,
+  voice?: string | null,
+  rate?: number,
+): Promise<KokoroPrepareResult> {
+  return invoke<KokoroPrepareResult>("prepare_next_page_narration", {
+    id,
+    currentPageId,
+    voice: voice ?? null,
+    rate: rate ?? 0,
+  });
+}
+
+export async function cancelNarrationPrefetch(): Promise<number> {
+  return invoke<number>("cancel_narration_prefetch");
+}
+
+export async function getKokoroCacheStats(): Promise<KokoroCacheStats> {
+  return invoke<KokoroCacheStats>("get_kokoro_cache_stats");
+}
+
+export async function clearKokoroCache(): Promise<number> {
+  return invoke<number>("clear_kokoro_cache");
 }
 
 export async function getStudioConfig(id: string): Promise<IllustrationSettings> {
@@ -251,6 +294,13 @@ export async function importPublication(): Promise<BookWithPages | null> {
 /** Opens a native Open dialog for .pagemaster ZIP or legacy .json backups. */
 export async function importBackup(): Promise<BookWithPages | null> {
   return invoke<BookWithPages | null>("import_backup");
+}
+/** Two native pickers, exact descriptor/ZIP identity, explicit local copy only. */
+export async function importOfflinePack(): Promise<BookWithPages | null> {
+  return invoke<BookWithPages | null>("import_offline_pack");
+}
+export async function getOfflinePackReceipt(id:string):Promise<OfflinePackReceipt|null>{
+  return invoke<OfflinePackReceipt|null>("get_offline_pack_receipt",{id});
 }
 
 /** Notify Rust whether unsaved Storyboard edits exist so OS window close can confirm. */

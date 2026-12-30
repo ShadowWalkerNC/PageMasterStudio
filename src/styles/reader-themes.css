@@ -39,9 +39,10 @@
   --reader-error-border: #c44a3d;
   --reader-error-ink: #7c2318;
   --reader-freshness-bg: rgba(156, 74, 31, 0.12);
-  --reader-overlay-bg: rgba(255, 253, 248, 0.9);
+  --reader-overlay-bg: #fffdf8;
   --reader-overlay-border: rgba(185, 166, 138, 0.72);
   --reader-overlay-shadow: 0 6px 20px rgba(38, 29, 21, 0.22);
+  --reader-cover-scrim: linear-gradient(180deg, rgba(18, 12, 8, 0) 0%, rgba(18, 12, 8, 0.74) 42%, rgba(18, 12, 8, 0.9) 100%);
   color-scheme: light;
   background: var(--reader-desk-bg);
   color: var(--reader-chrome-ink);
@@ -79,9 +80,10 @@
   --reader-error-border: #b83d30;
   --reader-error-ink: #701d13;
   --reader-freshness-bg: rgba(140, 63, 29, 0.12);
-  --reader-overlay-bg: rgba(250, 242, 222, 0.91);
+  --reader-overlay-bg: #faf2de;
   --reader-overlay-border: rgba(176, 152, 114, 0.75);
   --reader-overlay-shadow: 0 6px 20px rgba(38, 29, 21, 0.24);
+  --reader-cover-scrim: linear-gradient(180deg, rgba(24, 16, 10, 0) 0%, rgba(24, 16, 10, 0.74) 42%, rgba(24, 16, 10, 0.9) 100%);
   color-scheme: light;
   background: var(--reader-desk-bg);
   color: var(--reader-chrome-ink);
@@ -119,9 +121,10 @@
   --reader-error-border: #e06c65;
   --reader-error-ink: #ffd4d0;
   --reader-freshness-bg: rgba(240, 185, 85, 0.16);
-  --reader-overlay-bg: rgba(23, 27, 34, 0.88);
+  --reader-overlay-bg: #171b22;
   --reader-overlay-border: rgba(74, 86, 108, 0.85);
   --reader-overlay-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  --reader-cover-scrim: linear-gradient(180deg, rgba(10, 12, 16, 0) 0%, rgba(10, 12, 16, 0.78) 42%, rgba(10, 12, 16, 0.92) 100%);
   color-scheme: dark;
   background: var(--reader-desk-bg);
   color: var(--reader-chrome-ink);
@@ -422,11 +425,7 @@
   color: var(--reader-page-ink);
 }
 
-.quiet-desk .quiet-sheet.reader-layout-full-bleed.has-art .reader-text-block {
-  background: transparent;
-  color: var(--reader-page-ink);
-  border-color: var(--reader-chrome-border);
-}
+/* In-art plaques share the rule in reader.css; no active-only theme override. */
 
 .quiet-desk .page-empty,
 .quiet-desk .quiet-companion-empty {
@@ -581,5 +580,13 @@
   .quiet-reader-shell .quiet-notes.quiet-notes-docked {
     width: 100%;
     max-height: 36vh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quiet-reader-shell *,
+  .quiet-reader-shell .reader-edge-turn {
+    animation: none !important;
+    transition: none !important;
   }
 }

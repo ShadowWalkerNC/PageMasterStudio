@@ -1,0 +1,89 @@
+{
+  "status": "unsigned 0.1.0 exact Windows payload, fresh install only",
+  "version": "0.1.0",
+  "recipeSha256": "859d501ca9d2971c4654dd8ec87406f2efbc1bd31c59ee1bd72a04c3e647d9ae",
+  "iconSha256": "3df3a7a7ad799310938f71860e59faf65143403a0f42b58167f42dc6dcb204da",
+  "compilerSha256": "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a",
+  "files": {
+    "README.md": {
+      "bytes": 962,
+      "sha256": "b0e4da2355df78898b4b57bf58b74f3d8ad9e497f7df2cdf5f045835b2925a73"
+    },
+    "CHANGELOG.md": {
+      "bytes": 599,
+      "sha256": "6801e36b1390201961e3997df40a476092bc490e9f8017f88b80602d5b6c787a"
+    },
+    "LICENSE-APACHE": {
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "LICENSE-MIT": {
+      "bytes": 1108,
+      "sha256": "22fe41f770549e1d04284da144ccf290e9ce98587842b73b65ebd031d993259b"
+    },
+    "THIRD_PARTY_LICENSE_TEXTS.zip": {
+      "bytes": 1045836,
+      "sha256": "faa79df66beb4048c1bb68ee9d05c4ff89ceb63fa4d48feb8408bdb3fdcd5ebd"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "bytes": 1499,
+      "sha256": "e0c92b0fc47139729b518f8e884dfd4a79b2c4c5289fccb678cf675cabe82ca5"
+    },
+    "MPL-SOURCE-ACCESS.md": {
+      "bytes": 1582,
+      "sha256": "f7c85ce9aaa311522aff5f6459212821b589b4170ceed4545b707d7ce6af1793"
+    },
+    "UNSIGNED-NOTICE.txt": {
+      "bytes": 591,
+      "sha256": "f99643a215df982bd5e0dcf68e43ace174a86a1737021c7a5a84b60f3d8aa828"
+    },
+    "RELEASE-MANIFEST.json": {
+      "bytes": 973,
+      "sha256": "ac13dadc1fc0162c1fcc19b52330dad6c894e7df7b1d16297691b6e23d609b2c"
+    },
+    "PageMasterStudio.exe": {
+      "bytes": 19451392,
+      "sha256": "0867505bd492b3ab12d5a98a4ccf11f91a40168491ce306520199351cdc6518d"
+    },
+    "pagemaster-cli.exe": {
+      "bytes": 6208512,
+      "sha256": "3ce508c6ac6ef2a8e528af345af6134340eb69086fdc5b04ca75172e7ff28516"
+    },
+    "kokoro-setup/Setup-Kokoro.cmd": {
+      "bytes": 281,
+      "sha256": "5375a7ce209f2905c155e09c2f5659f727ef52394104d717b6e37bd21a2cb0ca"
+    },
+    "kokoro-setup/Setup-Kokoro.ps1": {
+      "bytes": 19149,
+      "sha256": "870c15bea7dc3daf900c5577c5878b62d0789ffa4ff319510e697a6d3fa9d467"
+    },
+    "kokoro-setup/kokoro-pins.json": {
+      "bytes": 4743,
+      "sha256": "a104a1052b885bed55cb29264d5eb7251581df50907998bcecec38648835bc88"
+    },
+    "kokoro-setup/kokoro_synth.py": {
+      "bytes": 13553,
+      "sha256": "2e3474d83a8e1a4a70e1ec83fb666d3da29cf03c64716b097f1680a9462b71d0"
+    },
+    "kokoro-setup/kokoro_worker.py": {
+      "bytes": 3967,
+      "sha256": "70c5a39d3ec4705a2771bc78aa55e310f68075c89e4f293f84b58555e26b70a7"
+    },
+    "kokoro-setup/THIRD-PARTY-NOTICES.md": {
+      "bytes": 2250,
+      "sha256": "501c620c30dd42adebd34e37882b23c358aedd8d771ee8d7a996e56dbc20edc1"
+    },
+    "kokoro-setup/README.md": {
+      "bytes": 2349,
+      "sha256": "21a92170be0a6ca70d1bdc75e5b13e87eec397fb0fae26e5cd283a4d972c2e9f"
+    },
+    "PageMasterStudio.ico": {
+      "bytes": 15626,
+      "sha256": "3df3a7a7ad799310938f71860e59faf65143403a0f42b58167f42dc6dcb204da"
+    },
+    "MPL-SOURCES.zip": {
+      "bytes": 151361,
+      "sha256": "b3395416b2b68ca9fe0900410c053adeeaa1266199297c2bc1c03ed3fbfdfc3c"
+    }
+  }
+}

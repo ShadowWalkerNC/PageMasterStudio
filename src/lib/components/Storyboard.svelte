@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import * as api from "../api";
   import {
     addPage,
+    cancelNarrationPrefetch,
     confirmClose,
-    createBook,
+    createPrivateEdition,
     deletePage,
     estimateIllustrationJob,
     exportBackup,
@@ -14,10 +15,12 @@
     preflightPdf,
     generatePageTts,
     getBook,
+    getPrivateEditionReadiness,
     getStudioConfig,
     movePage,
     listNarrationStatus,
     listOfflineVoices,
+    prepareNextPageNarration,
     previewOfflineVoice,
     listScenePrompts,
     pickCoverImage,
@@ -39,6 +42,12 @@
     updateBook,
   } from "../api";
   import { toastError, toastSuccess } from "../toast.svelte";
+  import {
+    KokoroPrefetchController,
+    createInitialPrefetchSnapshot,
+    formatPrefetchBadgeLabel,
+    type KokoroPrefetchSnapshot,
+  } from "../kokoroPrefetch";
   import {
     AGE_BANDS,
     DEFAULT_AGE_BAND,
@@ -65,6 +74,8 @@
     type Page,
     type PageLayout,
     type PageNarrationStatus,
+    type PrivateEditionSceneReadiness,
+    type OfflinePackReceipt,
     type PdfPreflightReport,
     type ScenePromptNote,
     type SceneReferenceBoard,
@@ -79,8 +90,10 @@
   } from "../validation";
   import { parseStoryBlocks } from "../richtext";
   import {
-    buildPersonalizedEditionPlan,
+    buildPersonalizedArtProfile,
+    computeMasterRevision,
     extractTemplateSlots,
+    type PersonalizedArtProfile,
   } from "../personalize";
   import {
     AGE_STYLE_BOARD_PRESETS,
@@ -106,7 +119,7 @@
   interface Props {
     bookId: string;
     onBack: () => void;
-    onRead: () => void;
+    onRead: (pageId?: string | null) => void;
     initialPageId?: string | null;
     initialTab?: BuilderTab;
     onOpenArtwork?: (request: OpenArtworkRequest) => void;
@@ -151,6 +164,11 @@
   let previewAudioEl = $state<HTMLAudioElement | null>(null);
 
   let loaded = $state<BookWithPages | null>(null);
+  let editionReadiness = $state<PrivateEditionSceneReadiness[] | null>(null);
+  let editionReadinessError = $state(false);
+  let offlinePackReceipt=$state<OfflinePackReceipt|null>(null);
+  let packReceiptPending=$state(false);
+  let packReceiptError=$state(false);
   let loadError = $state<string | null>(null);
   let selectedPageId = $state<string | null>(null);
 
@@ -172,6 +190,15 @@
   let selectedVoice = $state<string>("");
   let voiceRate = $state<number>(0);
   let narrationStatuses = $state<PageNarrationStatus[]>([]);
+  let prefetchState = $state<KokoroPrefetchSnapshot>(createInitialPrefetchSnapshot());
+  const prefetchController = new KokoroPrefetchController({
+    prepare: (req) => prepareNextPageNarration(req.id, req.currentPageId, req.voice, req.rate),
+    cancelRemote: () => cancelNarrationPrefetch(),
+    onChange: (next) => {
+      prefetchState = next;
+    },
+  });
+  let prefetchBadgeLabel = $derived(formatPrefetchBadgeLabel(prefetchState.phase));
   let activeTab = $state<BuilderTab>(untrack(() => initialTab));
   let tabRefs = $state<Record<BuilderTab, HTMLButtonElement | null>>({
     spread: null,
@@ -247,6 +274,10 @@
   let personalizeTitle = $state("");
   let personalizeDedication = $state("");
   let personalizeValues = $state<Record<string, string>>({});
+  let personalizeArtProfile = $state<PersonalizedArtProfile>({
+    stylePresetId: "4-6", visualName: "", appearance: "", wardrobe: "", theme: "",
+  });
+  let personalizeAffectedTargets = $state<string[]>([]);
   let personalizeBusy = $state(false);
   let personalizeError = $state<string | null>(null);
   let formatState = $state<FormatState>({ bold: false, italic: false, heading: false });
@@ -263,7 +294,36 @@
   let confirmingDelete = $state(false);
   let pendingLeaveAction = $state<(() => void) | null>(null);
   let menuOpen = $state(false);
-  let showLivePreview = $state(true);
+  let showLivePreview = $state(false);
+  let previewFit = $state(true);
+  function previewTrimRatio(trim: string): number {
+    const [width, height] = trimAspectRatio(trim).split("/").map(Number);
+    return width > 0 && height > 0 ? width / height : 1;
+  }
+  let editView = $state<"both" | "story" | "art">(
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      && !window.matchMedia("(min-width: 60rem)").matches ? "story" : "both"
+  );
+  let artDetailsOpen = $state(false);
+  let pageStripEl = $state<HTMLDivElement | null>(null);
+  let pageTurnLayoutOpen = $state(false);
+  function focusEditView(view: "both" | "story" | "art") {
+    editView = view;
+    showLivePreview = false;
+  }
+  $effect(() => {
+    const strip = pageStripEl;
+    void selectedPageId;
+    if (!strip) return;
+    void tick().then(() => {
+      const chip = strip.querySelector<HTMLElement>(".page-chip.is-current");
+      if (!chip || !strip.isConnected) return;
+      const outer = strip.getBoundingClientRect();
+      const inner = chip.getBoundingClientRect();
+      if (inner.left < outer.left) strip.scrollLeft -= outer.left - inner.left;
+      else if (inner.right > outer.right) strip.scrollLeft += inner.right - outer.right;
+    });
+  });
   let previewingVoice = $state(false);
 
   // Cover & Book Settings Modal state
@@ -323,6 +383,21 @@
     const preferredPageId = initialPageId;
     loaded = null;
     loadError = null;
+    editionReadiness=null;
+    editionReadinessError=false;
+    offlinePackReceipt=null;packReceiptPending=false;packReceiptError=false;
+    // Older fixture adapters lack this optional local query; actual native
+    // release always provides it. A real query failure holds export.
+    let packFn:((id:string)=>Promise<OfflinePackReceipt|null>)|null=null;
+    try {if(typeof api.getOfflinePackReceipt==="function")packFn=api.getOfflinePackReceipt;}catch{/* older adapter */}
+    if(packFn){
+      packReceiptPending=true;
+      packFn(bookId).then(result=>{if(active)offlinePackReceipt=result;})
+        .catch(()=>{if(active)packReceiptError=true;})
+        .finally(()=>{if(active)packReceiptPending=false;});
+    }
+    getPrivateEditionReadiness(bookId).then(result=>{if(active)editionReadiness=result;})
+      .catch(()=>{if(active)editionReadinessError=true;});
     getBook(bookId)
       .then((result) => {
         if (!active) return;
@@ -445,10 +520,18 @@
     };
   });
 
-  // Always stop microphone tracks on unmount.
+  // Cancel any in-flight next-page narration prefetch on page or book switch.
+  $effect(() => {
+    const activeBookId = loaded?.book.id ?? null;
+    const activePageId = selectedPageId;
+    prefetchController.syncContext(activeBookId, activePageId);
+  });
+
+  // Always stop microphone tracks and cancel narration prefetch on unmount.
   $effect(() => {
     return () => {
       stopRecording(true);
+      prefetchController.dispose();
     };
   });
 
@@ -485,7 +568,6 @@
   });
 
   async function refreshNarrationStatuses(id: string) {
-    if (!isReviewMode) return;
     try {
       const fn = listNarrationStatus;
       if (typeof fn === "function") {
@@ -512,12 +594,6 @@
     void resolveMode.then((reviewMode) => {
       if (!active || loaded?.book.id !== id) return;
       isReviewMode = reviewMode;
-      if (!reviewMode) {
-        narrationStatuses = [];
-        scenePrompts = [];
-        if (activeTab === "studio") activeTab = "spread";
-        return;
-      }
       if (typeof listNarrationStatus === "function") {
         listNarrationStatus(id)
           .then((rows) => {
@@ -526,6 +602,11 @@
           .catch(() => {
             if (active && loaded?.book.id === id) narrationStatuses = [];
           });
+      }
+      if (!reviewMode) {
+        scenePrompts = [];
+        if (activeTab === "studio") activeTab = "spread";
+        return;
       }
       if (typeof getStudioConfig === "function") {
         getStudioConfig(id)
@@ -557,7 +638,7 @@
   $effect(() => {
     const book = loaded;
     const page = selectedPage;
-    if (!book || !page || !isReviewMode) {
+    if (!book || !page) {
       currentScenePrompt = "";
       sceneRefBoard = null;
       return;
@@ -879,29 +960,36 @@
     if (!draft.trim()) {
       fieldError = `Page ${selectedPage.position} is empty. Write your story text before saving.`;
       toastError(fieldError);
+      focusEditView("story");
       editorRef?.focus();
+      void tick().then(() => editorRef?.focus());
       return;
     }
     if (containsMarkup(draft)) {
       fieldError = "Use plain text (no HTML tags or executable links). Formatting buttons are safe.";
       toastError(fieldError);
+      focusEditView("story");
       editorRef?.focus();
+      void tick().then(() => editorRef?.focus());
       return;
     }
     if ([...imageAlt.trim()].length > IMAGE_ALT_MAX_CHARS) {
       altError = `Image description must be ${IMAGE_ALT_MAX_CHARS} characters or fewer.`;
       toastError(altError);
+      focusEditView("art"); artDetailsOpen = true;
       return;
     }
     if (containsMarkup(imageAlt)) {
       altError = "Image description must be plain text.";
       toastError(altError);
+      focusEditView("art"); artDetailsOpen = true;
       return;
     }
     const capErr = validateCaption(imageCaption);
     if (capErr) {
       captionError = capErr;
       toastError(capErr);
+      focusEditView("art"); artDetailsOpen = true;
       return;
     }
 
@@ -1167,6 +1255,23 @@
     }
   }
 
+  async function handlePrepareNextPageVoice() {
+    if (!loaded || !selectedPage || busy || audioBusy || isRecording || isSample) return;
+    await prefetchController.prepareNext({
+      bookId: loaded.book.id,
+      pages: loaded.pages,
+      currentPageId: selectedPage.id,
+      statuses: narrationStatuses,
+      voice: selectedVoice || null,
+      rate: voiceRate,
+      userInitiated: true,
+    });
+  }
+
+  function handleCancelPrefetch() {
+    void prefetchController.cancel("user-cancelled");
+  }
+
   async function handleGenerateVoice() {
     if (!loaded || !selectedPage || busy || audioBusy || isRecording || isSample) return;
     if (isDirty) {
@@ -1284,7 +1389,6 @@
           continue;
         }
         if (
-          isReviewMode &&
           batchSkipCurrent &&
           page.audio_file &&
           narrationStatuses.find((s) => s.page_id === page.id)?.freshness === "current"
@@ -1512,7 +1616,7 @@
         const label = kind === "backup" ? "BACKUP" : kind.toUpperCase();
         const suffix =
           kind === "backup"
-            ? " (excludes studio settings, scene references, artwork provenance & narration metadata)"
+            ? editionReadiness!==null ? " (private, unencrypted; keep local)" : " (book, media, notes and portable metadata)"
             : "";
         toastSuccess(`Exported ${label}: ${fileName}${suffix}`);
       }
@@ -1656,6 +1760,17 @@
         <h2 class="builder-title" tabindex="-1" bind:this={headingEl}>
           {loaded.book.title}
         </h2>
+        {#if offlinePackReceipt}
+          <span class="narration-hint" title="Exact original archive verified on import. Local reading copy; retain the original descriptor and archive. No publication clearance or portable re-export from this copy.">Downloaded pack · Local reading copy</span>
+        {:else if packReceiptError}
+          <span class="narration-hint">Pack provenance unavailable; portable export held</span>
+        {:else if editionReadiness !== null}
+          <span class="narration-hint" title="Original creation hold decisions; replacement art/audio can be added locally">
+            Private edition · {editionReadiness.filter(r=>r.art_status==="held_needs_art").length} originally held illustrations · {editionReadiness.filter(r=>r.audio_status==="held_text_changed").length} originally held audio · {Math.max(0,pageCount+1-editionReadiness.length)} scenes without creation record · Private local backup available (not encrypted) · EPUB/JSON held · local PDF available
+          </span>
+        {:else if editionReadinessError}
+          <span class="narration-hint">Edition review status unavailable</span>
+        {/if}
       {/if}
     </div>
 
@@ -1709,7 +1824,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-compact"
-          onclick={() => guardNavigation(onRead)}
+          onclick={() => guardNavigation(() => onRead(selectedPageId))}
           disabled={busy || exporting !== null || coverBusy}
         >
           Read
@@ -1779,6 +1894,11 @@
                       personalizeValues = vals;
                       personalizeTitle = `${loaded.book.title} (Gift Copy)`;
                       personalizeDedication = loaded.book.dedication || "";
+                      personalizeArtProfile = {
+                        stylePresetId: presetForAgeBand(loaded.book.age_band).id,
+                        visualName: "", appearance: "", wardrobe: "", theme: "",
+                      };
+                      personalizeAffectedTargets = [];
                       personalizeError = null;
                       showPersonalizeModal = true;
                     });
@@ -1808,7 +1928,7 @@
                   menuOpen = false;
                   void handleExport("epub");
                 }}
-                disabled={busy || exporting !== null || pageCount === 0}
+                disabled={busy || exporting !== null || pageCount === 0 || editionReadiness !== null || offlinePackReceipt!==null || packReceiptPending || packReceiptError}
               >
                 {exporting === "epub" ? "Exporting…" : "Export EPUB"}
               </button>
@@ -1820,10 +1940,10 @@
                   menuOpen = false;
                   void handleExport("backup");
                 }}
-                disabled={busy || exporting !== null || pageCount === 0}
-                title="Export .pagemaster backup (book, media & private notes; excludes studio settings, scene references, artwork provenance & narration metadata)"
+                disabled={busy || exporting !== null || pageCount === 0 || offlinePackReceipt!==null || packReceiptPending || packReceiptError}
+                title={offlinePackReceipt ? "Retain the original descriptor and archive; portable export of this local pack copy is held." : editionReadiness!==null ? "Private edition backup includes local personal content and provenance. Not encrypted; keep it private." : "Export .pagemaster backup (book, media, notes and portable metadata; excludes the separate gallery and import ledger)"}
               >
-                {exporting === "backup" ? "…" : "Backup"}
+                {exporting === "backup" ? "…" : editionReadiness!==null ? "Private backup (unencrypted)" : "Backup"}
               </button>
               {#if !isSample && selectedPage}
                 <button
@@ -1898,7 +2018,7 @@
   {:else if isSample}
     <div class="status" role="status">
       <p>The sample book is read-only. Create a new book to edit pages, add art, and export.</p>
-      <button type="button" class="btn btn-primary" onclick={onRead}>Open Reader</button>
+      <button type="button" class="btn btn-primary" onclick={() => onRead(selectedPageId)}>Open Reader</button>
     </div>
   {:else if selectedPage}
     <!-- Compact Workspace Tool Tabs (fixed 48px row, zero vertical bloat) -->
@@ -1970,7 +2090,29 @@
       hidden={activeTab !== "spread"}
       class="builder-tabpanel"
     >
-    <div class="builder-workspace" class:has-live-preview={showLivePreview}>
+    <div class="builder-workspace-toolbar">
+      <div class="builder-focus-controls" role="group" aria-label="Editing workspace">
+        <button type="button" class="btn btn-secondary btn-compact" aria-pressed={!showLivePreview && editView==="both"} onclick={() => focusEditView("both")} disabled={busy}>Story + art</button>
+        <button type="button" class="btn btn-secondary btn-compact" aria-pressed={!showLivePreview && editView==="story"} onclick={() => focusEditView("story")} disabled={busy}>Story</button>
+        <button type="button" class="btn btn-secondary btn-compact" aria-pressed={!showLivePreview && editView==="art"} onclick={() => focusEditView("art")} disabled={busy}>Illustration</button>
+        <button type="button" class="btn btn-secondary btn-compact" aria-pressed={showLivePreview} onclick={() => { showLivePreview=!showLivePreview; if (showLivePreview) previewFit=true; }} disabled={busy}>Preview page</button>
+      </div>
+          <div class="tool-group layout-control">
+            <label for="page-layout">Layout</label>
+            <select
+              id="page-layout"
+              class="layout-select"
+              bind:value={pageLayout}
+              disabled={busy}
+              aria-label="Page layout"
+            >
+              {#each PAGE_LAYOUTS as layoutOption (layoutOption)}
+                <option value={layoutOption}>{LAYOUT_LABELS[layoutOption]}</option>
+              {/each}
+            </select>
+          </div>
+    </div>
+    <div class="builder-workspace" class:has-live-preview={showLivePreview} data-edit-view={editView}>
     <div class={`builder-spread layout-${pageLayout}`}>
       <!-- Illustration Panel -->
       <section class="spread-pane art-pane" aria-label="Page illustration">
@@ -1985,7 +2127,7 @@
             >
               {imageUri ? "Replace" : "+ Add image"}
             </button>
-            {#if onOpenArtwork && isReviewMode}
+            {#if onOpenArtwork}
               <button
                 type="button"
                 class="btn btn-secondary btn-compact"
@@ -2003,7 +2145,7 @@
               </button>
             {/if}
             {#if imageUri}
-              <div class="view-toggle" role="group" aria-label="Image fit">
+              <div class="view-toggle" role="group" aria-label="Output image fit">
                 <button
                   type="button"
                   class="btn btn-secondary btn-compact"
@@ -2052,6 +2194,8 @@
           {/if}
         </div>
 
+        <details class="builder-context-details art-description-details" bind:open={artDetailsOpen}>
+          <summary>Image description &amp; caption</summary>
         <div class="art-meta-fields" role="group" aria-label="Illustration descriptions">
           <div class="alt-field">
             <label for="page-image-alt">Image description (alt text)</label>
@@ -2088,13 +2232,18 @@
             {/if}
           </div>
         </div>
+        </details>
 
-        {#if sceneRefBoard && sceneRefBoard.slots.length > 0}
+        {#if (sceneRefBoard && sceneRefBoard.slots.length > 0) || (!isReviewMode && onOpenArtwork)}
           <div class="scene-ref-strip" role="region" aria-label="Attached scene references">
             <span>References:</span>
-            {#each sceneRefBoard.slots as slot (slot.role)}
+            {#each sceneRefBoard?.slots ?? [] as slot (slot.role)}
               <span class="scene-ref-pill">{slot.role}: {slot.label}</span>
             {/each}
+            {#if !isReviewMode && onOpenArtwork}
+              <button type="button" class="btn btn-secondary btn-compact" disabled={busy || exporting !== null || coverBusy}
+                onclick={()=>guardNavigation(()=>onOpenArtwork({pageId:selectedPage.id,referenceMode:true,tab:"spread"}))}>Manage references</button>
+            {/if}
           </div>
         {/if}
       </section>
@@ -2205,37 +2354,11 @@
             {/each}
           </div>
 
-          <div class="tool-group layout-control">
-            <label for="page-layout">Layout</label>
-            <select
-              id="page-layout"
-              class="layout-select"
-              bind:value={pageLayout}
-              disabled={busy}
-              aria-label="Page layout"
-            >
-              {#each PAGE_LAYOUTS as layoutOption (layoutOption)}
-                <option value={layoutOption}>{LAYOUT_LABELS[layoutOption]}</option>
-              {/each}
-            </select>
-          </div>
 
-          <div class="tool-group">
-            <button
-              type="button"
-              class="tool-btn"
-              class:is-active={showLivePreview}
-              aria-pressed={showLivePreview}
-              onmousedown={(e) => e.preventDefault()}
-              onclick={() => (showLivePreview = !showLivePreview)}
-              title="Toggle live reader spread preview"
-              disabled={busy}
-            >
-              Preview
-            </button>
-          </div>
         </div>
 
+        <details class="builder-context-details layout-details" bind:open={pageTurnLayoutOpen}>
+          <summary>Visual layout choices</summary>
         <div class="layout-thumb-strip" role="group" aria-label="Visual layout thumbnails">
           {#each PAGE_LAYOUTS as layoutOption (layoutOption)}
             <button
@@ -2259,6 +2382,7 @@
             </button>
           {/each}
         </div>
+        </details>
 
         <div class="editor-body">
           <WysiwygEditor
@@ -2285,6 +2409,64 @@
           <p class="field-error-text" id="story-field-error" role="alert">{fieldError}</p>
         {/if}
 
+
+      </section>
+    </div>
+
+    {#if showLivePreview}
+      {@const previewBlocks = parseStoryBlocks(draft)}
+      <aside class="spread-live-preview" class:is-fit-preview={previewFit} aria-label="Live reader spread preview">
+        <div class="spread-preview-header">
+          <span class="pane-label">Page layout preview</span>
+          <span class="badge">{LAYOUT_LABELS[pageLayout]} &middot; {trimLabel(loaded.book.trim)}</span>
+          <div class="preview-view-controls" role="group" aria-label="Preview magnification">
+            <button type="button" class="btn btn-secondary btn-compact" aria-pressed={previewFit} onclick={() => (previewFit=true)}>Fit page</button>
+            <button type="button" class="btn btn-secondary btn-compact" aria-pressed={!previewFit} onclick={() => (previewFit=false)}>Detail view</button>
+          </div>
+        </div>
+        <div class="spread-preview-stage" class:is-fit-stage={previewFit}>
+        <div
+          class={`spread-preview-sheet quiet-sheet reader-layout-${pageLayout} ${imageUri && pageLayout !== "text-only" ? "has-art wrap-art" : ""}`}
+          class:has-preview-copy={Boolean(draft.trim() || imageCaption.trim())}
+          style={`--trim-aspect: ${trimAspectRatio(loaded.book.trim)}; --preview-ratio: ${previewTrimRatio(loaded.book.trim)}`}
+        >
+          {#if imageUri && pageLayout !== "text-only"}
+            <figure class="spread-preview-plate quiet-plate">
+              <img
+                src={imageUri}
+                class={imageFit === "cover" ? "fit-cover" : "fit-contain"}
+                alt={imageAlt || `Page ${selectedPage.position} illustration preview`}
+              />
+              {#if imageCaption.trim() && pageLayout !== "full-bleed"}
+                <figcaption>{imageCaption.trim()}</figcaption>
+              {/if}
+            </figure>
+          {/if}
+          <div class={`spread-preview-prose story-render align-${textAlign} size-${fontSize}`}>
+            {#if previewBlocks.length === 0}
+              <p class="page-empty">Start typing to preview how this page reads.</p>
+            {:else}
+              {#each previewBlocks as block}
+                {#if block.type === "heading"}
+                  <h3>
+                    {#each block.runs as run}{#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}{/each}
+                  </h3>
+                {:else}
+                  <p>
+                    {#each block.runs as run}{#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}{/each}
+                  </p>
+                {/if}
+              {/each}
+            {/if}
+            {#if imageUri && pageLayout === "full-bleed" && imageCaption.trim()}
+              <p class="reader-overlay-caption">{imageCaption.trim()}</p>
+            {/if}
+          </div>
+        </div>
+        </div>
+      </aside>
+    {/if}
+    </div>
         <div class="editor-footer">
           <span class="save-hint">
             {#if isDirty}
@@ -2326,54 +2508,6 @@
             </button>
           </div>
         </div>
-      </section>
-    </div>
-
-    {#if showLivePreview}
-      {@const previewBlocks = parseStoryBlocks(draft)}
-      <aside class="spread-live-preview" aria-label="Live reader spread preview">
-        <div class="spread-preview-header">
-          <span class="pane-label">Reader Preview</span>
-          <span class="badge">{LAYOUT_LABELS[pageLayout]} &middot; {trimLabel(loaded.book.trim)}</span>
-        </div>
-        <div
-          class={`spread-preview-sheet quiet-sheet reader-layout-${pageLayout} ${imageUri && pageLayout !== "text-only" ? "has-art wrap-art" : ""}`}
-          style={`--trim-aspect: ${trimAspectRatio(loaded.book.trim)}`}
-        >
-          {#if imageUri && pageLayout !== "text-only"}
-            <figure class="spread-preview-plate quiet-plate">
-              <img
-                src={imageUri}
-                class={imageFit === "cover" ? "fit-cover" : "fit-contain"}
-                alt={imageAlt || `Page ${selectedPage.position} illustration preview`}
-              />
-              {#if imageCaption.trim()}
-                <figcaption>{imageCaption.trim()}</figcaption>
-              {/if}
-            </figure>
-          {/if}
-          <div class={`spread-preview-prose story-render align-${textAlign} size-${fontSize}`}>
-            {#if previewBlocks.length === 0}
-              <p class="page-empty">Start typing to preview how this page reads.</p>
-            {:else}
-              {#each previewBlocks as block}
-                {#if block.type === "heading"}
-                  <h3>
-                    {#each block.runs as run}{#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}{/each}
-                  </h3>
-                {:else}
-                  <p>
-                    {#each block.runs as run}{#if run.kind === "bold"}<strong>{run.text}</strong>{:else if run.kind === "italic"}<em>{run.text}</em>{:else}{run.text}{/if}{/each}
-                  </p>
-                {/if}
-              {/each}
-            {/if}
-          </div>
-        </div>
-      </aside>
-    {/if}
-    </div>
-
     </div>
 
     <!-- Zone 2B: Bounded Scene, Character & Optional Provider Panel -->
@@ -2398,7 +2532,7 @@
         </div>
 
         <p class="narration-disclosure">
-          Story text is always human-authored and never sent or rewritten. Offline local image import works with generation disabled.
+          Publication requires human-authored story text, editorial review and rights clearance. Private AI-assisted drafts are not publication-approved. Offline local image import works with generation disabled.
         </p>
 
         {#if studioError}
@@ -2749,6 +2883,37 @@
             {audioBusy && !batchNarrationActive && !previewingVoice ? "Generating…" : "Generate Voice"}
           </button>
           {#if !isSample}
+            {#if prefetchState.phase === "preparing"}
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact prefetch-btn"
+                onclick={handleCancelPrefetch}
+              >
+                Cancel
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn btn-secondary btn-compact prefetch-btn"
+                onclick={handlePrepareNextPageVoice}
+                disabled={busy || audioBusy || isRecording}
+              >
+                Prepare next page voice
+              </button>
+            {/if}
+            {#if prefetchBadgeLabel}
+              <span
+                class="prefetch-badge"
+                data-prefetch-phase={prefetchState.phase}
+                role="status"
+                aria-live="polite"
+                title={prefetchState.reason ?? prefetchState.error ?? undefined}
+              >
+                {prefetchBadgeLabel}
+              </span>
+            {/if}
+          {/if}
+          {#if !isSample}
             {#if batchNarrationActive}
               <button
                 type="button"
@@ -2766,12 +2931,10 @@
               >
                 Narrate Entire Book
               </button>
-              {#if isReviewMode}
                 <label class="batch-skip-label">
                   <input type="checkbox" bind:checked={batchSkipCurrent} disabled={busy || audioBusy} />
                   Skip current pages
                 </label>
-              {/if}
             {/if}
           {/if}
         {:else if !isRecording}
@@ -2784,10 +2947,10 @@
                   ? voiceDiscoveryError
                   : `${voiceDiscoveryError} Record, Import Audio, and existing playback remain available.`
                 : "Local Kokoro voice-over is unavailable. Record, Import Audio, and existing playback remain available."}
-              Run <code>kokoro-setup\Setup-Kokoro-Local.cmd</code> to install and verify local Kokoro (Heart, Sarah, Michael).
+              Choose <strong>Set up optional offline voices</strong> in the PageMaster Studio Start menu, or run <code>kokoro-setup\Setup-Kokoro.cmd PageMasterStudio</code> for optional one-time verified local Kokoro setup (Heart, Sarah, Michael). It asks for explicit consent and never runs automatically.
             </span>
           {:else if voiceDiscovery === "empty"}
-            <span class="narration-hint narration-stale-alert" role="alert">No approved local Kokoro voices (Heart, Sarah, Michael) found. Legacy Windows generation is disabled; run <code>kokoro-setup\Setup-Kokoro-Local.cmd</code> or use Record / Import Audio.</span>
+            <span class="narration-hint narration-stale-alert" role="alert">No approved local Kokoro voices (Heart, Sarah, Michael) found. Legacy Windows generation is disabled. Use the optional offline voices setup from the PageMaster Studio Start menu, run <code>kokoro-setup\Setup-Kokoro.cmd PageMasterStudio</code>, or use Record / Import Audio.</span>
           {/if}
           {#if voiceDiscovery === "error" || voiceDiscovery === "empty"}
             <button type="button" class="btn btn-secondary btn-compact" disabled={busy || audioBusy || isRecording} onclick={() => voiceDiscoveryAttempt += 1}>Retry Kokoro Check</button>
@@ -2832,6 +2995,7 @@
 
     <!-- Zone 3: Fixed Bottom Page Navigation & Progress Strip -->
     <footer class="builder-dock" aria-label="Page navigation">
+      <span class="dock-page-label">Page {selectedPage.position} of {pageCount}</span>
       <div class="dock-nav">
         <button
           type="button"
@@ -2843,7 +3007,7 @@
           &larr; Prev
         </button>
 
-        <div class="page-strip" role="tablist" aria-label="Book pages">
+        <div class="page-strip" bind:this={pageStripEl} role="tablist" aria-label="Book pages">
           {#each loaded.pages as page, pageIdx (page.id)}
             {@const isCurrent = page.id === selectedPageId}
             {@const isFilled = page.text.trim().length > 0}
@@ -2913,6 +3077,9 @@
       </div>
 
       <div class="dock-manage">
+        <details class="page-management-menu">
+          <summary>Move page</summary>
+          <div class="page-management-actions">
         <button
           type="button"
           class="btn btn-secondary btn-compact"
@@ -2931,6 +3098,9 @@
         >
           Move &rarr;
         </button>
+
+          </div>
+        </details>
         <button
           type="button"
           class="btn btn-secondary btn-compact"
@@ -3366,7 +3536,10 @@
       <p class="narration-hint">
         Private local gift copy &middot; stays on this PC &middot; never uploaded. Replaces only explicit
         <code>&#123;&#123;SLOT&#125;&#125;</code> placeholders and leaves all other prose verbatim. The master template book is never modified.
+        Unchanged art, audio, captions, notes, layout, and rights metadata are safely cloned into the new edition in one native transaction.
+        Audio for pages with changed text and any scenes you mark as affected are explicitly held back without generating images.
       </p>
+      <p class="narration-hint">A visual character name below is only an artwork note. It does not rename a fixed character in the story. A story without an editable name slot can still receive a private dedication.</p>
       {#if personalizeError}
         <p class="error" role="alert">{personalizeError}</p>
       {/if}
@@ -3394,6 +3567,72 @@
         <label for="personalize-dedication">Dedication (optional)</label>
         <textarea id="personalize-dedication" class="quiet-notes-input" rows="2" bind:value={personalizeDedication} disabled={personalizeBusy}></textarea>
       </div>
+      {#if isReviewMode}
+        <fieldset class="field">
+          <legend>Private character &amp; visual theme</legend>
+          <p class="narration-hint">Optional text-only art direction saved to the new edition. Use invented or consented traits. No photo upload, rendered likeness, automatic illustration, or change to authored scenes.</p>
+          <label for="personalize-style">Art style</label>
+          <select id="personalize-style" class="layout-select" bind:value={personalizeArtProfile.stylePresetId} disabled={personalizeBusy}>
+            {#each AGE_STYLE_BOARD_PRESETS as preset (preset.id)}
+              <option value={preset.id}>{preset.ageLabel}: {preset.title}</option>
+            {/each}
+          </select>
+          <label for="personalize-visual-name">Visual character name (art notes only)</label>
+          <input id="personalize-visual-name" type="text" maxlength={60} bind:value={personalizeArtProfile.visualName} disabled={personalizeBusy} placeholder="Fictional character or nickname" />
+          <label for="personalize-appearance">Appearance</label>
+          <input id="personalize-appearance" type="text" maxlength={100} bind:value={personalizeArtProfile.appearance} disabled={personalizeBusy} placeholder="Hair, glasses, silhouette" />
+          <label for="personalize-wardrobe">Clothes or recurring prop</label>
+          <input id="personalize-wardrobe" type="text" maxlength={80} bind:value={personalizeArtProfile.wardrobe} disabled={personalizeBusy} placeholder="Green scarf, red backpack" />
+          <label for="personalize-theme">Visual theme (art direction only)</label>
+          <input id="personalize-theme" type="text" maxlength={100} bind:value={personalizeArtProfile.theme} disabled={personalizeBusy} placeholder="Warm woodland, coastal town, cozy classroom" />
+        </fieldset>
+      {:else}
+        <p class="narration-hint">Character and theme notes are available in the private Studio review mode. Name placeholders and dedication work here without an illustration provider.</p>
+      {/if}
+      <fieldset class="field">
+        <legend>Review artwork for this private edition</legend>
+          {#if loaded.book.cover_image || loaded.pages.some((p) => Boolean(p.image_file))}
+            <div class="field">
+              <p class="narration-hint">Mark any illustrated scenes affected by the new character or theme so their artwork is held back explicitly (unchecked scenes keep a safe private copy of the master image):</p>
+              {#if loaded.book.cover_image}
+                <label>
+                  <input
+                    id="personalize-affect-cover"
+                    type="checkbox"
+                    checked={personalizeAffectedTargets.includes("cover")}
+                    disabled={personalizeBusy}
+                    onchange={(e) => {
+                      const next = new Set(personalizeAffectedTargets);
+                      if (e.currentTarget.checked) next.add("cover");
+                      else next.delete("cover");
+                      personalizeAffectedTargets = Array.from(next);
+                    }}
+                  />
+                  Hold cover artwork (affected)
+                </label>
+              {/if}
+              {#each loaded.pages as mp (mp.id)}
+                {#if mp.image_file}
+                  <label>
+                    <input
+                      id={`personalize-affect-page-${mp.position}`}
+                      type="checkbox"
+                      checked={personalizeAffectedTargets.includes(mp.id)}
+                      disabled={personalizeBusy}
+                      onchange={(e) => {
+                        const next = new Set(personalizeAffectedTargets);
+                        if (e.currentTarget.checked) next.add(mp.id);
+                        else next.delete(mp.id);
+                        personalizeAffectedTargets = Array.from(next);
+                      }}
+                    />
+                    Hold Page {mp.position} artwork (affected)
+                  </label>
+                {/if}
+              {/each}
+            </div>
+          {/if}
+      </fieldset>
       <div class="cover-modal-footer">
         <button type="button" class="btn btn-secondary" onclick={() => (showPersonalizeModal = false)} disabled={personalizeBusy}>
           Cancel
@@ -3406,48 +3645,48 @@
             if (!loaded || personalizeBusy) return;
             personalizeBusy = true;
             personalizeError = null;
+            const source = loaded;
             try {
-              const plan = buildPersonalizedEditionPlan(loaded, {
-                editionTitle: personalizeTitle,
-                slotValues: personalizeValues,
-                dedicationNote: personalizeDedication,
+              if (source.pages.length < PAGE_COUNT_MIN || source.pages.length > PAGE_COUNT_MAX) {
+                throw new Error(`A private edition requires ${PAGE_COUNT_MIN}–${PAGE_COUNT_MAX} pages; the master was not changed.`);
+              }
+              if (isReviewMode) {
+                buildPersonalizedArtProfile(personalizeArtProfile);
+              }
+              const slotValues: Record<string, string> = {};
+              for (const [k, v] of Object.entries(personalizeValues)) {
+                const trimmed = String(v ?? "").trim();
+                if (trimmed) slotValues[k] = trimmed;
+              }
+              const dedicationTrimmed = personalizeDedication.trim();
+              const res = await createPrivateEdition({
+                master_book_id: source.book.id,
+                expected_master_revision: computeMasterRevision(source),
+                edition_title: personalizeTitle.trim(),
+                slot_values: slotValues,
+                dedication_note: dedicationTrimmed ? dedicationTrimmed : null,
+                art_profile: isReviewMode
+                  ? {
+                      style_preset_id: personalizeArtProfile.stylePresetId,
+                      visual_name: personalizeArtProfile.visualName,
+                      appearance: personalizeArtProfile.appearance,
+                      wardrobe: personalizeArtProfile.wardrobe,
+                      theme: personalizeArtProfile.theme,
+                    }
+                  : null,
+                affected_scene_targets: [...personalizeAffectedTargets],
               });
-              const created = await createBook({
-                title: plan.title,
-                author: plan.author,
-                age_band: plan.age_band,
-                page_count: Math.max(4, Math.min(64, plan.pages.length)),
-                trim: plan.trim,
-              });
-              await updateBook({
-                id: created.book.id,
-                title: plan.title,
-                author: plan.author,
-                age_band: plan.age_band,
-                trim: plan.trim,
-                cover_color: plan.cover_color,
-                cover_alt: plan.cover_alt,
-                dedication: plan.dedication,
-                credits: plan.credits,
-              });
-              for (let i = 0; i < plan.pages.length && i < created.pages.length; i += 1) {
-                const srcPage = plan.pages[i];
-                const dstPage = created.pages[i];
-                await savePage({
-                  id: created.book.id,
-                  page_id: dstPage.id,
-                  original_text: dstPage.text,
-                  text: srcPage.text,
-                  text_align: srcPage.text_align,
-                  font_size: srcPage.font_size,
-                  layout: srcPage.layout,
-                  image_alt: srcPage.image_alt,
-                  caption: srcPage.caption,
-                  image_fit: srcPage.image_fit,
-                });
+              if (!res.edition.book.id || res.edition.book.id === source.book.id) {
+                throw new Error("Could not confirm a separate edition. No master changes were made.");
               }
               showPersonalizeModal = false;
-              toastSuccess(`Created separate local edition “${plan.title}” (${plan.replacedCount} placeholder replacements).`);
+              const heldSummary =
+                res.held_art_count + res.held_audio_count > 0
+                  ? `; held ${res.held_art_count} art / ${res.held_audio_count} audio`
+                  : "";
+              toastSuccess(
+                `Created private edition “${res.edition.book.title}” (${res.replaced_count} replacements; preserved ${res.preserved_art_count} art / ${res.preserved_audio_count} audio${heldSummary}).`,
+              );
             } catch (err: unknown) {
               personalizeError = err instanceof Error ? err.message : String(err);
             } finally {
@@ -3673,6 +3912,47 @@
     gap: 0.25rem;
   }
 
+  .prefetch-btn {
+    min-height: 48px;
+  }
+
+  .prefetch-btn:focus-visible {
+    outline: 3px solid var(--accent, #8c3f1d);
+    outline-offset: 2px;
+  }
+
+  .prefetch-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    border: 1px solid var(--border, #d9c8ae);
+    background: var(--card, #fffdf8);
+    color: var(--ink, #261d15);
+  }
+
+  .prefetch-badge[data-prefetch-phase="hit"],
+  .prefetch-badge[data-prefetch-phase="ready"] {
+    background: #e6f4ea;
+    border-color: #2a5c4f;
+    color: #164034;
+  }
+
+  .prefetch-badge[data-prefetch-phase="cancelled"],
+  .prefetch-badge[data-prefetch-phase="skipped"] {
+    background: #f5efe4;
+    border-color: #8f7f67;
+    color: #463a2c;
+  }
+
+  .prefetch-badge[data-prefetch-phase="error"] {
+    background: #fce8e8;
+    border-color: #a62626;
+    color: #7a1c1c;
+  }
+
   @media (max-width: 40rem) {
     .builder-tool-tabs {
       display: grid;
@@ -3686,7 +3966,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .builder-tab-btn {
+    .builder-tab-btn,
+    .prefetch-btn {
       transition: none;
     }
   }

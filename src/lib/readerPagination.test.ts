@@ -1,17 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { PublicationPage } from "./types";
 import {
+  buildLayoutCacheKey,
   buildPageRenderBlocks,
   buildReaderSlots,
+  computeActiveMeasureWindow,
   computeLeafMetrics,
   computeSpreadPair,
+  createLazyPageScheduler,
   extractWordsFromRenderBlocks,
   formatLeafFooterLabel,
   formatReaderPositionLabel,
+  readerProgressPercent,
   isAtLastStep,
   nextStepSlot,
   paginatePageByMeasure,
+  prevDistinctSpreadStep,
   prevStepSlot,
+  preserveExplicitFocusLocator,
+  resolveNextAutoAdvanceTarget,
   resolveSlotForLocator,
   sliceRenderBlocks,
 } from "./readerPagination";
@@ -32,6 +39,35 @@ function makePage(id: string, text: string, hasArt = false): PublicationPage {
 }
 
 describe("readerPagination", () => {
+  it("keeps a visible spread stable while later pages acquire more slices", () => {
+    const pages = Array.from({ length: 29 }, (_, i) => makePage("p" + i, "First second third"));
+    const initial = buildReaderSlots(pages, {}, { p0: [[0, 1], [1, 3]] });
+    const measured = buildReaderSlots(pages, {}, Object.fromEntries(
+      pages.map((p) => [p.id, [[0, 1], [1, 3]]]),
+    ));
+    expect(measured.length).toBeGreaterThan(initial.length);
+    for (const slots of [initial, measured]) {
+      const progress = (i: number) => {
+        const last = slots.length - 1;
+        const pair = computeSpreadPair(i, last, true);
+        return readerProgressPercent(slots[pair.leftSlot].pageIndex, pages.length, isAtLastStep(i, last, true));
+      };
+      expect(progress(0)).toBe(0);
+      expect(progress(1)).toBe(3);
+      expect(progress(2)).toBe(3);
+      expect(progress(3)).toBe(7);
+      expect(progress(slots.length - 1)).toBe(100);
+      expect(progress(1)).toBeLessThan(progress(3));
+    }
+  });
+
+  it("reserves the endpoints for the cover and final step on long books", () => {
+    expect(readerProgressPercent(0, 0, true)).toBe(0);
+    expect(readerProgressPercent(1, 820, false)).toBe(1);
+    expect(readerProgressPercent(820, 820, false)).toBe(99);
+    expect(readerProgressPercent(819, 820, true)).toBe(100);
+  });
+
   it("preserves exact text, order, formatting, and original word indices across slices", () => {
     const text = "# Chapter One\nOnce upon a **quiet** evening *two* rabbits walked home along the lane.";
     const parsed = buildPageRenderBlocks(text);
@@ -186,5 +222,273 @@ describe("readerPagination", () => {
       }
       expect(rebuilt).toEqual(allWords);
     }
+  });
+
+  it("bounds active sync window to <= 4 pages on a 200-page book, caches keys, cancels lazy ticks, and preserves locators across prefix expansion", () => {
+    const pages = Array.from({ length: 200 }, (_, i) =>
+      makePage(`p${i + 1}`, `Page ${i + 1} alpha beta gamma delta epsilon zeta.`),
+    );
+    const parsed = Object.fromEntries(pages.map((p) => [p.id, buildPageRenderBlocks(p.text)]));
+
+    // Active window checks: start, middle, end all <= 4 pages
+    for (const activeIdx of [0, 1, 50, 198, 199]) {
+      const win = computeActiveMeasureWindow(activeIdx, pages.length);
+      expect(win.start).toBeGreaterThanOrEqual(0);
+      expect(win.end).toBeLessThan(pages.length);
+      expect(win.end - win.start + 1).toBeLessThanOrEqual(4);
+      expect(activeIdx).toBeGreaterThanOrEqual(win.start);
+      expect(activeIdx).toBeLessThanOrEqual(win.end);
+    }
+    expect(computeActiveMeasureWindow(50, 200)).toEqual({ start: 49, end: 52 });
+    expect(computeActiveMeasureWindow(0, 0)).toEqual({ start: 0, end: -1 });
+
+    // Cache key identity
+    const baseKey = buildLayoutCacheKey({
+      bookId: "b200",
+      probeWidthPx: 480,
+      probeBudgetPx: 540,
+      scale: 1,
+      kids: false,
+      wrap: false,
+    });
+    expect(
+      buildLayoutCacheKey({
+        bookId: "b200",
+        probeWidthPx: 480,
+        probeBudgetPx: 540,
+        scale: 1,
+        kids: false,
+        wrap: false,
+      }),
+    ).toBe(baseKey);
+    expect(
+      buildLayoutCacheKey({
+        bookId: "b200",
+        probeWidthPx: 481,
+        probeBudgetPx: 540,
+        scale: 1,
+        kids: false,
+        wrap: false,
+      }),
+    ).not.toBe(baseKey);
+    expect(
+      buildLayoutCacheKey({
+        bookId: "b200",
+        probeWidthPx: 480,
+        probeBudgetPx: 540,
+        scale: 1.1,
+        kids: false,
+        wrap: false,
+      }),
+    ).not.toBe(baseKey);
+
+    // Scheduler: <= 2 pages per tick, skips cached pages, cancels cleanly
+    const cached = new Set<string>(["p50", "p51", "p52", "p53"]);
+    const batches: string[][] = [];
+    const pendingRuns: Array<() => void> = [];
+    let cancelledTicks = 0;
+    const scheduler = createLazyPageScheduler({
+      pageIds: pages.map((p) => p.id),
+      alreadyMeasured: (id) => cached.has(id),
+      priorityCenterIdx: 50,
+      batchSize: 2,
+      measureBatch: (batch) => {
+        batches.push(batch);
+        for (const id of batch) cached.add(id);
+      },
+      scheduleTick: (run) => {
+        pendingRuns.push(run);
+        return () => {
+          cancelledTicks += 1;
+        };
+      },
+    });
+    scheduler.start();
+    expect(pendingRuns).toHaveLength(1);
+    pendingRuns.shift()!();
+    pendingRuns.shift()!();
+    expect(batches).toHaveLength(2);
+    expect(batches.every((b) => b.length <= 2)).toBe(true);
+    expect(batches.flat().every((id) => !["p50", "p51", "p52", "p53"].includes(id))).toBe(true);
+
+    // Cache reuse: creating a scheduler when all pages are cached skips re-measure
+    const cachedReuseCalls: string[][] = [];
+    const allDone = createLazyPageScheduler({
+      pageIds: ["p50", "p51"],
+      alreadyMeasured: (id) => cached.has(id),
+      measureBatch: (b) => cachedReuseCalls.push(b),
+    });
+    allDone.start();
+    expect(cachedReuseCalls).toHaveLength(0);
+    expect(allDone.pendingCount()).toBe(0);
+
+    // Cancel stops further scheduled ticks immediately
+    scheduler.cancel();
+    expect(scheduler.isCancelled()).toBe(true);
+    expect(cancelledTicks).toBe(1);
+    const countBefore = batches.length;
+    while (pendingRuns.length > 0) pendingRuns.shift()!();
+    expect(batches).toHaveLength(countBefore);
+
+    // Locator survives lazy prefix expansion: page 1 expands from 1 slot -> 3 slices while viewing page 5
+    const beforeLazy = buildReaderSlots(pages.slice(0, 6), parsed, {
+      p5: [[0, 4], [4, 8]],
+    });
+    const activeBefore = beforeLazy.find((s) => s.pageId === "p5" && s.startWordIndex === 4)!;
+    const afterLazy = buildReaderSlots(pages.slice(0, 6), parsed, {
+      p1: [[0, 2], [2, 5], [5, 8]],
+      p5: [[0, 4], [4, 8]],
+    });
+    const resolvedIdx = resolveSlotForLocator(afterLazy, {
+      pageId: activeBefore.pageId,
+      pagePosition: activeBefore.pageIndex,
+      wordIndex: activeBefore.startWordIndex,
+    });
+    expect(resolvedIdx).toBe(activeBefore.slotIndex + 2);
+    expect(afterLazy[resolvedIdx].pageId).toBe("p5");
+    expect(afterLazy[resolvedIdx].startWordIndex).toBe(4);
+  });
+
+  it("advances auto-play across distinct source pages in spreads without replaying split slices", () => {
+    const pages = [
+      makePage("p1", "one two three four"),
+      makePage("p2", "five six seven eight"),
+      makePage("p3", "alpha beta gamma delta epsilon zeta"),
+      makePage("p4", "end page words here"),
+    ];
+    const parsed = Object.fromEntries(pages.map((p) => [p.id, buildPageRenderBlocks(p.text)]));
+    // Slots: 0=cover, 1=p1, 2=p2, 3=p3(slice 0), 4=p3(slice 1), 5=p4
+    const slots = buildReaderSlots(pages, parsed, {
+      p1: [[0, 4]],
+      p2: [[0, 4]],
+      p3: [[0, 3], [3, 6]],
+      p4: [[0, 4]],
+    });
+
+    // Spread (p1, p2): finishing left shifts focus to right (p2) without turning the spread
+    expect(resolveNextAutoAdvanceTarget(slots, 1, true)).toEqual({
+      targetSlotIndex: 2,
+      targetPageId: "p2",
+    });
+    // Spread (p1, p2): finishing right advances to next spread (p3)
+    expect(resolveNextAutoAdvanceTarget(slots, 2, true)).toEqual({
+      targetSlotIndex: 3,
+      targetPageId: "p3",
+    });
+    // Spread (p3 slice 0, p3 slice 1): finishing p3 skips duplicate slice 1 and jumps to p4!
+    expect(resolveNextAutoAdvanceTarget(slots, 3, true)).toEqual({
+      targetSlotIndex: 5,
+      targetPageId: "p4",
+    });
+    // Single mode also skips duplicate slice of p3
+    expect(resolveNextAutoAdvanceTarget(slots, 3, false)).toEqual({
+      targetSlotIndex: 5,
+      targetPageId: "p4",
+    });
+    // Last distinct source page returns null
+    expect(resolveNextAutoAdvanceTarget(slots, 5, true)).toBeNull();
+    expect(resolveNextAutoAdvanceTarget(slots, 5, false)).toBeNull();
+  });
+});
+
+describe("ShadowAlly Bugfix Regressions: spread step + focus anchor", () => {
+  const pages = Array.from({ length: 8 }, (_, i) =>
+    makePage(`p${i + 1}`, "one two three four five six seven eight nine ten", i % 2 === 0),
+  );
+  const parsed = Object.fromEntries(pages.map((p) => [p.id, buildPageRenderBlocks(p.text)]));
+  // p3 and p6 are split across two leaves: slots 3/4 and 7/8 respectively.
+  const slots = buildReaderSlots(pages, parsed, {
+    p3: [[0, 5], [5, 10]],
+    p6: [[0, 6], [6, 10]],
+  });
+
+  it("walks backward spread by spread without ever repeating a spread, from either leaf", () => {
+    const maxSlot = slots.length - 1;
+    for (let start = 1; start <= maxSlot; start += 1) {
+      let cur = start;
+      const seenLeftLeaves = new Set<number>();
+      for (let guard = 0; guard < slots.length && cur > 0; guard += 1) {
+        const before = computeSpreadPair(cur, maxSlot, true);
+        const next = prevDistinctSpreadStep(slots, cur, true);
+        expect(next).toBeLessThan(before.leftSlot);
+        const after = computeSpreadPair(next, maxSlot, true);
+        expect(after.leftSlot).not.toBe(before.leftSlot);
+        expect(seenLeftLeaves.has(after.leftSlot)).toBe(false);
+        seenLeftLeaves.add(after.leftSlot);
+        cur = next;
+      }
+      expect(cur).toBe(0);
+    }
+  });
+
+  it("lands on the left leaf of the previous spread when pages are split across leaves", () => {
+    // slots: 0 cover, 1 p1, 2 p2, 3 p3(1/2), 4 p3(2/2), 5 p4, 6 p5, 7 p6(1/2), 8 p6(2/2), 9 p7, 10 p8
+    expect(slots.map((s) => `${s.pageId}:${s.sliceIndex}`)).toEqual([
+      "cover:0", "p1:0", "p2:0", "p3:0", "p3:1", "p4:0", "p5:0", "p6:0", "p6:1", "p7:0", "p8:0",
+    ]);
+    // Active p7 (left leaf of 9/10) -> spread 7/8 whose left leaf is p6 (1/2).
+    expect(prevDistinctSpreadStep(slots, 9, true)).toBe(7);
+    // Focus on the right leaf p8 behaves identically.
+    expect(prevDistinctSpreadStep(slots, 10, true)).toBe(7);
+    // From p6 (2/2) on the right leaf of 7/8 -> spread 5/6, left leaf p4.
+    expect(prevDistinctSpreadStep(slots, 8, true)).toBe(5);
+    expect(slots[prevDistinctSpreadStep(slots, 8, true)].pageId).toBe("p4");
+    // From p4 (left of 5/6) -> spread 3/4 (p3 both slices), never stuck on p4.
+    expect(prevDistinctSpreadStep(slots, 5, true)).toBe(3);
+    expect(prevDistinctSpreadStep(slots, 6, true)).toBe(3);
+    // From the second spread back to the first spread, then the cover.
+    expect(prevDistinctSpreadStep(slots, 3, true)).toBe(1);
+    expect(prevDistinctSpreadStep(slots, 1, true)).toBe(0);
+    expect(prevDistinctSpreadStep(slots, 2, true)).toBe(0);
+    expect(prevDistinctSpreadStep(slots, 0, true)).toBe(0);
+  });
+
+  it("steps one slot in single mode and clamps stale or out-of-range indices", () => {
+    expect(prevDistinctSpreadStep(slots, 4, false)).toBe(3);
+    expect(prevDistinctSpreadStep(slots, 1, false)).toBe(0);
+    expect(prevDistinctSpreadStep(slots, 999, true)).toBe(7);
+    expect(prevDistinctSpreadStep(slots, -5, true)).toBe(0);
+    expect(prevDistinctSpreadStep([], 3, true)).toBe(0);
+  });
+
+  it("agrees with prevStepSlot on unsplit books", () => {
+    const plainParsed = Object.fromEntries(pages.map((p) => [p.id, buildPageRenderBlocks(p.text)]));
+    const plain = buildReaderSlots(pages, plainParsed);
+    for (let i = 0; i < plain.length; i += 1) {
+      expect(prevDistinctSpreadStep(plain, i, true)).toBe(prevStepSlot(i, true));
+      expect(prevDistinctSpreadStep(plain, i, false)).toBe(prevStepSlot(i, false));
+    }
+  });
+
+  it("preserveExplicitFocusLocator keeps exact page and word slice after repagination", () => {
+    const anchor = { pageId: "p4", pagePosition: 4, wordIndex: 0 };
+    expect(slots[preserveExplicitFocusLocator(slots, anchor)].pageId).toBe("p4");
+    // Re-slice earlier pages so p4 shifts later: it must still resolve to p4, never p5.
+    const reslicedSlots = buildReaderSlots(pages, parsed, {
+      p3: [[0, 3], [3, 7], [7, 10]],
+      p6: [[0, 6], [6, 10]],
+    });
+    const idx = preserveExplicitFocusLocator(reslicedSlots, anchor);
+    expect(reslicedSlots[idx].pageId).toBe("p4");
+    expect(reslicedSlots[idx].sliceIndex).toBe(0);
+    expect(idx).toBe(6);
+    // A word anchor inside the second slice of p6 resolves to that exact slice.
+    const p6second = preserveExplicitFocusLocator(slots, { pageId: "p6", pagePosition: 6, wordIndex: 7 });
+    expect(slots[p6second].pageId).toBe("p6");
+    expect(slots[p6second].sliceIndex).toBe(1);
+    // Words past the end land on the last slice, not on a neighbouring page.
+    const pastEnd = preserveExplicitFocusLocator(slots, { pageId: "p6", pagePosition: 6, wordIndex: 99 });
+    expect(slots[pastEnd].pageId).toBe("p6");
+    expect(slots[pastEnd].sliceIndex).toBe(1);
+  });
+
+  it("preserveExplicitFocusLocator falls back to pagePosition, then cover, only when needed", () => {
+    expect(preserveExplicitFocusLocator(slots, null)).toBe(0);
+    expect(preserveExplicitFocusLocator(slots, { pageId: "cover", pagePosition: 0, wordIndex: 0 })).toBe(0);
+    expect(preserveExplicitFocusLocator([], { pageId: "p1", pagePosition: 1, wordIndex: 0 })).toBe(0);
+    const byPosition = preserveExplicitFocusLocator(slots, { pageId: "deleted", pagePosition: 5, wordIndex: 0 });
+    expect(slots[byPosition].pageId).toBe("p5");
+    const gone = preserveExplicitFocusLocator(slots, { pageId: "deleted", pagePosition: 99, wordIndex: 0 });
+    expect(gone).toBe(0);
   });
 });

@@ -7,6 +7,8 @@ import {
   commitContentBundle,
   confirmClose,
   createBook,
+  createPrivateEdition,
+  getPrivateEditionReadiness,
   deleteBook,
   deletePage,
   discardContentBundle,
@@ -113,6 +115,27 @@ describe("api commands", () => {
     mockedInvoke.mockResolvedValue([]);
     await listBooks();
     expect(mockedInvoke).toHaveBeenCalledWith("list_books");
+  });
+
+  it("createPrivateEdition invokes the single transactional native command", async () => {
+    const input = {
+      master_book_id: "master-1",
+      expected_master_revision: "a".repeat(64),
+      edition_title: "Gift Copy",
+      slot_values: { CHILD_NAME: "Sam" },
+      dedication_note: null,
+      art_profile: null,
+      affected_scene_targets: ["p1"],
+    };
+    mockedInvoke.mockResolvedValue({ edition: { book: { id: "ed-1" }, pages: [] } });
+    await createPrivateEdition(input);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("create_private_edition", { input });
+  });
+
+  it("reads only the persisted private edition hold summary", async () => {
+    mockedInvoke.mockResolvedValue(null);
+    await getPrivateEditionReadiness("edition-1");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("get_private_edition_readiness",{id:"edition-1"});
   });
 
   it("getBook passes the id through", async () => {

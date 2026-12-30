@@ -1,0 +1,11 @@
+# Optional Kokoro voice setup (source-only)
+
+The installer may include these small source/metadata files and a single "Set up optional offline voices" shortcut for its own app. Do not launch it automatically. Each app's user explicitly clicks the shortcut and types INSTALL. Run Setup-Kokoro.cmd BibleDesk or Setup-Kokoro.cmd PageMasterStudio; cancel/skip leaves app usable. Setup-Kokoro.ps1 -App BibleDesk -PlanOnly performs static validation only. -OfflineCache <local absolute verified folder> uses exact preexisting installer/model/voice/wheel bytes without a network request. Online mode reads exact official pinned PyPI release metadata, only accepts the one approved filename/hash, downloads direct HTTPS, verifies size and SHA before execution; Python installer must also pass Authenticode publisher validation.
+
+The two apps have separate local model/venv targets under %LOCALAPPDATA%. The optional official Python base is reused only if exact version/architecture and publisher are verified; otherwise a dedicated current-user installation is requested. No PATH, associations, launcher, admin or global pip. The script locks both app setup operations, stages downloads first, builds the venv at its final path (never moves an installed venv), checks exact dependencies and generates a non-silent generic 24 kHz local narration before moving verified model/voice bytes into place. Only the new owned incomplete app runtime can be rolled back. Official Python's installer-managed base and an existing unmanaged/different app runtime are preserved, not deleted/repaired. On failure the app remains usable without narration. If a crash leaves an owned stage or a stale lock, do not remove blindly; inspect the actual path and receipt first.
+
+No model, wheelhouse, Python installer, GPL material or private audio belongs in the Windows installer. This package does not assert legal approval to redistribute dependencies/weights. See THIRD-PARTY-NOTICES.md.
+
+Private source candidate; actual Windows setup execution/clean-machine acceptance still required. Existing private runtime was separately verified. This source-only package does not install or modify the user's machine.
+
+BibleDesk also installs and verifies its exact previously tested persistent Kokoro worker (kokoro_worker.py). PageMasterStudio does not copy or require that worker.

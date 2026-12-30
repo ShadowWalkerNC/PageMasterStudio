@@ -13,6 +13,7 @@
     SHELF_SHIFT_SECONDS,
   } from "../shelfMotion";
   import { ageBandLabel, trimAspectRatio, trimLabel, type Book } from "../types";
+  import { createDemandRenderLoop } from "../threeDemandRender";
   import { isWebGLAvailable, prefersReducedMotion } from "../webgl";
   import SpineShelf from "./SpineShelf.svelte";
 
@@ -54,9 +55,17 @@
   // Non-reactive lookup so the animation loop reads latest selection immediately.
   let activeBookId = "";
   let hoveredBookId = "";
+  let wakeShelfRender: (() => void) | null = null;
   $effect(() => {
     activeBookId = selectedBook?.id ?? "";
+    wakeShelfRender?.();
   });
+
+  function setHoveredBook(nextId: string) {
+    if (nextId === hoveredBookId) return;
+    hoveredBookId = nextId;
+    wakeShelfRender?.();
+  }
 
   function reshelve() {
     selectedId = null;
@@ -289,6 +298,69 @@
 
     let disposed = false;
 
+    let prevFrameMs = -1;
+    const renderLoop = createDemandRenderLoop({
+      onFrame(nowMs: number): boolean {
+        if (disposed) return false;
+        const dt = prevFrameMs < 0 ? 1 / 60 : Math.min(0.05, Math.max(0, (nowMs - prevFrameMs) / 1000));
+        prevFrameMs = nowMs;
+
+        // Neighbors ease aside only while the selected book is actually rotating.
+        const selIdx = activeBookId ? entries.findIndex((e) => e.id === activeBookId) : -1;
+        const selRotEased = selIdx >= 0 ? easeInOutCubic(clamp01(entries[selIdx].rot)) : 0;
+
+        let needsMoreFrames = false;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const isSelected = entry.id === activeBookId;
+          const isHovered = entry.id === hoveredBookId && !isSelected;
+
+          // Sequence: pull straight out first (~250ms ease-out), then rotate to
+          // cover (~300ms ease-in-out) once mostly out. Reshelve reverses it:
+          // rotate back to spine first, then slide into the slot flush.
+          const { pullTarget, rotTarget } = shelfTargets(entry.pull, entry.rot, isSelected);
+          const hoverTarget = isHovered ? 1 : 0;
+          entry.pull = moveToward(entry.pull, pullTarget, dt / SHELF_PULL_SECONDS);
+          entry.rot = moveToward(entry.rot, rotTarget, dt / SHELF_ROT_SECONDS);
+          entry.hoverT = moveToward(entry.hoverT, hoverTarget, dt / SHELF_HOVER_SECONDS);
+
+          let shiftTarget = 0;
+          if (!isSelected && selIdx >= 0 && Math.abs(i - selIdx) === 1) {
+            shiftTarget = (i < selIdx ? -1 : 1) * NEIGHBOR_SHIFT * selRotEased;
+          }
+          entry.shift = moveToward(entry.shift, shiftTarget, dt / SHELF_SHIFT_SECONDS);
+
+          const nextTargets = shelfTargets(entry.pull, entry.rot, isSelected);
+          if (
+            entry.pull !== nextTargets.pullTarget ||
+            entry.rot !== nextTargets.rotTarget ||
+            entry.hoverT !== hoverTarget ||
+            entry.shift !== shiftTarget
+          ) {
+            needsMoreFrames = true;
+          }
+
+          const pullEased = easeOutBack(clamp01(entry.pull));
+          const rotEased = easeInOutCubic(clamp01(entry.rot));
+          const hoverEased = easeOutCubic(clamp01(entry.hoverT));
+
+          entry.mesh.position.z = entry.baseZ + (OUT_Z - entry.baseZ) * pullEased + HOVER_OUT * hoverEased;
+          entry.mesh.position.y = entry.baseY + OUT_LIFT * pullEased + HOVER_LIFT * hoverEased;
+          entry.mesh.position.x = entry.baseX + entry.shift;
+          // Hover/focus never rotates; only an explicit selection turns the book.
+          entry.mesh.rotation.y = -COVER_ANGLE * rotEased;
+          entry.mesh.rotation.z = entry.tiltZ * (1 - rotEased);
+          for (const mat of entry.glowMats) {
+            mat.emissive.setScalar(0.07 * hoverEased);
+          }
+        }
+        renderer.render(scene, camera);
+        if (!needsMoreFrames) prevFrameMs = -1;
+        return needsMoreFrames;
+      },
+    });
+    wakeShelfRender = renderLoop.requestRender;
+
     currentBooks.forEach((book, idx) => {
       const spineTex = track(makeSpineTexture(book));
       const coverTex = track(makeCoverTexture(book));
@@ -341,6 +413,7 @@
           const artTex = track(makeCoverTexture(book, img));
           coverMat.map = artTex;
           coverMat.needsUpdate = true;
+          renderLoop.requestRender();
         };
         img.onerror = () => {
           img.onload = null;
@@ -367,8 +440,20 @@
     }
 
     function onPointerMove(e: PointerEvent) {
-      hoveredBookId = hitBookId(e.clientX, e.clientY);
-      renderer.domElement.style.cursor = hoveredBookId ? "pointer" : "default";
+      const nextHover = hitBookId(e.clientX, e.clientY);
+      if (nextHover !== hoveredBookId) {
+        hoveredBookId = nextHover;
+        renderer.domElement.style.cursor = hoveredBookId ? "pointer" : "default";
+        renderLoop.requestRender();
+      }
+    }
+
+    function onPointerLeave() {
+      if (hoveredBookId) {
+        hoveredBookId = "";
+        renderer.domElement.style.cursor = "default";
+        renderLoop.requestRender();
+      }
     }
 
     function onPointerDown(e: PointerEvent) {
@@ -380,17 +465,31 @@
         // Clicking/tapping empty shelf space reshelves.
         reshelve();
       }
+      renderLoop.requestRender();
     }
 
     function onDoubleClick(e: MouseEvent) {
       const id = hitBookId(e.clientX, e.clientY);
       const found = currentBooks.find((b) => b.id === id);
       if (found && deletingId !== found.id) onOpen(found);
+      renderLoop.requestRender();
+    }
+
+    function onWheel() {
+      renderLoop.requestRender();
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) prevFrameMs = -1;
+      renderLoop.onVisibilityChange();
     }
 
     renderer.domElement.addEventListener("pointermove", onPointerMove);
+    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("dblclick", onDoubleClick);
+    renderer.domElement.addEventListener("wheel", onWheel, { passive: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     const resizeObserver = new ResizeObserver(() => {
       if (disposed) return;
@@ -399,65 +498,24 @@
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      renderLoop.requestRender();
     });
     resizeObserver.observe(container);
 
-    let rafId = 0;
-    let prevFrameMs = -1;
-    function animate(nowMs: number) {
-      if (disposed) return;
-      const dt = prevFrameMs < 0 ? 1 / 60 : Math.min(0.05, (nowMs - prevFrameMs) / 1000);
-      prevFrameMs = nowMs;
-
-      // Neighbors ease aside only while the selected book is actually rotating.
-      const selIdx = activeBookId ? entries.findIndex((e) => e.id === activeBookId) : -1;
-      const selRotEased = selIdx >= 0 ? easeInOutCubic(clamp01(entries[selIdx].rot)) : 0;
-
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        const isSelected = entry.id === activeBookId;
-        const isHovered = entry.id === hoveredBookId && !isSelected;
-
-        // Sequence: pull straight out first (~250ms ease-out), then rotate to
-        // cover (~300ms ease-in-out) once mostly out. Reshelve reverses it:
-        // rotate back to spine first, then slide into the slot flush.
-        const { pullTarget, rotTarget } = shelfTargets(entry.pull, entry.rot, isSelected);
-        entry.pull = moveToward(entry.pull, pullTarget, dt / SHELF_PULL_SECONDS);
-        entry.rot = moveToward(entry.rot, rotTarget, dt / SHELF_ROT_SECONDS);
-        entry.hoverT = moveToward(entry.hoverT, isHovered ? 1 : 0, dt / SHELF_HOVER_SECONDS);
-
-        let shiftTarget = 0;
-        if (!isSelected && selIdx >= 0 && Math.abs(i - selIdx) === 1) {
-          shiftTarget = (i < selIdx ? -1 : 1) * NEIGHBOR_SHIFT * selRotEased;
-        }
-        entry.shift = moveToward(entry.shift, shiftTarget, dt / SHELF_SHIFT_SECONDS);
-
-        const pullEased = easeOutBack(clamp01(entry.pull));
-        const rotEased = easeInOutCubic(clamp01(entry.rot));
-        const hoverEased = easeOutCubic(clamp01(entry.hoverT));
-
-        entry.mesh.position.z = entry.baseZ + (OUT_Z - entry.baseZ) * pullEased + HOVER_OUT * hoverEased;
-        entry.mesh.position.y = entry.baseY + OUT_LIFT * pullEased + HOVER_LIFT * hoverEased;
-        entry.mesh.position.x = entry.baseX + entry.shift;
-        // Hover/focus never rotates; only an explicit selection turns the book.
-        entry.mesh.rotation.y = -COVER_ANGLE * rotEased;
-        entry.mesh.rotation.z = entry.tiltZ * (1 - rotEased);
-        for (const mat of entry.glowMats) {
-          mat.emissive.setScalar(0.07 * hoverEased);
-        }
-      }
-      renderer.render(scene, camera);
-      rafId = requestAnimationFrame(animate);
-    }
-    rafId = requestAnimationFrame(animate);
+    // Render one initial frame on mount, then idle at 0 rAF until input/state changes.
+    renderLoop.requestRender();
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(rafId);
+      wakeShelfRender = null;
+      renderLoop.dispose();
       resizeObserver.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("dblclick", onDoubleClick);
+      renderer.domElement.removeEventListener("wheel", onWheel);
       for (const d of disposables) d.dispose();
       renderer.dispose();
     };
@@ -502,10 +560,10 @@
             confirmingDeleteId = null;
           }}
           onfocus={() => {
-            hoveredBookId = book.id;
+            setHoveredBook(book.id);
           }}
           onblur={() => {
-            if (hoveredBookId === book.id) hoveredBookId = "";
+            if (hoveredBookId === book.id) setHoveredBook("");
           }}
         >
           {book.title}
@@ -540,7 +598,7 @@
             {#if book.is_sample}
               <span class="badge">Sample &middot; Read-only</span>
             {:else if percent === 100}
-              <span class="badge badge-done">Complete</span>
+              <span class="badge badge-done" title="All text pages written; illustration, narration and publishing rights are not verified by this badge.">Text complete</span>
             {:else}
               <span class="badge badge-draft">In progress</span>
             {/if}

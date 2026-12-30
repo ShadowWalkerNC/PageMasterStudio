@@ -198,6 +198,16 @@
       errorMsg = "Only .epub files can be imported here.";
       return;
     }
+    // Match the native MAX_EPUB_IMPORT_BYTES guard before copying or Base64-encoding
+    // a dropped archive. Rejecting it here also preserves the current preview.
+    if (file.size === 0) {
+      errorMsg = "The selected EPUB file is empty.";
+      return;
+    }
+    if (file.size > 72 * 1024 * 1024) {
+      errorMsg = "EPUB archive exceeds the 72 MiB safety limit.";
+      return;
+    }
     await runInspection(async () => {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (onInspectEpubBytes) return onInspectEpubBytes(file.name, bytes);

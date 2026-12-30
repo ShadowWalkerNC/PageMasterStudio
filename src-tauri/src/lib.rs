@@ -1,4 +1,7 @@
 pub mod backup;
+pub mod diagnostics;
+mod offline_pack;
+mod kokoro_cache;
 pub mod db;
 pub mod ebook_import;
 pub mod export_epub;
@@ -11,6 +14,7 @@ pub mod publication;
 pub mod richtext;
 pub mod tts;
 pub mod studio;
+pub mod update_core;
 mod asset_library;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -462,6 +466,8 @@ fn file_dialog<R: tauri::Runtime>(
 
 #[derive(Clone, Default)]
 struct DirtyFlag(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+struct OfflinePackImportLock(Arc<Mutex<()>>);
 
 // ponytail: in-memory book-scoped tray keyed by UUID so frontend never sends raw host paths; cleared on modal close/app exit.
 struct ArtTrayEntry {
@@ -563,15 +569,22 @@ pub fn validate_book_publication(source: &BookWithPages) -> Result<(), String> {
     publication::from_book(source).map(|_| ())
 }
 
+/// Validate an asset-bearing backup without changing JSON publication rules.
+pub fn validate_book_backup(source: &BookWithPages, private: bool) -> Result<(), String> {
+    publication::from_source(source, !private).map(|_| ())
+}
+
 /// Save a `.json` publication for `source` to `path`.
 pub fn export_book_publication_to_path(
+    db: &Database,
     source: &BookWithPages,
     path: &Path,
 ) -> Result<(), String> {
+    db.require_portable_export_allowed(&source.book.id)?;
     publication::save_to_path(source, path)
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 #[test]
 fn review_artwork_path_rejects_outside_and_oversized_files(){
     let dir=tempfile::tempdir().unwrap();
@@ -582,9 +595,13 @@ fn review_artwork_path_rejects_outside_and_oversized_files(){
     assert!(read_review_artwork(&root.join("..").join("files").join("image.png"),&root).is_err());
     let large=root.join("large.png");std::fs::File::create(&large).unwrap().set_len(asset_library::MAX_ASSET_BYTES as u64+1).unwrap();
     assert!(read_review_artwork(&large,&root).is_err());
+    let selected=dir.path().join("owner-image.png");std::fs::write(&selected,b"original").unwrap();
+    assert_eq!(read_selected_artwork(&selected,None).unwrap(),b"original");
+    assert!(read_selected_artwork(&selected,Some(&root)).is_err());
+    assert!(read_selected_artwork(&large,None).is_err());
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 #[test]
 #[ignore = "physical hardlink creation denied by review sandbox; run on supported NTFS"]
 fn review_artwork_physical_hardlink_rejected(){
@@ -596,45 +613,93 @@ fn review_artwork_physical_hardlink_rejected(){
     assert!(read_review_artwork(&linked,&root).is_err());
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 #[test]
-fn review_artwork_catalog_is_disabled_for_normal_profile_and_reopens(){
+fn local_artwork_catalog_is_profile_scoped_and_reopens(){
     let dir=tempfile::tempdir().unwrap();
-    let layout=RuntimeDataLayout{is_review_mode:false,app_data_dir:Some(dir.path().to_owned()),..Default::default()};
+    let root=canonical_local_disk_dir(dir.path(),"Test artwork profile").unwrap();
     let catalog=ReviewAssetCatalog::default();
-    assert!(with_review_assets(&catalog,&layout,asset_library::list_assets).is_err());
+    let missing=LocalArtworkProfile{root:None,review:false};
+    assert!(with_local_artwork(&catalog,&missing,asset_library::list_assets).is_err());
+    assert!(!dir.path().join("local-artwork.sqlite3").exists());
+    let owner=LocalArtworkProfile{root:Some(root.clone()),review:false};
+    assert!(with_local_artwork(&catalog,&owner,asset_library::list_assets).unwrap().is_empty());
+    assert!(dir.path().join("local-artwork.sqlite3").is_file());
     assert!(!dir.path().join("review-artwork.sqlite3").exists());
-    let layout=RuntimeDataLayout{is_review_mode:true,..layout};
-    assert!(with_review_assets(&catalog,&layout,asset_library::list_assets).unwrap().is_empty());
+    let review=LocalArtworkProfile{root:Some(root),review:true};
+    assert!(with_local_artwork(&catalog,&review,asset_library::list_assets).is_err());
+    assert!(!dir.path().join("review-artwork.sqlite3").exists());
     drop(catalog);
+    let isolated=ReviewAssetCatalog::default();
+    assert!(with_local_artwork(&isolated,&review,asset_library::list_assets).unwrap().is_empty());
+    assert!(dir.path().join("review-artwork.sqlite3").is_file());
     let restarted=ReviewAssetCatalog::default();
-    assert!(with_review_assets(&restarted,&layout,asset_library::list_assets).unwrap().is_empty());
+    assert!(with_local_artwork(&restarted,&owner,asset_library::list_assets).unwrap().is_empty());
 }
 
 #[derive(Clone, Default)]
-struct ReviewAssetCatalog(Arc<Mutex<Option<rusqlite::Connection>>>);
+struct ReviewAssetCatalog(Arc<Mutex<Option<LocalArtworkDb>>>);
+struct LocalArtworkDb{path:PathBuf,conn:rusqlite::Connection,pin:std::fs::File,_root:std::fs::File,identity:String}
+const ARTWORK_DB_CAP:u64=640*1024*1024;
 
-fn with_review_assets<T>(catalog: &ReviewAssetCatalog, layout: &RuntimeDataLayout, f: impl FnOnce(&rusqlite::Connection)->Result<T,String>) -> Result<T,String> {
-    if !layout.is_review_mode { return Err("Artwork library is currently available in isolated review only.".into()); }
-    let parent=layout.app_data_dir.as_ref().ok_or("Review folder unavailable")?;
-    reject_reparse_or_file_chain(parent,"Artwork review")?;
-    let mut guard=catalog.0.lock().map_err(|_|"Artwork library unavailable")?;
-    if guard.is_none() {
-        let path=parent.join("review-artwork.sqlite3");
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                if !meta.is_file() || is_reparse_metadata(&meta) {return Err("Unsafe artwork catalog path".into());}
-                let file=std::fs::File::open(&path).map_err(|_|"Could not inspect catalog")?;
-                ensure_single_link(&file)?;
+// Created only during native Tauri setup from the same resolved database
+// profile; never received from WebView arguments or a hosted request.
+#[derive(Clone)]
+struct LocalArtworkProfile {root:Option<PathBuf>,review:bool}
+
+fn with_local_artwork<T>(catalog: &ReviewAssetCatalog, profile:&LocalArtworkProfile, f: impl FnOnce(&rusqlite::Connection)->Result<T,String>) -> Result<T,String> {
+    #[cfg(not(windows))]
+    {let _=(catalog,profile,f);return Err("Safe profile-local artwork catalog is currently supported on Windows only.".into());}
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let parent=profile.root.as_ref().ok_or("Safe local artwork profile unavailable.")?;
+        let canonical=canonical_local_disk_dir(parent,"Local artwork profile")?;
+        if normalized_path_key(&canonical)!=normalized_path_key(parent){return Err("Local artwork profile path changed.".into());}
+        let filename=if profile.review{"review-artwork.sqlite3"}else{"local-artwork.sqlite3"};
+        let path=parent.join(filename);
+        let mut guard=catalog.0.lock().map_err(|_|"Artwork library unavailable")?;
+        if guard.as_ref().is_some_and(|db|db.path!=path){return Err("Artwork catalog profile changed; restart the local app.".into());}
+        // Do not recover through untrusted sidecar files (including interrupted
+        // transactions); preserve them and hold only the gallery, not the book DB.
+        for suffix in ["-journal","-wal","-shm"]{
+            if !matches!(std::fs::symlink_metadata(parent.join(format!("{filename}{suffix}"))),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+                return Err("Artwork catalog has unexpected recovery files; review before reopening.".into());
             }
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
-            Err(_) => return Err("Could not inspect artwork catalog".into()),
         }
-        let conn=rusqlite::Connection::open(path).map_err(|_|"Cannot open artwork catalog")?;
-        asset_library::init_catalog(&conn).map_err(|_|"Cannot initialize artwork catalog")?;
-        *guard=Some(conn);
+        if guard.is_none() {
+            let root_pin=longform_shelf::pin_directory(parent)?;
+            let exists=match std::fs::symlink_metadata(&path) {
+                Ok(meta)=>{if !meta.is_file()||is_reparse_metadata(&meta)||meta.len()>ARTWORK_DB_CAP{return Err("Unsafe artwork catalog path".into());}true},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+                Err(_)=>return Err("Could not inspect artwork catalog".into()),
+            };
+            let mut opts=std::fs::OpenOptions::new();opts.read(true).write(true).share_mode(3).custom_flags(0x00200000);
+            if !exists{opts.create_new(true);}
+            let pin=opts.open(&path).map_err(|_|"Cannot pin local artwork catalog")?;
+            let identity=inspect_opened_file_handle(&pin)?;
+            if normalized_path_key(&identity.final_path)!=normalized_path_key(&path)||identity.byte_len>ARTWORK_DB_CAP{
+                return Err("Artwork catalog escaped profile or size budget.".into());
+            }
+            let flags=rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+            let conn=rusqlite::Connection::open_with_flags(&path,flags).map_err(|_|"Cannot open pinned artwork catalog")?;
+            conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000; PRAGMA synchronous=FULL;")
+                .map_err(|_|"Cannot configure local artwork catalog")?;
+            let mode:String=conn.query_row("PRAGMA journal_mode=DELETE",[],|row|row.get(0)).map_err(|_|"Cannot configure artwork journal")?;
+            if !mode.eq_ignore_ascii_case("delete"){return Err("Unexpected artwork journal mode".into());}
+            let size:u64=conn.query_row("PRAGMA page_size",[],|row|row.get(0)).map_err(|_|"Cannot inspect artwork page size")?;
+            if size==0{return Err("Invalid artwork page size".into());}
+            conn.execute_batch(&format!("PRAGMA max_page_count={};",ARTWORK_DB_CAP/size)).map_err(|_|"Cannot bound artwork catalog")?;
+            asset_library::init_catalog(&conn).map_err(|_|"Cannot initialize artwork catalog")?;
+            *guard=Some(LocalArtworkDb{path,conn,pin,_root:root_pin,identity:identity.identity_key()});
+        }
+        let db=guard.as_ref().ok_or("Artwork catalog unavailable")?;
+        let now=inspect_opened_file_handle(&db.pin)?;
+        if now.identity_key()!=db.identity || normalized_path_key(&now.final_path)!=normalized_path_key(&db.path) || now.byte_len>ARTWORK_DB_CAP{
+            return Err("Artwork catalog identity changed.".into());
+        }
+        f(&db.conn)
     }
-    f(guard.as_ref().ok_or("Artwork database unavailable")?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -916,25 +981,26 @@ fn ensure_single_link(file: &std::fs::File) -> Result<(), String> {
     Ok(())
 }
 
-fn read_review_artwork(path:&Path, root:&Path)->Result<Vec<u8>,String>{
-    // Review only: operator places selected originals under the isolated dialog directory.
-    if !path.is_absolute() || path.components().any(|p| matches!(p,Component::ParentDir|Component::CurDir)) || !path.starts_with(root) || path==root {
-        return Err("Choose an artwork file inside the isolated review files folder.".into());
+fn read_selected_artwork(path:&Path,review_root:Option<&Path>)->Result<Vec<u8>,String>{
+    validate_local_disk_path_syntax(path,"Selected artwork").map_err(|_|"Select a regular local image")?;
+    #[cfg(not(windows))]
+    {let _=review_root;return Err("Same-handle local artwork admission is currently supported on Windows only.".into());}
+    #[cfg(windows)]
+    {
+        let root=canonical_local_disk_dir(review_root.unwrap_or(path.parent().ok_or("Missing artwork folder")?),"Artwork files directory")
+            .map_err(|_|"Select an image in a regular local folder")?;
+        if !path_strictly_inside_root(path,&root){return Err("Select artwork inside the permitted files directory.".into());}
+        let cap=asset_library::MAX_ASSET_BYTES as u64;
+        let (bytes,identity)=read_handle_safe_regular_file(path,&root,cap,cap)
+            .map_err(|_|"Selected artwork failed local file identity, confinement or size checks")?;
+        if normalized_path_key(path)!=normalized_path_key(&identity.final_path){
+            return Err("Selected artwork path changed during reading.".into());
+        }
+        Ok(bytes)
     }
-    reject_reparse_or_file_chain(path.parent().ok_or("Missing artwork folder")?,"Artwork import")?;
-    let meta=std::fs::symlink_metadata(path).map_err(|_|"Artwork file unavailable")?;
-    if !meta.is_file() || is_reparse_metadata(&meta) || meta.len()==0 || meta.len()>asset_library::MAX_ASSET_BYTES as u64 {return Err("Artwork file is not a supported bounded regular file".into());}
-    let mut options=std::fs::OpenOptions::new(); options.read(true);
-    #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; options.share_mode(1).custom_flags(0x00200000); }
-    let file=options.open(path).map_err(|_|"Could not open artwork")?;
-    ensure_single_link(&file)?;
-    let opened=file.metadata().map_err(|_|"Artwork unavailable")?;
-    if !opened.is_file() || is_reparse_metadata(&opened) || opened.len()!=meta.len(){return Err("Artwork changed during selection".into());}
-    let mut bytes=Vec::new();
-    file.take(asset_library::MAX_ASSET_BYTES as u64+1).read_to_end(&mut bytes).map_err(|_|"Could not read artwork")?;
-    if bytes.len()!=opened.len() as usize {return Err("Artwork changed during import".into());}
-    Ok(bytes)
 }
+#[cfg(all(test,windows))]
+fn read_review_artwork(path:&Path,root:&Path)->Result<Vec<u8>,String>{read_selected_artwork(path,Some(root))}
 
 /// Native picker is the only authority for the source path. No frontend path
 /// argument or persistent library state. Keep selected content in one bounded
@@ -1028,54 +1094,64 @@ async fn longform_art(preview:State<'_,longform_preview::PreviewStore>,session:S
 fn close_longform_preview(preview:State<'_,longform_preview::PreviewStore>,owner:String)->Result<(),String>{preview.close(&owner)}
 
 #[tauri::command]
-async fn list_review_artwork(catalog:State<'_,ReviewAssetCatalog>,layout:State<'_,RuntimeDataLayout>)->Result<Vec<asset_library::AssetRecord>,String>{
-    let catalog=catalog.inner().clone(); let layout=layout.inner().clone();
-    run_blocking(move||with_review_assets(&catalog,&layout,asset_library::list_assets)).await
+async fn list_review_artwork(catalog:State<'_,ReviewAssetCatalog>,profile:State<'_,LocalArtworkProfile>)->Result<Vec<asset_library::AssetRecord>,String>{
+    let catalog=catalog.inner().clone(); let profile=profile.inner().clone();
+    run_blocking(move||with_local_artwork(&catalog,&profile,asset_library::list_assets)).await
 }
 #[tauri::command]
-async fn import_review_artwork(app:tauri::AppHandle,window:tauri::Window,catalog:State<'_,ReviewAssetCatalog>,layout:State<'_,RuntimeDataLayout>,role:String,label:String,metadata:String)->Result<Option<asset_library::AssetRecord>,String>{
-    if !layout.is_review_mode {return Err("Artwork import requires isolated review".into());}
-    let files=layout.dialog_files_dir.clone().ok_or("Review files directory unavailable")?;
+async fn import_review_artwork(app:tauri::AppHandle,window:tauri::Window,catalog:State<'_,ReviewAssetCatalog>,profile:State<'_,LocalArtworkProfile>,layout:State<'_,RuntimeDataLayout>,role:String,label:String,metadata:String)->Result<Option<asset_library::AssetRecord>,String>{
+    if profile.root.is_none(){return Err("Safe local artwork profile unavailable.".into());}
+    let files=if layout.is_review_mode{Some(layout.dialog_files_dir.clone().ok_or("Review files directory unavailable")?)}else{None};
     let selected_dir=files.clone();
-    let picked=run_blocking(move||Ok(file_dialog(&app,&window,Some(&selected_dir)).set_title("Import real artwork").add_filter("PNG, JPEG, WebP",&["png","jpg","jpeg","webp"]).blocking_pick_file())).await?;
+    let picked=run_blocking(move||Ok(file_dialog(&app,&window,selected_dir.as_deref()).set_title("Import real artwork").add_filter("PNG, JPEG, WebP",&["png","jpg","jpeg","webp"]).blocking_pick_file())).await?;
     let Some(picked)=picked else{return Ok(None)};
     let path=picked.into_path().map_err(|_|"Invalid artwork location")?;
-    let catalog=catalog.inner().clone(); let layout=layout.inner().clone();
+    let catalog=catalog.inner().clone(); let profile=profile.inner().clone();
     run_blocking(move||{
-        let bytes=read_review_artwork(&path,&files)?;
-        with_review_assets(&catalog,&layout,|conn|asset_library::import_asset(conn,&role,&label,&metadata,&bytes)).map(Some)
+        let bytes=read_selected_artwork(&path,files.as_deref())?;
+        with_local_artwork(&catalog,&profile,|conn|asset_library::import_asset(conn,&role,&label,&metadata,&bytes)).map(Some)
     }).await
 }
 #[tauri::command]
-async fn thumbnail_review_artwork(catalog:State<'_,ReviewAssetCatalog>,layout:State<'_,RuntimeDataLayout>,id:String)->Result<String,String>{
-    let catalog=catalog.inner().clone();let layout=layout.inner().clone();
-    run_blocking(move||with_review_assets(&catalog,&layout,|conn|asset_library::thumbnail_bytes(conn,&id).map(|bytes|format!("data:image/png;base64,{}",BASE64.encode(bytes))))).await
+async fn thumbnail_review_artwork(catalog:State<'_,ReviewAssetCatalog>,profile:State<'_,LocalArtworkProfile>,id:String)->Result<String,String>{
+    let catalog=catalog.inner().clone();let profile=profile.inner().clone();
+    run_blocking(move||with_local_artwork(&catalog,&profile,|conn|asset_library::thumbnail_bytes(conn,&id).map(|bytes|format!("data:image/png;base64,{}",BASE64.encode(bytes))))).await
 }
 #[tauri::command]
-async fn edit_review_artwork(catalog:State<'_,ReviewAssetCatalog>,layout:State<'_,RuntimeDataLayout>,id:String,label:String,metadata:String)->Result<asset_library::AssetRecord,String>{
-    let catalog=catalog.inner().clone();let layout=layout.inner().clone();
-    run_blocking(move||with_review_assets(&catalog,&layout,|conn|asset_library::edit_asset(conn,&id,Some(&label),Some(&metadata)))).await
+async fn thumbnail_attached_reference(db:State<'_,Database>,profile:State<'_,LocalArtworkProfile>,book_id:String,asset_id:String)->Result<String,String>{
+    if profile.root.is_none(){return Err("Safe local artwork profile unavailable.".into());}
+    let db=db.inner().clone();
+    run_blocking(move||{
+        let bytes=db.read_reference_snapshot(&book_id,&asset_id)?;
+        let (png,_,_)=asset_library::decode_thumbnail_png(&bytes)?;
+        Ok(format!("data:image/png;base64,{}",BASE64.encode(png)))
+    }).await
+}
+#[tauri::command]
+async fn edit_review_artwork(catalog:State<'_,ReviewAssetCatalog>,profile:State<'_,LocalArtworkProfile>,id:String,label:String,metadata:String)->Result<asset_library::AssetRecord,String>{
+    let catalog=catalog.inner().clone();let profile=profile.inner().clone();
+    run_blocking(move||with_local_artwork(&catalog,&profile,|conn|asset_library::edit_asset(conn,&id,Some(&label),Some(&metadata)))).await
 }
 
 #[tauri::command]
 async fn review_artwork_target(
-    db:State<'_,Database>, layout:State<'_,RuntimeDataLayout>, dirty:State<'_,DirtyFlag>,
+    db:State<'_,Database>, profile:State<'_,LocalArtworkProfile>, dirty:State<'_,DirtyFlag>,
     book_id:String, page_id:Option<String>,
 )->Result<db::ArtworkTarget,String>{
-    if !layout.is_review_mode || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel edits before selecting an artwork target in isolated review.".into());}
+    if profile.root.is_none() || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel edits before selecting an artwork target in your local library.".into());}
     let db=db.inner().clone();
     run_blocking(move||db.review_artwork_target(&book_id,page_id.as_deref())).await
 }
 
 #[tauri::command]
 async fn assign_gallery_artwork(
-    db:State<'_,Database>, catalog:State<'_,ReviewAssetCatalog>,layout:State<'_,RuntimeDataLayout>,
+    db:State<'_,Database>, catalog:State<'_,ReviewAssetCatalog>,profile:State<'_,LocalArtworkProfile>,
     dirty:State<'_,DirtyFlag>, asset_id:String, expected:db::ArtworkTarget, replace:bool,
 )->Result<db::ArtworkTarget,String>{
-    if !layout.is_review_mode || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel changes before assigning artwork in isolated review.".into());}
-    let db=db.inner().clone();let catalog=catalog.inner().clone();let layout=layout.inner().clone();let dirty=dirty.0.clone();
+    if profile.root.is_none() || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel changes before assigning artwork in your local library.".into());}
+    let db=db.inner().clone();let catalog=catalog.inner().clone();let profile=profile.inner().clone();let dirty=dirty.0.clone();
     run_blocking(move||{
-        let (record,bytes)=with_review_assets(&catalog,&layout,|conn|{
+        let (record,bytes)=with_local_artwork(&catalog,&profile,|conn|{
             let record=asset_library::get_asset(conn,&asset_id)?;
             let bytes=asset_library::preview_bytes(conn,&asset_id,asset_library::MAX_ASSET_BYTES)?;
             Ok((record,bytes))
@@ -1087,22 +1163,22 @@ async fn assign_gallery_artwork(
 
 #[tauri::command]
 async fn review_scene_reference_board(
-    db:State<'_,Database>,layout:State<'_,RuntimeDataLayout>,dirty:State<'_,DirtyFlag>,
+    db:State<'_,Database>,profile:State<'_,LocalArtworkProfile>,dirty:State<'_,DirtyFlag>,
     book_id:String,page_id:Option<String>,
 )->Result<db::SceneReferenceBoard,String>{
-    if !layout.is_review_mode || dirty.0.load(Ordering::SeqCst){return Err("Scene references require a saved isolated review target.".into());}
+    if profile.root.is_none() || dirty.0.load(Ordering::SeqCst){return Err("Scene references require a saved local book target.".into());}
     let db=db.inner().clone();
     run_blocking(move||db.review_scene_reference_board(&book_id,page_id.as_deref())).await
 }
 #[tauri::command]
 async fn save_scene_reference(
-    db:State<'_,Database>,layout:State<'_,RuntimeDataLayout>,catalog:State<'_,ReviewAssetCatalog>,dirty:State<'_,DirtyFlag>,
+    db:State<'_,Database>,profile:State<'_,LocalArtworkProfile>,catalog:State<'_,ReviewAssetCatalog>,dirty:State<'_,DirtyFlag>,
     expected:db::SceneReferenceBoard,asset_id:String,replace:bool,
 )->Result<db::SceneReferenceBoard,String>{
-    if !layout.is_review_mode || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel unsaved changes before attaching a reference.".into());}
-    let db=db.inner().clone();let layout=layout.inner().clone();let catalog=catalog.inner().clone();let dirty=dirty.0.clone();
+    if profile.root.is_none() || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel unsaved changes before attaching a reference.".into());}
+    let db=db.inner().clone();let profile=profile.inner().clone();let catalog=catalog.inner().clone();let dirty=dirty.0.clone();
     run_blocking(move||{
-        let (record,bytes)=with_review_assets(&catalog,&layout,|conn|{
+        let (record,bytes)=with_local_artwork(&catalog,&profile,|conn|{
             let record=asset_library::get_asset(conn,&asset_id)?;
             if !db::SCENE_REFERENCE_ROLES.contains(&record.role.as_str()){return Err("Choose a valid reference asset role.".into());}
             let bytes=asset_library::preview_bytes(conn,&asset_id,asset_library::MAX_ASSET_BYTES)?;
@@ -1114,10 +1190,10 @@ async fn save_scene_reference(
 }
 #[tauri::command]
 async fn remove_scene_reference(
-    db:State<'_,Database>,layout:State<'_,RuntimeDataLayout>,dirty:State<'_,DirtyFlag>,
+    db:State<'_,Database>,profile:State<'_,LocalArtworkProfile>,dirty:State<'_,DirtyFlag>,
     expected:db::SceneReferenceBoard,role:String,confirm:bool,
 )->Result<db::SceneReferenceBoard,String>{
-    if !layout.is_review_mode || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel unsaved changes before removing a reference.".into());}
+    if profile.root.is_none() || dirty.0.load(Ordering::SeqCst){return Err("Save or cancel unsaved changes before removing a reference.".into());}
     let db=db.inner().clone();let dirty=dirty.0.clone();
     run_blocking(move||{
         if dirty.load(Ordering::SeqCst){return Err("Save or cancel unsaved changes first.".into());}
@@ -1172,7 +1248,30 @@ async fn update_book(state: State<'_, Database>, input: UpdateBookInput) -> Resu
 }
 
 #[tauri::command]
+async fn create_private_edition(
+    state: State<'_, Database>,
+    layout: State<'_, RuntimeDataLayout>,
+    input: db::CreatePrivateEditionInput,
+) -> Result<db::CreatePrivateEditionResult, String> {
+    if input.art_profile.is_some() {
+        require_review_mode(&layout, "Private character & visual theme profile")?;
+    }
+    let db = state.inner().clone();
+    run_blocking(move || db.create_private_edition(&input)).await
+}
+#[tauri::command]
+async fn get_private_edition_readiness(state: State<'_,Database>, id:String) -> Result<Option<Vec<db::PrivateEditionSceneReadiness>>,String>{
+    let db=state.inner().clone();
+    run_blocking(move || {
+        if db.get_private_edition_meta(&id)?.is_none(){return Ok(None);}
+        db.list_private_edition_scene_readiness(&id).map(Some)
+    }).await
+}
+
+#[tauri::command]
 async fn pick_cover_image(
+
+
     app: tauri::AppHandle,
     window: tauri::Window,
     state: State<'_, Database>,
@@ -1363,91 +1462,216 @@ async fn preview_offline_voice(
     .await
 }
 
-#[tauri::command]
-async fn generate_page_tts(
-    state: State<'_, Database>,
-    layout: State<'_, RuntimeDataLayout>,
-    dirty: State<'_, DirtyFlag>,
-    id: String,
-    page_id: String,
-    voice: Option<String>,
-    rate: Option<i32>,
-) -> Result<Page, String> {
-    if dirty.0.load(Ordering::SeqCst) {
-        return Err("Save or discard unsaved page edits before generating narration.".into());
+// No global/temp cache fallback: every cache belongs to the actual opened local profile.
+#[derive(Clone)]
+struct NarrationCacheState {
+    profile: Option<PathBuf>,
+    generation: kokoro_cache::PrefetchCancelState,
+    gate: Arc<Mutex<()>>, // serializes begin/cancel/clear/storage commit
+    synth: Arc<Mutex<()>>, // one local inference at a time
+}
+impl NarrationCacheState {
+    fn new(profile: Option<PathBuf>) -> Self {
+        Self { profile, generation: Default::default(), gate: Default::default(), synth: Default::default() }
     }
-    let db = state.inner().clone();
-    let scratch_dir = layout.cache_dir.clone();
-    let is_review_mode = layout.is_review_mode;
-    let dirty_flag = dirty.0.clone();
-    run_blocking(move || {
-        let book = db.get_book(&id)?;
-        if book.book.is_sample {
-            return Err("The sample book is read-only.".into());
-        }
-        let page = book
-            .pages
-            .iter()
-            .find(|p| p.id == page_id)
-            .ok_or_else(|| "Page not found.".to_string())?;
-        if publication::blank(&page.text) {
-            return Err("This page is empty. Save story text before generating narration.".into());
-        }
-        let expected_text = page.text.clone();
-        let expected_text_sha256 = studio::sha256_hex(expected_text.as_bytes());
-        let expected_prior_audio = page.audio_file.clone();
+    fn open(&self) -> Result<kokoro_cache::KokoroCache, String> {
+        kokoro_cache::KokoroCache::open(kokoro_cache::resolve_cache_root(self.profile.as_deref())?)
+    }
+    fn cancelled(&self, token: Option<u64>) -> bool { token.is_some_and(|t| self.generation.is_cancelled(t)) }
+    fn begin(&self) -> Result<u64,String> {
+        let _guard=self.gate.lock().map_err(|_| "Narration cache unavailable")?;
+        Ok(self.generation.begin_job())
+    }
+    fn cancel(&self) -> Result<u64,String> {
+        let _guard=self.gate.lock().map_err(|_| "Narration cache unavailable")?;
+        Ok(self.generation.cancel())
+    }
+    fn clear(&self)->Result<u64,String>{
+        let _gate=self.gate.lock().map_err(|_| "Narration cache unavailable")?;
+        self.generation.cancel();
+        self.open()?.clear()
+    }
+}
 
-        let temp_base = scratch_dir.clone().unwrap_or_else(std::env::temp_dir);
-        let temp_wav = temp_base.join(format!("pagemaster-tts-out-{}.wav", uuid::Uuid::new_v4()));
-        let normalized_voice = voice
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(tts::DEFAULT_KOKORO_VOICE);
-        let rate_val = rate.unwrap_or(0);
-        let synth_res = tts::synthesize_to_wav_with_timings_in_dir(
-            &expected_text,
-            Some(normalized_voice),
-            rate_val,
-            &temp_wav,
-            scratch_dir.as_deref(),
-        );
-        let timings_json = match synth_res {
-            Ok(t) => t.unwrap_or_default(),
-            Err(e) => {
-                let _ = std::fs::remove_file(&temp_wav);
-                return Err(e);
-            }
-        };
-        if dirty_flag.load(Ordering::SeqCst) {
-            let _ = std::fs::remove_file(&temp_wav);
-            return Err(
-                "Unsaved edits were detected before saving narration. Existing audio was kept."
-                    .into(),
-            );
+struct NarrationWorkDir(PathBuf);
+impl NarrationWorkDir {
+    fn new(profile: &Path) -> Result<Self,String> {
+        let root = canonical_local_disk_dir(profile,"Local narration profile")?;
+        let dir=root.join(format!(".kokoro-work-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).map_err(|_|"Could not create private narration work folder")?;
+        Ok(Self(canonical_local_disk_dir(&dir,"Narration work folder")?))
+    }
+}
+impl Drop for NarrationWorkDir {
+    fn drop(&mut self) {
+        // Only our own disposable, freshly created work folder; never recurse or
+        // touch book assets, and do not follow symlinks/junctions.
+        if canonical_local_disk_dir(&self.0,"Narration work folder").ok().as_ref()!=Some(&self.0){return;}
+        if let Ok(entries)=std::fs::read_dir(&self.0){
+            for entry in entries.flatten(){if let Ok(meta)=std::fs::symlink_metadata(entry.path()){
+                if meta.is_file() && !is_reparse_metadata(&meta){let _=std::fs::remove_file(entry.path());}
+            }}
         }
-        let meta = if is_review_mode {
-            Some(db::NarrationMetaWrite {
-                source_kind: "kokoro-offline-tts",
-                voice_name: normalized_voice,
-                speech_rate: rate_val,
-                timings_json: &timings_json,
-            })
-        } else {
-            None
+        let _=std::fs::remove_dir(&self.0);
+    }
+}
+struct LocalPreparedAudio { bytes:Vec<u8>, timings:String, timing_mode:String, key:String, cache_hit:bool }
+fn normalized_narration_voice(voice:Option<&str>)->Result<String,String>{
+    let voice=voice.map(str::trim).filter(|v|!v.is_empty()).unwrap_or(tts::DEFAULT_KOKORO_VOICE);
+    tts::validate_kokoro_voice_id(voice)?;
+    Ok(voice.to_string())
+}
+fn narration_scope(db:&Database,id:&str)->Result<String,String>{
+    Ok((if db.get_private_edition_meta(id)?.is_some() || db.get_offline_pack_receipt(id)?.is_some(){
+        kokoro_cache::EDITION_SCOPE_PRIVATE
+    }else{kokoro_cache::EDITION_SCOPE_LOCAL}).to_string())
+}
+fn checked_cache_timing(raw:&str, spoken:&str, wav:&[u8], voice:&str)->Option<String>{
+    let parsed:serde_json::Value=serde_json::from_str(raw).ok()?;
+    match parsed.get("mode")?.as_str()? {
+        kokoro_cache::TIMING_MODE_UNAVAILABLE => Some(kokoro_cache::unavailable_timings_json("Verified timing unavailable")),
+        kokoro_cache::TIMING_MODE_EXACT | kokoro_cache::TIMING_MODE_MEASURED_SEGMENTS =>
+            tts::validate_narration_timings_json(raw,spoken,wav,voice),
+        _=>None,
+    }
+}
+fn next_narration_page(book:&BookWithPages,current:&str)->Option<Page>{
+    let at=book.pages.iter().find(|p|p.id==current)?.position;
+    book.pages.iter().filter(|p|p.position>at).min_by_key(|p|p.position).cloned()
+}
+// A prefetch only prepares bytes; actual book audio is attached exclusively by
+// Generate voice's original compare-and-swap transaction. Clearing cache cannot
+// invalidate active playback, which uses the separately stored page audio.
+fn prepare_local_cached_audio<F>(cache:&NarrationCacheState, db:&Database, id:&str, page:&Page,
+    voice:&str, rate:i32, token:Option<u64>, still_current:F)->Result<Option<LocalPreparedAudio>,String>
+where F:Fn()->Result<bool,String>{
+    let _synth=cache.synth.lock().map_err(|_|"Narration inference unavailable")?;
+    let cache_generation=cache.generation.current_generation();
+    if cache.cancelled(token){return Ok(None);}
+    if !still_current()?{return Ok(None);}
+    let spoken=tts::story_to_spoken_text(&page.text);
+    if spoken.trim().is_empty(){return Err("This page has no story text to narrate.".into());}
+    let identity=tts::validated_cache_identity()?;
+    let input=kokoro_cache::KokoroCacheKeyInput{
+        schema_version:kokoro_cache::CACHE_SCHEMA_VERSION,
+        rendered_text_sha256:kokoro_cache::sha256_hex(spoken.as_bytes()),
+        edition_scope:narration_scope(db,id)?,book_id:id.to_string(),page_id:page.id.clone(),
+        model_sha256:identity.model_sha256.clone(),runtime_sha256:identity.runtime_sha256.clone(),
+        quantization:(if identity.supports_duration_outputs{"fp32"}else{"int8"}).to_string(),
+        voice:voice.to_string(),speed_str:kokoro_cache::format_speed(tts::kokoro_rate_to_speed(rate)),
+        segment_mode:!identity.supports_duration_outputs,sample_rate:kokoro_cache::CACHE_SAMPLE_RATE,
+    };
+    {
+        let _gate=cache.gate.lock().map_err(|_|"Narration cache unavailable")?;
+        if cache.cancelled(token){return Ok(None);}
+        let lookup=(||->Result<Option<LocalPreparedAudio>,String>{
+            let store=cache.open()?;
+            if let Some(hit)=store.get(&input)? {
+                if let Some(timings)=checked_cache_timing(&hit.timings_json,&spoken,&hit.wav_bytes,voice){
+                    if !still_current()?{return Ok(None);}
+                    return Ok(Some(LocalPreparedAudio{bytes:hit.wav_bytes,timings,timing_mode:hit.timing_mode,key:hit.cache_key,cache_hit:true}));
+                }
+                store.discard(&input)?;
+            }
+            Ok(None)
+        })();
+        match lookup { Ok(Some(hit))=>return Ok(Some(hit)), Ok(None)=>{}, Err(e) if token.is_some()=>return Err(e), Err(_)=>{} }
+
+    }
+    if cache.cancelled(token)||!still_current()?{return Ok(None);}
+    let work=NarrationWorkDir::new(cache.profile.as_deref().ok_or("No verified local profile")?)?;
+    let path=work.0.join("narration.wav");
+    let raw=tts::synthesize_exact_cache_identity(&page.text,voice,rate,&path,&work.0,&identity)?;
+    let (bytes,_)=read_handle_safe_regular_file(&path,&work.0,15*1024*1024,15*1024*1024)?;
+    kokoro_cache::validate_pcm16_mono_24khz_wav(&bytes)?;
+    let timings=raw.as_deref().and_then(|v|checked_cache_timing(v,&spoken,&bytes,voice))
+        .unwrap_or_else(||kokoro_cache::unavailable_timings_json("Verified timing unavailable"));
+    let _gate=cache.gate.lock().map_err(|_|"Narration cache unavailable")?;
+    if cache.cancelled(token)||!still_current()?{return Ok(None);}
+    if narration_scope(db,id)?!=input.edition_scope{return Ok(None);}
+    // An explicit Generate may finish while cache clear/cancel occurs; attach its
+    // validated audio normally, but never repopulate a cleared cache from old work.
+    let saved=if token.is_none() && cache.generation.is_cancelled(cache_generation){None}else{
+        match cache.open().and_then(|store|store.put(&input,&bytes,timings.as_bytes())){
+            Ok(saved)=>Some(saved),Err(e) if token.is_some()=>return Err(e),Err(_)=>None,
+        }
+    };
+    let (key,timing_mode)=match saved{
+        Some(s)=>(s.cache_key,s.timing_mode),
+        None=>(kokoro_cache::compute_cache_key(&input)?,kokoro_cache::validate_timings_payload(timings.as_bytes(),&input.rendered_text_sha256,&kokoro_cache::sha256_hex(&bytes))?),
+    };
+    Ok(Some(LocalPreparedAudio{bytes,timings,timing_mode,key,cache_hit:false}))
+
+}
+
+#[tauri::command]
+async fn prepare_next_page_narration(state:State<'_,Database>, cache:State<'_,NarrationCacheState>,
+    dirty:State<'_,DirtyFlag>, id:String,current_page_id:String,voice:Option<String>,rate:Option<i32>)
+    ->Result<kokoro_cache::KokoroPrepareResult,String>{
+    let db=state.inner().clone();let cache=cache.inner().clone();let dirty=dirty.0.clone();
+    let token=cache.begin()?;
+    run_blocking(move||{
+        let started=std::time::Instant::now();
+        let report=|status:&str,page:Option<&Page>,audio:Option<&LocalPreparedAudio>,reason:Option<&str>|kokoro_cache::KokoroPrepareResult{
+            status:status.to_string(),book_id:id.clone(),page_id:page.map(|p|p.id.clone()),cache_key:audio.map(|a|a.key.clone()),
+            elapsed_ms:started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            timing_mode:audio.map(|a|a.timing_mode.clone()),cache_hit:audio.is_some_and(|a|a.cache_hit),reason:reason.map(str::to_string)};
+        if cache.cancelled(Some(token)){return Ok(report("cancelled",None,None,Some("superseded")));}
+        if dirty.load(Ordering::SeqCst){return Ok(report("skipped",None,None,Some("save page edits first")));}
+        let book=db.get_book(&id)?;
+        if book.book.is_sample{return Ok(report("skipped",None,None,Some("sample is read-only")));}
+        let Some(page)=next_narration_page(&book,&current_page_id) else{return Ok(report("skipped",None,None,Some("no next page")))};
+        // Any existing page audio, including imported, Maya or stale audio, is
+        // never overwritten or unnecessarily regenerated by speculative preparation.
+        if page.audio_file.is_some()||publication::blank(&page.text){return Ok(report("skipped",Some(&page),None,Some("existing narration or empty page")));}
+        let voice=normalized_narration_voice(voice.as_deref())?;let rate=rate.unwrap_or(0).clamp(-4,4);
+        let same=||->Result<bool,String>{
+            if dirty.load(Ordering::SeqCst){return Ok(false);}
+            let book=db.get_book(&id)?;
+            Ok(!book.book.is_sample && next_narration_page(&book,&current_page_id).is_some_and(|p|p.id==page.id&&p.text==page.text&&p.audio_file.is_none()))
         };
-        let saved = db.attach_page_audio_cas(
-            &id,
-            &page_id,
-            &temp_wav,
-            &expected_text_sha256,
-            expected_prior_audio.as_deref(),
-            meta,
-        );
-        let _ = std::fs::remove_file(&temp_wav);
-        saved
-    })
-    .await
+        let Some(audio)=prepare_local_cached_audio(&cache,&db,&id,&page,&voice,rate,Some(token),same)? else{
+            return Ok(report("cancelled",Some(&page),None,Some("superseded or page changed")));
+        };
+        Ok(report(if audio.cache_hit{"hit"}else{"ready"},Some(&page),Some(&audio),None))
+    }).await
+}
+
+#[tauri::command]
+fn cancel_narration_prefetch(cache:State<'_,NarrationCacheState>)->Result<u64,String>{cache.cancel()}
+#[tauri::command]
+async fn get_kokoro_cache_stats(cache:State<'_,NarrationCacheState>)->Result<kokoro_cache::KokoroCacheStats,String>{
+    let cache=cache.inner().clone();run_blocking(move||{let _gate=cache.gate.lock().map_err(|_|"Narration cache unavailable")?;cache.open()?.stats()}).await
+}
+#[tauri::command]
+async fn clear_kokoro_cache(cache:State<'_,NarrationCacheState>)->Result<u64,String>{
+    let cache=cache.inner().clone();run_blocking(move||cache.clear()).await
+}
+
+#[tauri::command]
+async fn generate_page_tts(state:State<'_,Database>,cache:State<'_,NarrationCacheState>,dirty:State<'_,DirtyFlag>,
+    id:String,page_id:String,voice:Option<String>,rate:Option<i32>)->Result<Page,String>{
+    if dirty.0.load(Ordering::SeqCst){return Err("Save or discard unsaved page edits before generating narration.".into());}
+    let db=state.inner().clone();let cache=cache.inner().clone();let dirty_flag=dirty.0.clone();
+    run_blocking(move||{
+        let book=db.get_book(&id)?;if book.book.is_sample{return Err("The sample book is read-only.".into());}
+        let page=book.pages.iter().find(|p|p.id==page_id).ok_or("Page not found.")?;
+        if publication::blank(&page.text){return Err("This page is empty. Save story text before generating narration.".into());}
+        let voice=normalized_narration_voice(voice.as_deref())?;let rate=rate.unwrap_or(0).clamp(-4,4);
+        let expected_text_sha256=studio::sha256_hex(page.text.as_bytes());
+        let prior=page.audio_file.as_deref();
+        let same=||->Result<bool,String>{
+            if dirty_flag.load(Ordering::SeqCst){return Ok(false);}
+            let now=db.get_book(&id)?;
+            Ok(now.pages.iter().any(|p|p.id==page_id&&p.text==page.text&&p.audio_file.as_deref()==prior))
+        };
+        let audio=prepare_local_cached_audio(&cache,&db,&id,page,&voice,rate,None,same)?
+            .ok_or("Page text or audio changed while narration was being prepared. Existing audio was kept.")?;
+        if dirty_flag.load(Ordering::SeqCst){return Err("Unsaved edits were detected before saving narration. Existing audio was kept.".into());}
+        let timings=if audio.timing_mode==kokoro_cache::TIMING_MODE_UNAVAILABLE{""}else{&audio.timings};
+        let meta=Some(db::NarrationMetaWrite{source_kind:"kokoro-offline-tts",voice_name:&voice,speech_rate:rate,timings_json:timings});
+        db.attach_page_audio_bytes_cas(&id,&page_id,&audio.bytes,&expected_text_sha256,prior,meta)
+    }).await
 }
 
 #[tauri::command]
@@ -1520,10 +1744,8 @@ async fn estimate_illustration_job(
 #[tauri::command]
 async fn list_narration_status(
     state: State<'_, Database>,
-    layout: State<'_, RuntimeDataLayout>,
     id: String,
 ) -> Result<Vec<db::PageNarrationStatus>, String> {
-    require_review_mode(&layout, "Narration revision metadata")?;
     let db = state.inner().clone();
     run_blocking(move || db.list_page_narration_status(&id)).await
 }
@@ -1771,6 +1993,7 @@ async fn export_publication(
 ) -> Result<Option<String>, String> {
     let db = state.inner().clone();
     let book = run_blocking(move || {
+        db.require_portable_export_allowed(&id)?;
         let book = db.get_book(&id)?;
         let _ = publication::from_book(&book)?;
         Ok(book)
@@ -1799,7 +2022,8 @@ async fn export_publication(
         .and_then(|n| n.to_str())
         .unwrap_or("book.json")
         .to_string();
-    run_blocking(move || publication::save_to_path(&book, &path)).await?;
+    let db_for_export = state.inner().clone();
+    run_blocking(move || export_book_publication_to_path(&db_for_export, &book, &path)).await?;
     Ok(Some(display))
 }
 
@@ -1813,6 +2037,7 @@ async fn export_epub(
 ) -> Result<Option<String>, String> {
     let db = state.inner().clone();
     let book = run_blocking(move || {
+        db.require_portable_export_allowed(&id)?;
         let book = db.get_book(&id)?;
         let _ = publication::from_book(&book)?;
         Ok(book)
@@ -1963,18 +2188,20 @@ async fn export_backup(
     id: String,
 ) -> Result<Option<String>, String> {
     let db = state.inner().clone();
-    let book = run_blocking(move || {
+    let (book,private) = run_blocking(move || {
+        db.require_backup_export_allowed(&id)?;
         let book = db.get_book(&id)?;
-        let _ = publication::from_book(&book)?;
-        Ok(book)
+        let private=db.get_private_edition_meta(&id)?.is_some();
+        validate_book_backup(&book, private)?;
+        Ok((book,private))
     })
     .await?;
 
-    let default_name = format!("{}.pagemaster", sanitize_filename(&book.book.title));
+    let default_name = if private {"Private-Edition-Backup.pagemaster".to_string()} else {format!("{}.pagemaster", sanitize_filename(&book.book.title))};
     let files_dir = layout.dialog_files_dir.clone();
     let selected = run_blocking(move || {
         Ok(file_dialog(&app, &window, files_dir.as_deref())
-            .set_title("Export Pagemaster Backup")
+            .set_title(if private {"Save PRIVATE UNENCRYPTED backup (keep local)"} else {"Export Pagemaster Backup"})
             .set_file_name(&default_name)
             .add_filter("Pagemaster Backup (.pagemaster)", &["pagemaster"])
             .blocking_save_file())
@@ -2025,6 +2252,94 @@ async fn import_backup(
     let db = state.inner().clone();
     let imported = run_blocking(move || backup::import_backup_from_path(&db, &path)).await?;
     Ok(Some(imported))
+}
+
+// Native pickers are the only local-path authority; the downloaded descriptor
+// never supplies a path, credential, URL to fetch, or publication permission.
+fn read_selected_pack_file(path:&Path,review_root:Option<&Path>,extension:&str,cap:u64)->Result<Vec<u8>,String>{
+    if !path.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case(extension)){
+        return Err("Select the matching offline pack file type.".into());
+    }
+    validate_local_disk_path_syntax(path,"Selected offline pack file")?;
+    #[cfg(not(windows))]
+    {let _=(review_root,cap);return Err("Same-handle offline pack admission is currently supported on Windows only.".into());}
+    #[cfg(windows)]
+    {
+        let root=canonical_local_disk_dir(review_root.unwrap_or(path.parent().ok_or("Missing pack folder")?),"Offline pack files directory")?;
+        if !path_strictly_inside_root(path,&root){return Err("Choose the pack within the permitted files folder.".into());}
+        let (bytes,identity)=read_handle_safe_regular_file(path,&root,cap,cap).map_err(|_|"Selected pack failed regular-file, identity, confinement or size checks")?;
+        if normalized_path_key(path)!=normalized_path_key(&identity.final_path){return Err("Offline pack file path changed.".into());}
+        Ok(bytes)
+    }
+}
+
+// Headless callers supply the two explicit local paths. Same descriptor and
+// handle checks as the GUI, never a URL, token or remote fetch.
+fn read_offline_pack_inputs(descriptor_path:&Path,archive_path:&Path)->Result<(offline_pack::PackDescriptor,Vec<u8>),String>{
+    let raw=read_selected_pack_file(descriptor_path,None,"json",offline_pack::DESCRIPTOR_LIMIT)?;
+    let descriptor=offline_pack::PackDescriptor::decode(&raw)?;
+    let bytes=read_selected_pack_file(archive_path,None,"pagemaster",descriptor.archive_bytes)?;
+    Ok((descriptor,bytes))
+}
+pub fn inspect_offline_pack_paths(descriptor_path:&Path,archive_path:&Path)->Result<serde_json::Value,String>{
+    let (descriptor,bytes)=read_offline_pack_inputs(descriptor_path,archive_path)?;
+    descriptor.verify_archive(&bytes)?;
+    Ok(serde_json::json!({"descriptor":descriptor,"archive_identity_verified":true,"content_import_validation_pending":true,"publication_clearance":false}))
+}
+pub fn import_offline_pack_from_paths(db:&Database,descriptor_path:&Path,archive_path:&Path)->Result<BookWithPages,String>{
+    let (descriptor,bytes)=read_offline_pack_inputs(descriptor_path,archive_path)?;
+    offline_pack::import_pack(db,&descriptor,&bytes)
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn offline_pack_selected_file_confinement_and_bounds(){
+    let temp=tempfile::tempdir().unwrap();let root=temp.path().join("files");std::fs::create_dir(&root).unwrap();
+    let descriptor=root.join("pack.json");std::fs::write(&descriptor,b"{}").unwrap();
+    let archive=root.join("book.pagemaster");std::fs::write(&archive,b"test").unwrap();
+    let outside=temp.path().join("outside.json");std::fs::write(&outside,b"{}").unwrap();
+    assert_eq!(read_selected_pack_file(&descriptor,Some(&root),"json",16).unwrap(),b"{}");
+    assert_eq!(read_selected_pack_file(&outside,None,"json",16).unwrap(),b"{}");
+    assert!(read_selected_pack_file(&outside,Some(&root),"json",16).is_err());
+    assert!(read_selected_pack_file(&archive,Some(&root),"json",16).is_err());
+    assert!(read_selected_pack_file(&archive,Some(&root),"pagemaster",3).is_err());
+}
+
+#[tauri::command]
+async fn import_offline_pack(
+    app:tauri::AppHandle,window:tauri::Window,state:State<'_,Database>,
+    layout:State<'_,RuntimeDataLayout>,dirty:State<'_,DirtyFlag>,admission:State<'_,OfflinePackImportLock>,
+)->Result<Option<BookWithPages>,String>{
+    let files=if layout.is_review_mode{Some(layout.dialog_files_dir.clone().ok_or("Review files directory unavailable")?)}else{None};
+    let db=state.inner().clone();let dirty=dirty.0.clone();let admission=admission.0.clone();
+    run_blocking(move||{
+        // Worker owns the permit until import/cancel; detached caller cannot
+        // release while mutation is active.
+        let _permit=admission.try_lock().map_err(|_|"An offline pack import is already active.")?;
+        if dirty.load(Ordering::SeqCst){return Err("Save or cancel unsaved changes before importing a pack.".into());}
+        let selected=file_dialog(&app,&window,files.as_deref()).set_title("Choose downloaded PageMaster pack descriptor JSON")
+            .add_filter("Pack descriptor JSON",&["json"]).blocking_pick_file();
+        let Some(selected)=selected else{return Ok(None);};
+        let path=selected.into_path().map_err(|_|"Invalid selected descriptor file")?;
+        let bytes=read_selected_pack_file(&path,files.as_deref(),"json",offline_pack::DESCRIPTOR_LIMIT)?;
+        let descriptor=offline_pack::PackDescriptor::decode(&bytes)?;
+        // Explicit second user action, with the verified-descriptor title shown
+        // before any database write or media copy. No links are followed.
+        let title=format!("Choose matching archive for: {} (local reading copy)",descriptor.title);
+        let selected=file_dialog(&app,&window,files.as_deref()).set_title(title)
+            .add_filter("PageMaster offline book",&["pagemaster"]).blocking_pick_file();
+        let Some(selected)=selected else{return Ok(None);};
+        let path=selected.into_path().map_err(|_|"Invalid selected pack archive")?;
+        let bytes=read_selected_pack_file(&path,files.as_deref(),"pagemaster",descriptor.archive_bytes)?;
+        if dirty.load(Ordering::SeqCst){return Err("Unsaved changes detected; offline pack was not imported.".into());}
+        offline_pack::import_pack(&db,&descriptor,&bytes).map(Some)
+    }).await
+}
+
+#[tauri::command]
+async fn get_offline_pack_receipt(state:State<'_,Database>,id:String)->Result<Option<offline_pack::PackReceipt>,String>{
+    let db=state.inner().clone();
+    run_blocking(move||db.get_offline_pack_receipt(&id)).await
 }
 
 #[tauri::command]
@@ -2427,6 +2742,83 @@ async fn undo_epub_import(
     run_blocking(move || ebook_import::undo_epub_import_in_db(&db, &book_id)).await
 }
 
+#[tauri::command]
+fn get_release_identity() -> update_core::ReleaseIdentity {
+    update_core::current_release_identity()
+}
+
+#[tauri::command]
+fn verify_update_manifest_json(
+    envelope_json: String,
+    channel: String,
+) -> Result<update_core::ManifestCheckResult, String> {
+    let ch = update_core::Channel::parse(&channel).map_err(|e| e.to_string())?;
+    update_core::verify_configured_manifest_envelope(
+        envelope_json.as_bytes(),
+        ch,
+        update_core::PRODUCT_VERSION,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_diagnostics_config(
+    app: tauri::AppHandle,
+    layout: State<'_, RuntimeDataLayout>,
+) -> Result<diagnostics::DiagnosticsConfig, String> {
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    diagnostics::get_config(&app_data_dir)
+}
+
+#[tauri::command]
+fn set_diagnostics_enabled(
+    app: tauri::AppHandle,
+    layout: State<'_, RuntimeDataLayout>,
+    enabled: bool,
+) -> Result<diagnostics::DiagnosticsConfig, String> {
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    diagnostics::set_enabled(&app_data_dir, enabled)
+}
+
+#[tauri::command]
+fn record_diagnostic_event(
+    app: tauri::AppHandle,
+    layout: State<'_, RuntimeDataLayout>,
+    category: String,
+    event_code: String,
+    duration_ms: Option<u64>,
+    ok: bool,
+    detail: Option<String>,
+) -> Result<bool, String> {
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    diagnostics::record_event(
+        &app_data_dir,
+        &category,
+        &event_code,
+        duration_ms,
+        ok,
+        detail.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn export_redacted_diagnostics(
+    app: tauri::AppHandle,
+    layout: State<'_, RuntimeDataLayout>,
+) -> Result<diagnostics::DiagnosticsExport, String> {
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    diagnostics::export_redacted(&app_data_dir)
+}
+
+#[tauri::command]
+fn clear_diagnostics(
+    app: tauri::AppHandle,
+    layout: State<'_, RuntimeDataLayout>,
+) -> Result<u64, String> {
+    let app_data_dir = resolved_app_data_dir(&app, &layout)?;
+    diagnostics::clear(&app_data_dir)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut context = tauri::generate_context!();
@@ -2459,6 +2851,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(DirtyFlag::default())
+        .manage(OfflinePackImportLock::default())
         .manage(longform_preview::PreviewStore::default())
         .manage(ArtTray::default())
         .manage(ReviewAssetCatalog::default())
@@ -2491,6 +2884,13 @@ pub fn run() {
             let path = db_path(&app_data_dir);
             let db = if setup_layout.is_review_mode { Database::open_empty_review(&path)? } else { Database::open(&path)? };
             app.manage(db);
+            // No gallery database is opened at startup. A safe owner-local or
+            // isolated-review directory is the capability for native artwork.
+            app.manage(LocalArtworkProfile{
+                root:canonical_local_disk_dir(&app_data_dir,"Local artwork profile").ok(),
+                review:setup_layout.is_review_mode,
+            });
+            app.manage(NarrationCacheState::new(canonical_local_disk_dir(&app_data_dir,"Local narration profile").ok()));
             app.manage(longform_shelf::ShelfStore::new(app_data_dir));
             Ok(())
         })
@@ -2517,6 +2917,7 @@ pub fn run() {
             list_review_artwork,
             import_review_artwork,
             thumbnail_review_artwork,
+            thumbnail_attached_reference,
             edit_review_artwork,
             review_artwork_target,
             assign_gallery_artwork,
@@ -2528,6 +2929,8 @@ pub fn run() {
             create_book,
             delete_book,
             update_book,
+            create_private_edition,
+            get_private_edition_readiness,
             pick_cover_image,
             remove_cover_image,
             read_cover_image,
@@ -2542,6 +2945,10 @@ pub fn run() {
             list_offline_voices,
             preview_offline_voice,
             generate_page_tts,
+            prepare_next_page_narration,
+            cancel_narration_prefetch,
+            get_kokoro_cache_stats,
+            clear_kokoro_cache,
             get_studio_config,
             save_studio_config,
             list_scene_prompts,
@@ -2566,6 +2973,8 @@ pub fn run() {
             import_publication,
             export_backup,
             import_backup,
+            import_offline_pack,
+            get_offline_pack_receipt,
             pick_and_inspect_content_bundle,
             commit_content_bundle,
             discard_content_bundle,
@@ -2574,10 +2983,51 @@ pub fn run() {
             inspect_epub_bytes_for_import,
             commit_epub_import,
             discard_epub_import,
-            undo_epub_import
+            undo_epub_import,
+            get_release_identity,
+            verify_update_manifest_json,
+            get_diagnostics_config,
+            set_diagnostics_enabled,
+            record_diagnostic_event,
+            export_redacted_diagnostics,
+            clear_diagnostics
         ])
         .run(context)
         .expect("error while running Pagemaster");
+}
+
+#[cfg(test)]
+mod narration_cache_integration_tests {
+    use super::*;
+    fn wav()->Vec<u8>{
+        let data=[1u8,0,2,0,3,0,4,0];let mut b=Vec::new();
+        b.extend_from_slice(b"RIFF");b.extend_from_slice(&(36+data.len() as u32).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");b.extend_from_slice(&16u32.to_le_bytes());b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());b.extend_from_slice(&24000u32.to_le_bytes());b.extend_from_slice(&48000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());b.extend_from_slice(&16u16.to_le_bytes());b.extend_from_slice(b"data");
+        b.extend_from_slice(&(data.len() as u32).to_le_bytes());b.extend_from_slice(&data);b
+    }
+    #[test]
+    fn native_narration_cache_next_page_cancel_clear_keeps_saved_audio(){
+        let dir=tempfile::tempdir().unwrap();let profile=canonical_local_disk_dir(dir.path(),"Test profile").unwrap();
+        let db=Database::open_empty_review(&db_path(&profile)).unwrap();
+        let book=db.create_book(&NewBookInput{title:"Cache fixture".into(),author:"QA".into(),age_band:"4-6".into(),page_count:4,trim:models::TRIM_SQUARE_8X8.into()}).unwrap();
+        let first=&book.pages[0];let next=next_narration_page(&book,&first.id).unwrap();assert_eq!(next.id,book.pages[1].id);
+        assert!(next_narration_page(&book,&book.pages[3].id).is_none());
+        assert!(next_narration_page(&book,"unknown-page").is_none());
+        let wav=wav();db.set_page_audio_bytes(&book.book.id,&next.id,&wav).unwrap();
+        let state=NarrationCacheState::new(Some(profile));let token=state.begin().unwrap();assert!(!state.cancelled(Some(token)));
+        let key=kokoro_cache::KokoroCacheKeyInput{schema_version:kokoro_cache::CACHE_SCHEMA_VERSION,
+            rendered_text_sha256:kokoro_cache::sha256_hex(b"fixture"),edition_scope:"local".into(),book_id:book.book.id.clone(),page_id:next.id.clone(),
+            model_sha256:kokoro_cache::sha256_hex(b"model fixture"),runtime_sha256:kokoro_cache::sha256_hex(b"runtime fixture"),quantization:"int8".into(),
+            voice:tts::DEFAULT_KOKORO_VOICE.into(),speed_str:kokoro_cache::format_speed(1.0),segment_mode:true,sample_rate:24000};
+        {let store=state.open().unwrap();let raw=kokoro_cache::unavailable_timings_json("fixture");store.put(&key,&wav,raw.as_bytes()).unwrap();
+            let hit=store.get(&key).unwrap().unwrap();assert_eq!(hit.wav_bytes,wav);assert!(checked_cache_timing(&hit.timings_json,"fixture",&wav,tts::DEFAULT_KOKORO_VOICE).is_some());}
+        assert_eq!(state.clear().unwrap(),1);assert!(state.cancelled(Some(token)));
+        assert!(state.open().unwrap().get(&key).unwrap().is_none());let (_,saved)=db.read_page_audio_bytes(&book.book.id,&next.id).unwrap().unwrap();assert_eq!(saved,wav);
+        assert!(checked_cache_timing(r#"{"mode":"measured-segments","segments":[]}"#,"fixture",&wav,tts::DEFAULT_KOKORO_VOICE).is_none());
+        assert!(NarrationCacheState::new(None).open().is_err());
+    }
 }
 
 #[cfg(test)]
@@ -2719,7 +3169,7 @@ mod review_profile_tests {
 
         let iso_db_path = db_path(app_data);
         {
-            let db = Database::open(&iso_db_path).expect("open isolated sqlite db");
+            let db = Database::open_seeded_test_fixture(&iso_db_path).expect("open isolated sqlite db");
             let created = db
                 .create_book(&NewBookInput {
                     title: "Synthetic Fixture Alpha".into(),
@@ -2752,7 +3202,7 @@ mod review_profile_tests {
         }
 
         // Reopen isolated DB and confirm durability while default dirs remain non-existent.
-        let reopened = Database::open(&iso_db_path).expect("reopen isolated sqlite db");
+        let reopened = Database::open_seeded_test_fixture(&iso_db_path).expect("reopen isolated sqlite db");
         let books = reopened.list_books().unwrap();
         let synth = books
             .iter()

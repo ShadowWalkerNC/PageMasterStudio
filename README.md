@@ -1,5 +1,21 @@
 # PageMaster Studio
 
+**PageMaster Studio 0.1.0 for Windows x64** · Unsigned · Fresh installations only
+
+[Download the Windows installer](https://github.com/ShadowWalkerNC/PageMasterStudio/releases/download/v0.1.0/PageMasterStudio-0.1.0-windows-x64-setup.exe) · [SHA256SUMS.txt](https://github.com/ShadowWalkerNC/PageMasterStudio/releases/download/v0.1.0/SHA256SUMS.txt) · [Installation and optional feedback](https://pagemaster-web-production.up.railway.app/download)
+
+The Reader reserves room for wrapped page ranges so reopening an illustrated spread stays steady. Progress follows source pages as the book finishes laying out. This version also supports larger illustrated backups with repeated images and corrected catalog downloads.
+
+1. Use Windows 10 or 11 x64 with Microsoft Edge WebView2 Runtime. Back up your library and store the backup outside the program folder. Setup stops if an existing installation is detected. It does not perform an in-place upgrade.
+2. In the download folder, run `Get-FileHash PageMasterStudio-0.1.0-windows-x64-setup.exe -Algorithm SHA256` in PowerShell. Confirm all 9,989,364 bytes and the checksum below. Stop if they differ or Windows blocks installation. Do not bypass Windows protections.
+3. Run the verified setup for your Windows account. Open **PageMaster Studio** from Start. Select **Import Book** to open a PageMaster backup.
+
+SHA-256 `34acf901e778384001a70f58065b12799fbacacb1db866dfe4b93762cb580bba`
+
+The installer and app are unsigned. An earlier private 0.1.0 build has different bytes. Use this checksum to identify the public installer. No books, recordings or voice models are bundled. Review image resolution before printing. The desktop app works offline and sends no telemetry. [Privacy](https://pagemaster-web-production.up.railway.app/privacy) · [Terms and edition rights](https://pagemaster-web-production.up.railway.app/terms) · [Optional website reports](https://pagemaster-web-production.up.railway.app/telemetry)
+
+[Build and packaging notes](scripts/windows-x64/README.md) · [Windows source notices](scripts/windows-x64/payload/THIRD_PARTY_NOTICES.md)
+
 > Local storage remains `%APPDATA%\com.pagemaster.studio\pagemaster.db` so existing user books are preserved.
 
 **A local-first children's picture-book and family book studio for Windows x64.** Authors bring their own human-written stories, illustrations, and read-aloud narration recordings (or generate optional offline narration via **local Kokoro-82M ONNX voices: Heart, Sarah, Michael**), compose spreads in a live WYSIWYG storyboard, customize cloth-bound or illustrated covers, choose trim sizes and age-band layout presets, export print-ready PDFs (with bleed, effective-DPI/overflow preflight, visible captions, and clean text extraction), EPUB 3 eBooks, and lossless `.pagemaster` v3 backups, and read offline in a cozy **wooden bookcase** and **single full-bleed spread reader** — **or drive everything headlessly via `pagemaster-cli`**.
@@ -8,7 +24,9 @@ No account, no GPU required, no network calls from the desktop app, and no cloud
 
 See [CHANGELOG.md](CHANGELOG.md) for recent changes and [ROADMAP.md](ROADMAP.md) for shipped slices and future milestones.
 
-## Screenshots (Public-Domain Demo Library)
+## Earlier desktop screenshots
+
+These historical examples show an older layout. The public catalog and locally installed library are separate.
 
 | Empty Shelf (Direct Import & Create) | Wooden Bookcase & Collection Bays |
 | --- | --- |

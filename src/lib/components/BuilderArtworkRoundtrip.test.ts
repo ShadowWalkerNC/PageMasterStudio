@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("../api", () => ({
   getBook: vi.fn(),
+  getPrivateEditionReadiness: vi.fn(() => Promise.resolve(null)),
   savePage: vi.fn(),
   updateBook: vi.fn(),
   pickCoverImage: vi.fn(),

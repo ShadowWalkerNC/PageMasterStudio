@@ -184,6 +184,7 @@ fn render_page_xhtml(title: &str, page: &Page, image_href: Option<&str>) -> Stri
 }
 
 pub(crate) fn build_epub(db: &Database, source: &BookWithPages) -> Result<Vec<u8>, String> {
+    db.require_portable_export_allowed(&source.book.id)?;
     // Enforce complete plain-text validation before generating the EPUB.
     let _ = publication::from_book(source)?;
 
@@ -483,7 +484,7 @@ mod tests {
     #[test]
     fn builds_valid_epub3_with_cover_layouts_and_text_only_suppression() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let input = NewBookInput {
             title: "Fox & Owl".into(),
             author: "Jordan".into(),
@@ -597,7 +598,7 @@ mod tests {
     #[test]
     fn formats_catalog_and_adult_age_bands_on_epub_cover() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
 
         let kids = db
             .create_book(&NewBookInput {
@@ -655,7 +656,7 @@ mod tests {
     #[test]
     fn exports_dedication_credits_and_caption_without_private_reader_notes() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Gift Book".into(),

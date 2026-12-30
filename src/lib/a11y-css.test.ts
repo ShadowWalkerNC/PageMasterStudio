@@ -237,9 +237,9 @@ describe("Gen 3 modular stylesheets, builder live spread preview, and modal wiri
       /\.spread-preview-sheet\.reader-layout-side-by-side\.has-art\s+\.spread-preview-plate\s*\{[^}]*float:\s*left[^}]*shape-outside:\s*margin-box/s,
     );
     expect(css).toMatch(/\.toast-undo-region\s*\{/);
-    expect(readerThemesCss).toMatch(
-      /\.quiet-desk\s+\.quiet-sheet\.reader-layout-full-bleed\.has-art\s+\.reader-text-block\s*\{[^}]*border-color:\s*var\(--reader-chrome-border\)/s,
-    );
+    expect(readerThemesCss).toContain("--reader-overlay-border:");
+    const readerCss = readFileSync(join(srcDir, "styles", "reader.css"), "utf8");
+    expect(readerCss).toMatch(/\.quiet-companion-sheet\.is-shared-spread-leaf \.quiet-companion-prose\s*\{[^}]*border:\s*1px solid var\(--reader-overlay-border,/s);
   });
 
   it("keeps GuidedIntakeModal free of duplicate Close/Cancel header controls and wires App.svelte modals", () => {
@@ -256,6 +256,34 @@ describe("Gen 3 modular stylesheets, builder live spread preview, and modal wiri
     expect(appSvelte).toContain("Undo Import");
   });
 
+  it("focuses Storyboard workspaces on narrow and short viewports and always shows a single save row", () => {
+    expect(css).toMatch(/\.is-builder \.builder-workspace\[data-edit-view="story"\] \.art-pane,\s*\.is-builder \.builder-workspace\[data-edit-view="art"\] \.text-pane\s*\{[^}]*display:\s*none/s);
+    expect(css).toMatch(/\.is-builder \.builder-tabpanel > \.editor-footer\s*\{[^}]*flex-shrink:\s*0/s);
+    expect(css).toMatch(/@media \(max-height: 760px\)\s*\{[^]*?\.is-builder \.builder-workspace\.has-live-preview > \.builder-spread\s*\{[^}]*display:\s*none/s);
+    expect(css).toMatch(/\.is-builder \.builder-workspace \.builder-spread \.art-frame img\s*\{[^}]*object-fit:\s*contain/s);
+    expect(css).toMatch(/@media \(max-width: 60rem\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,1fr\)/s);
+  });
+
+  it("uses direction-aware page turns with reduced-motion overrides", () => {
+    const anim = readFileSync(join(srcDir,"styles","animations.css"),"utf8");
+    expect(anim).toMatch(/@media \(prefers-reduced-motion: no-preference\)/);
+    expect(anim).toMatch(/data-turn-direction="forward"[^}]*--page-turn-x:\s*8px[^}]*--page-turn-angle:\s*-4deg/s);
+    expect(anim).toMatch(/data-turn-direction="backward"[^}]*--page-turn-x:\s*-8px[^}]*--page-turn-angle:\s*4deg/s);
+    expect(anim).toMatch(/data-page-turn="a"[^}]*animation:\s*pm-page-turn-a/s);
+    expect(anim).toMatch(/data-page-turn="b"[^}]*animation:\s*pm-page-turn-b/s);
+    expect(anim).toMatch(/\.reduce-motion \.quiet-open-book,[^}]*animation:\s*none !important/s);
+    expect(anim).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.quiet-open-book,[^}]*animation:\s*none !important/s);
+  });
+
+  it("uses one opaque theme-aware in-art plaque on both active and companion leaves", () => {
+    const reader = readFileSync(join(srcDir, "styles", "reader.css"), "utf8");
+    const themes = readFileSync(join(srcDir, "styles", "reader-themes.css"), "utf8");
+    expect(reader).toMatch(/\.quiet-sheet\.is-picture-full-bleed \.reader-text-block,\s*\.quiet-sheet\.is-shared-spread-leaf \.reader-text-block,\s*\.quiet-companion-sheet\.is-picture-full-bleed \.quiet-companion-prose,\s*\.quiet-companion-sheet\.is-shared-spread-leaf \.quiet-companion-prose\s*\{[^}]*background:\s*var\(--reader-overlay-bg, #fffdf8\)[^}]*backdrop-filter:\s*none/s);
+    expect(themes).not.toMatch(/\.quiet-desk \.quiet-sheet\.reader-layout-full-bleed\.has-art \.reader-text-block\s*\{[^}]*background:\s*transparent/s);
+    expect([...themes.matchAll(/--reader-overlay-bg:\s*(#[0-9a-f]{6});/gi)].map(x=>x[1])).toEqual(["#fffdf8","#faf2de","#171b22"]);
+    expect(reader).toMatch(/\.quiet-sheet\.is-picture-full-bleed\.is-contain-plate \.reader-text-block,\s*\.quiet-companion-sheet\.is-picture-full-bleed\.is-contain-plate \.quiet-companion-prose\s*\{[^}]*background:\s*transparent !important/s);
+  });
+
   it("enforces full-bleed shared spread backdrop, overlay contrast tokens, and upright bookcase shelves in modular stylesheets", () => {
     const readerCss = readFileSync(join(srcDir, "styles", "reader.css"), "utf8");
     const readerThemesCss = readFileSync(join(srcDir, "styles", "reader-themes.css"), "utf8");
@@ -266,5 +294,54 @@ describe("Gen 3 modular stylesheets, builder live spread preview, and modal wiri
     expect(readerThemesCss).toContain("--reader-overlay-bg:");
     expect(shelfCss).toContain(".bookcase-shelf-header");
     expect(shelfCss).toMatch(/\.bookcase-frame\s+\.book-spine\s*\{[^}]*aspect-ratio:\s*var\(--trim-aspect/s);
+  });
+
+  it("fills front cover art cleanly, enforces full-bleed cover vs explicit Fit contain, and meets touch/primary hit targets", () => {
+    const readerCss = readFileSync(join(srcDir, "styles", "reader.css"), "utf8");
+    const readerThemesCss = readFileSync(join(srcDir, "styles", "reader-themes.css"), "utf8");
+
+    // Front cover fills cover frame cleanly with bottom scrim for readable metadata.
+    expect(readerCss).toMatch(/\.quiet-reader-shell \.reader-cover:has\(\.reader-cover-art\)\s*\{[^}]*padding:\s*0/s);
+    expect(readerCss).toMatch(/\.quiet-reader-shell \.reader-cover-art img\s*\{[^}]*width:\s*100%[^}]*height:\s*100%[^}]*object-fit:\s*cover/s);
+    expect(readerThemesCss.match(/--reader-cover-scrim:/g)?.length).toBe(3);
+
+    // Explicit full-bleed fills page with zero outer padding and object-fit: cover.
+    expect(readerCss).toMatch(
+      /\.quiet-sheet\.is-picture-full-bleed:not\(\.is-contain-plate\),[\s\S]*?\.quiet-sheet\.screen-page\.reader-layout-full-bleed\.has-art:not\(\.is-contain-plate\)\s*\{[^}]*padding:\s*0 !important/s,
+    );
+    expect(readerCss).toMatch(
+      /\.quiet-sheet\.screen-page\.reader-layout-full-bleed\.has-art:not\(\.is-contain-plate\) \.reader-art img,[\s\S]*?\.quiet-sheet\.is-picture-full-bleed:not\(\.is-contain-plate\) \.quiet-plate\.is-full-bleed-plate img[\s\S]*?object-fit:\s*cover !important/s,
+    );
+    expect(readerCss).toMatch(/\.quiet-sheet\.screen-page \.quiet-plate img\.fit-cover\s*\{[^}]*object-fit:\s*cover/s);
+
+    // Explicit Fit strictly preserves object-fit: contain without cropping.
+    expect(readerCss).toMatch(
+      /\.quiet-sheet\.is-picture-full-bleed\.is-contain-plate \.quiet-plate\.is-full-bleed-plate img,[\s\S]*?\.quiet-sheet\.screen-page \.quiet-plate img\.fit-contain\s*\{[^}]*object-fit:\s*contain !important/s,
+    );
+
+    // Hit targets >= 44px touch / 48px primary buttons, visible focus, reduced motion.
+    expect(readerCss).toMatch(
+      /\.quiet-reader-shell \.reader-topbar \.btn,\s*\.quiet-reader-shell \.reader-bottom-bar \.btn\s*\{[^}]*min-height:\s*44px[^}]*min-width:\s*44px/s,
+    );
+    expect(readerCss).toMatch(
+      /\.quiet-reader-shell \.reader-topbar \.btn-primary,\s*\.quiet-reader-shell \.reader-bottom-bar \.btn-primary\s*\{[^}]*min-height:\s*48px/s,
+    );
+    // A one-line page range must occupy the same space as a two-line range.
+    expect(readerCss).toMatch(/\.reader-nav \.btn\.reader-count\s*\{[^}]*min-height: max\([^}]*2lh/s);
+    expect(readerCss).toMatch(/\.reader-edge-turn\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*48px/s);
+    expect(readerThemesCss).toMatch(/\.quiet-reader-shell :focus-visible\s*\{[^}]*outline:\s*3px solid/s);
+    expect(readerThemesCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  });
+
+  it("wires demand-driven rendering into both 3D components without unconditional rAF loops", () => {
+    const reader3d = readFileSync(join(srcDir, "lib", "components", "Reader3D.svelte"), "utf8");
+    const shelf3d = readFileSync(join(srcDir, "lib", "components", "Shelf3D.svelte"), "utf8");
+
+    for (const src of [reader3d, shelf3d]) {
+      expect(src).toContain("createDemandRenderLoop");
+      expect(src).toContain("visibilitychange");
+      expect(src).toContain("renderLoop.dispose()");
+      expect(src).not.toMatch(/rafId\s*=\s*requestAnimationFrame\(animate\)/);
+    }
   });
 });

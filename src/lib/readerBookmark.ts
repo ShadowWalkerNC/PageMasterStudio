@@ -68,3 +68,31 @@ export function extractBookmarkFromReaderState(
   const row = rows.find((r) => r.page_key === BOOKMARK_PAGE_KEY);
   return parseBookmark(row?.note_text);
 }
+
+function isValidBookmarkData(bm: BookmarkData | null | undefined): bm is BookmarkData {
+  if (!bm || bm.version !== 1) return false;
+  if (typeof bm.pageId !== "string" || !bm.pageId.trim()) return false;
+  if (!Number.isFinite(bm.pagePosition) || bm.pagePosition < 0) return false;
+  return true;
+}
+
+/**
+ * Choose the authoritative bookmark for the same bookId by comparing valid
+ * `updatedAt` timestamps so a failed async DB write cannot let a stale DB row
+ * overwrite a newer valid local locator. Ties prefer the durable DB record.
+ */
+export function chooseAuthoritativeBookmark(
+  dbBm: BookmarkData | null | undefined,
+  localBm: BookmarkData | null | undefined,
+): BookmarkData | null {
+  const validDb = isValidBookmarkData(dbBm) ? dbBm : null;
+  const validLocal = isValidBookmarkData(localBm) ? localBm : null;
+  if (!validDb && !validLocal) return null;
+  if (!validDb) return validLocal;
+  if (!validLocal) return validDb;
+  const dbTs = Number.isFinite(validDb.updatedAt) && validDb.updatedAt >= 0 ? validDb.updatedAt : 0;
+  const localTs =
+    Number.isFinite(validLocal.updatedAt) && validLocal.updatedAt >= 0 ? validLocal.updatedAt : 0;
+  if (localTs > dbTs) return validLocal;
+  return validDb;
+}

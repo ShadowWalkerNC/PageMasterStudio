@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
+import { computeMasterRevision } from "../personalize";
 import type { Book, BookWithPages, Page } from "../types";
 import { COVER_COLORS, PAGE_LAYOUTS } from "../types";
 
@@ -16,6 +17,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("../api", () => ({
   getBook: vi.fn(),
+  getPrivateEditionReadiness: vi.fn(() => Promise.resolve(null)),
+  getOfflinePackReceipt: vi.fn(() => Promise.resolve(null)),
+  createBook: vi.fn(),
+  createPrivateEdition: vi.fn(),
+  deleteBook: vi.fn(),
   getRuntimeMode: vi.fn(() => Promise.resolve(true)),
   savePage: vi.fn(),
   updateBook: vi.fn(),
@@ -32,6 +38,10 @@ vi.mock("../api", () => ({
   listOfflineVoices: vi.fn(),
   previewOfflineVoice: vi.fn(),
   generatePageTts: vi.fn(),
+  prepareNextPageNarration: vi.fn(),
+  cancelNarrationPrefetch: vi.fn(() => Promise.resolve(0)),
+  getKokoroCacheStats: vi.fn(),
+  clearKokoroCache: vi.fn(() => Promise.resolve(0)),
   addPage: vi.fn(),
   deletePage: vi.fn(),
   reorderPage: vi.fn(),
@@ -176,6 +186,8 @@ beforeEach(() => {
   });
   HTMLElement.prototype.scrollIntoView = vi.fn();
   mockedApi.getRuntimeMode.mockResolvedValue(true);
+  mockedApi.getPrivateEditionReadiness.mockResolvedValue(null);
+  mockedApi.getOfflinePackReceipt.mockResolvedValue(null);
   mockedApi.setDirtyState.mockResolvedValue(undefined);
   mockedApi.readCoverImage.mockResolvedValue(null);
   mockedApi.readPageImage.mockResolvedValue(null);
@@ -1277,6 +1289,8 @@ it("uses no-voice wording only after an explicitly empty discovery result",async
   const panel=host.querySelector("#builder-panel-narration")!;
   await vi.waitFor(()=>{flushSync();expect(panel.textContent).toContain("No approved local Kokoro voices");});
   expect(panel.textContent).toContain("Retry Kokoro Check");
+  expect(panel.textContent).toContain("Setup-Kokoro.cmd PageMasterStudio");
+  expect(panel.textContent).not.toContain("Setup-Kokoro-Local.cmd");
   expect(panel.querySelector('select[aria-label="Offline voice"]')).toBeNull();
 });
 
@@ -1433,7 +1447,29 @@ it("surfaces concrete per-page error reason in Narrate Entire Book summary", asy
   });
 });
 
-it("hides review-only Scene & Studio tab and Skip current pages toggle in normal mode", async () => {
+it("labels a verified downloaded local pack and holds portable export while keeping local PDF",async()=>{
+  mockedApi.getOfflinePackReceipt.mockResolvedValueOnce({source_edition_id:"source-id",archive_sha256:"a".repeat(64),archive_bytes:4096,claimed_access:"rights-cleared"});
+  const {host}=await mountStoryboard({book:makeBook(),pages:makePages()});
+  await vi.waitFor(()=>{flushSync();expect(host.textContent).toContain("Downloaded pack · Local reading copy");});
+  expect(findMenuItem(host,"Export EPUB")!.disabled).toBe(true);
+  expect(findMenuItem(host,"Backup")!.disabled).toBe(true);
+  expect(findMenuItem(host,"Export PDF")!.disabled).toBe(false);
+  expect(mockedApi.exportBackup).not.toHaveBeenCalled();
+});
+
+it("opens existing local references and gallery from normal builder without opening provider studio",async()=>{
+  mockedApi.getRuntimeMode.mockResolvedValue(false);
+  const open=vi.fn();
+  const {host}=await mountStoryboard({book:makeBook(),pages:makePages()},{onOpenArtwork:open});
+  await vi.waitFor(()=>{flushSync();expect(host.querySelector("#builder-tab-studio")).toBeNull();
+    expect([...host.querySelectorAll("button")].some(b=>b.textContent?.trim()==="Manage references")).toBe(true);});
+  expect(mockedApi.reviewSceneReferenceBoard).toHaveBeenCalledWith("book-1","page-1");
+  [...host.querySelectorAll("button")].find(b=>b.textContent?.trim()==="Manage references")!.click();
+  expect(open).toHaveBeenCalledWith({pageId:"page-1",referenceMode:true,tab:"spread"});
+  expect(mockedApi.getStudioConfig).not.toHaveBeenCalled();
+});
+
+it("keeps local narration status and skip current in normal mode while hiding provider studio", async () => {
   mockedApi.getRuntimeMode.mockResolvedValue(false);
   mockedApi.listOfflineVoices.mockResolvedValue([
     { name: "Microsoft Zira Desktop", culture: "en-US", gender: "Female" },
@@ -1449,8 +1485,9 @@ it("hides review-only Scene & Studio tab and Skip current pages toggle in normal
     flushSync();
     expect(host.textContent).toContain("Narrate Entire Book");
   });
-  expect(host.textContent).not.toContain("Skip current pages");
-  expect(mockedApi.listNarrationStatus).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Skip current pages");
+  expect(mockedApi.listNarrationStatus).toHaveBeenCalled();
+  expect(mockedApi.getStudioConfig).not.toHaveBeenCalled();
 });
 
 it("uses native dialog showModal/close with focus restoration and fail-closed fallback in GuidedIntakeModal", async () => {
@@ -1503,6 +1540,37 @@ it("uses native dialog showModal/close with focus restoration and fail-closed fa
   await vi.waitFor(() => {
     expect(host.querySelector("dialog")).toBeNull();
   });
+});
+
+it("keeps the draft and one save row reachable across focused story, art and preview workspaces",async()=>{
+  const pages=makePages(4);
+  pages[0].image_file="source-art.png";
+  mockedApi.readPageImage.mockResolvedValue("data:image/png;base64,ART");
+  const {host}=await mountStoryboard({book:makeBook(),pages});
+  const workspace=host.querySelector<HTMLElement>(".builder-workspace")!;
+  const controls=()=>Array.from(host.querySelectorAll<HTMLButtonElement>(".builder-focus-controls button"));
+  const choose=(name:string)=>{controls().find(b=>b.textContent?.trim()===name)!.click();flushSync();};
+  expect(host.querySelector(".spread-live-preview")).toBeNull();
+  expect(host.querySelector<HTMLDetailsElement>(".art-description-details")!.open).toBe(false);
+  expect(host.querySelector<HTMLDetailsElement>(".layout-details")!.open).toBe(false);
+  const editor=host.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  editor.innerHTML="<p>Unsaved focused manuscript.</p>";
+  editor.dispatchEvent(new Event("input",{bubbles:true}));flushSync();
+  choose("Illustration");
+  expect(workspace.dataset.editView).toBe("art");
+  expect(host.querySelector(".editor-footer")?.parentElement?.id).toBe("builder-panel-spread");
+  expect(host.querySelectorAll(".editor-footer").length).toBe(1);
+  choose("Preview page");
+  expect(host.querySelector(".spread-preview-sheet")?.textContent).toContain("Unsaved focused manuscript.");
+  choose("Story");
+  expect(workspace.dataset.editView).toBe("story");
+  expect(host.querySelector(".spread-preview-sheet")).toBeNull();
+  expect(host.querySelector('[contenteditable="true"]')).toBe(editor);
+  expect(editor.textContent).toContain("Unsaved focused manuscript.");
+  expect(host.textContent).toContain("Unsaved changes");
+  expect(host.querySelector(".dock-page-label")?.textContent?.trim()).toBe("Page 1 of 4");
+  expect(host.querySelector(".page-management-menu")).not.toBeNull();
+  expect(mockedApi.savePage).not.toHaveBeenCalled();
 });
 
 it("keeps compact top bar <= 5 buttons, provides Menu actions, visual layout thumbnails, live spread preview, Preview voice, and preserves initialPageId", async () => {
@@ -1568,7 +1636,19 @@ it("keeps compact top bar <= 5 buttons, provides Menu actions, visual layout thu
   sideThumb.click();
   flushSync();
   expect((host.querySelector("#page-layout") as HTMLSelectElement).value).toBe("side-by-side");
+  expect(host.querySelector(".spread-preview-sheet")).toBeNull();
+  const previewButton=Array.from(host.querySelectorAll<HTMLButtonElement>(".builder-focus-controls button")).find(b=>b.textContent?.trim()==="Preview page")!;
+  previewButton.click();flushSync();
   const previewSheet = host.querySelector(".spread-preview-sheet")!;
+  expect(host.querySelector(".spread-live-preview.is-fit-preview")).not.toBeNull();
+  expect(host.querySelector(".spread-preview-stage.is-fit-stage")).not.toBeNull();
+  const detail = Array.from(host.querySelectorAll<HTMLButtonElement>(".preview-view-controls button")).find(b=>b.textContent?.trim()==="Detail view")!;
+  detail.click(); flushSync();
+  expect(host.querySelector(".spread-live-preview.is-fit-preview")).toBeNull();
+  expect(detail.getAttribute("aria-pressed")).toBe("true");
+  const fit = Array.from(host.querySelectorAll<HTMLButtonElement>(".preview-view-controls button")).find(b=>b.textContent?.trim()==="Fit page")!;
+  fit.click(); flushSync();
+  expect(host.querySelector(".spread-preview-stage.is-fit-stage")).not.toBeNull();
   expect(previewSheet.classList.contains("reader-layout-side-by-side")).toBe(true);
   expect(previewSheet.getAttribute("style")).toContain("--trim-aspect: 6 / 9");
   expect(previewSheet.textContent).toContain("Opened from reader page three.");
@@ -1597,4 +1677,254 @@ it("keeps compact top bar <= 5 buttons, provides Menu actions, visual layout thu
     expect(mockedApi.previewOfflineVoice).toHaveBeenCalledWith("kokoro:af_heart", 0);
   });
   expect(mockedApi.generatePageTts).not.toHaveBeenCalled();
+});
+
+describe("private local personalized edition character profile", () => {
+  function field(host: HTMLElement, id: string, value: string) {
+    const el = host.querySelector(id) as HTMLInputElement;
+    expect(el).not.toBeNull();
+    el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  }
+
+  it("creates a private edition through one native transactional command without mutating the master", async () => {
+    const masterPages = makePages(4);
+    masterPages[0] = { ...masterPages[0], text: "Eli looked at the lantern.", image_file: "master.png", audio_file: "master.wav" };
+    const master = { book: makeBook({ cover_image: "master-cover.png" }), pages: masterPages };
+    const snapshot = JSON.stringify(master);
+    const expectedRev = computeMasterRevision(master);
+    const edition = { book: makeBook({ id: "gift-copy" }), pages: makePages(4).map((p) => ({ ...p, id: `gift-${p.id}`, text: "" })) };
+    mockedApi.createPrivateEdition.mockResolvedValue({
+      edition,
+      master_book_id: master.book.id,
+      master_revision: expectedRev,
+      replaced_count: 0,
+      slots_used: [],
+      preserved_art_count: 1,
+      held_art_count: 1,
+      preserved_audio_count: 1,
+      held_audio_count: 0,
+      provider: "disabled",
+      default_rights: "unverified-private",
+      publication_allowed: false,
+      scene_readiness: [],
+    });
+    const { host } = await mountStoryboard(master);
+    findMenuItem(host, "Personalize Local Copy")!.click(); flushSync();
+    field(host, "#personalize-visual-name", "Avery");
+    field(host, "#personalize-appearance", "Round glasses");
+    field(host, "#personalize-wardrobe", "Green scarf");
+    field(host, "#personalize-theme", "Woodland");
+    const affectPage1 = host.querySelector("#personalize-affect-page-1") as HTMLInputElement;
+    expect(affectPage1).not.toBeNull();
+    affectPage1.checked = true;
+    affectPage1.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    const create = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("Create Private Edition"))!;
+    create.click();
+    await vi.waitFor(() => expect(mockedApi.createPrivateEdition).toHaveBeenCalledTimes(1));
+    expect(mockedApi.createPrivateEdition).toHaveBeenCalledWith({
+      master_book_id: master.book.id,
+      expected_master_revision: expectedRev,
+      edition_title: `${master.book.title} (Gift Copy)`,
+      slot_values: {},
+      dedication_note: null,
+      art_profile: {
+        style_preset_id: "4-6",
+        visual_name: "Avery",
+        appearance: "Round glasses",
+        wardrobe: "Green scarf",
+        theme: "Woodland",
+      },
+      affected_scene_targets: [master.pages[0].id],
+    });
+    expect(mockedApi.createBook).not.toHaveBeenCalled();
+    expect(mockedApi.updateBook).not.toHaveBeenCalled();
+    expect(mockedApi.savePage).not.toHaveBeenCalled();
+    expect(mockedApi.saveStudioConfig).not.toHaveBeenCalled();
+    expect(mockedApi.deleteBook).not.toHaveBeenCalled();
+    expect(JSON.stringify(master)).toBe(snapshot);
+  });
+
+  it("shows persisted creation hold decisions when a private edition is reopened",async()=>{
+    mockedApi.getPrivateEditionReadiness.mockResolvedValue([{target_key:"cover",master_target_key:"cover",position:null,art_status:"held_needs_art",audio_status:"no_media",had_master_art:true,had_master_audio:false}]);
+    const {host}=await mountStoryboard({book:makeBook(),pages:makePages()});
+    await vi.waitFor(()=>expect(host.textContent).toContain("Private edition · 1 originally held illustrations"));
+    expect(host.textContent).toContain("Private local backup available (not encrypted) · EPUB/JSON held · local PDF available");
+    expect(findMenuItem(host,"Export EPUB")!.disabled).toBe(true);
+    expect(findMenuItem(host,"Private backup (unencrypted)")!.disabled).toBe(false);
+    expect(findMenuItem(host,"Export PDF")!.disabled).toBe(false);
+  });
+
+  it("allows explicit affected artwork hold in normal private personalization",async()=>{
+    mockedApi.getRuntimeMode.mockResolvedValue(false);
+    const master={book:makeBook({cover_image:"master-cover.png"}),pages:makePages(4)};
+    mockedApi.createPrivateEdition.mockRejectedValueOnce(new Error("QA stops after request"));
+    const {host}=await mountStoryboard(master);
+    findMenuItem(host,"Personalize Local Copy")!.click();flushSync();
+    const checkbox=host.querySelector("#personalize-affect-cover") as HTMLInputElement;
+    expect(checkbox).not.toBeNull();
+    checkbox.checked=true;checkbox.dispatchEvent(new Event("change",{bubbles:true}));flushSync();
+    [...host.querySelectorAll("button")].find(b=>b.textContent?.includes("Create Private Edition"))!.click();
+    await vi.waitFor(()=>expect(mockedApi.createPrivateEdition).toHaveBeenCalledWith(expect.objectContaining({art_profile:null,affected_scene_targets:["cover"]})));
+  });
+
+  it("surfaces native transaction errors without sequential writes or deleteBook fallback", async () => {
+    mockedApi.createPrivateEdition.mockRejectedValueOnce(new Error("master revision mismatch"));
+    const master = { book: makeBook(), pages: makePages() };
+    const snapshot = JSON.stringify(master);
+    const { host } = await mountStoryboard(master);
+    findMenuItem(host, "Personalize Local Copy")!.click(); flushSync();
+    [...host.querySelectorAll("button")].find(b => b.textContent?.includes("Create Private Edition"))!.click();
+    await vi.waitFor(() => expect(host.querySelector('dialog[aria-labelledby="personalize-heading"] [role="alert"]')?.textContent).toContain("master revision mismatch"));
+    expect(mockedApi.createPrivateEdition).toHaveBeenCalledTimes(1);
+    expect(mockedApi.createBook).not.toHaveBeenCalled();
+    expect(mockedApi.updateBook).not.toHaveBeenCalled();
+    expect(mockedApi.savePage).not.toHaveBeenCalled();
+    expect(mockedApi.saveStudioConfig).not.toHaveBeenCalled();
+    expect(mockedApi.deleteBook).not.toHaveBeenCalled();
+    expect(JSON.stringify(master)).toBe(snapshot);
+  });
+});
+
+describe("explicit opt-in next-page Kokoro voice prefetch", () => {
+  const kokoroVoices = [
+    {
+      name: "kokoro:af_heart",
+      culture: "en-US",
+      gender: "Female",
+      engine: "kokoro-local",
+      label: "Kokoro · Heart",
+    },
+  ];
+
+  it("prepares next page only on explicit click, shows Prepared/Cached hit badges, and never autoplays", async () => {
+    mockedApi.listOfflineVoices.mockResolvedValue(kokoroVoices);
+    mockedApi.prepareNextPageNarration
+      .mockResolvedValueOnce({
+        status: "ready",
+        book_id: "book-1",
+        page_id: "page-2",
+        cache_key: "k1",
+        elapsed_ms: 350,
+        timing_mode: "measured-segments",
+        cache_hit: false,
+        reason: null,
+      })
+      .mockResolvedValueOnce({
+        status: "hit",
+        book_id: "book-1",
+        page_id: "page-2",
+        cache_key: "k1",
+        elapsed_ms: 2,
+        timing_mode: "measured-segments",
+        cache_hit: true,
+        reason: null,
+      });
+
+    const { host } = await mountStoryboard({ book: makeBook(), pages: makePages(3) });
+    host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.textContent).toContain("Prepare next page voice");
+    });
+    expect(mockedApi.prepareNextPageNarration).not.toHaveBeenCalled();
+
+    const findBtn = (label: string) =>
+      Array.from(host.querySelectorAll("#builder-panel-narration button")).find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement;
+
+    findBtn("Prepare next page voice").click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".prefetch-badge")?.textContent?.trim()).toBe("Prepared");
+    });
+    expect(mockedApi.prepareNextPageNarration).toHaveBeenCalledWith(
+      "book-1",
+      "page-1",
+      "kokoro:af_heart",
+      0,
+    );
+
+    findBtn("Prepare next page voice").click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".prefetch-badge")?.textContent?.trim()).toBe("Cached hit");
+    });
+    expect(host.querySelector("#builder-panel-narration audio")).toBeNull();
+  });
+
+  it("shows Cancel while preparing, cancels on click, cancels on page switch, and skips already narrated next pages", async () => {
+    mockedApi.listOfflineVoices.mockResolvedValue(kokoroVoices);
+    let resolvePending!: (val: unknown) => void;
+    mockedApi.prepareNextPageNarration.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        }) as never,
+    );
+    mockedApi.cancelNarrationPrefetch.mockResolvedValue(1);
+
+    const pages = makePages(3);
+    pages[2] = { ...pages[2], audio_file: "saved-p3.wav" };
+    const { host } = await mountStoryboard({ book: makeBook(), pages });
+    host.querySelector<HTMLButtonElement>("#builder-tab-narration")!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.textContent).toContain("Prepare next page voice");
+    });
+
+    const findBtn = (label: string) =>
+      Array.from(host.querySelectorAll("#builder-panel-narration button")).find(
+        (b) => b.textContent?.trim() === label,
+      ) as HTMLButtonElement | undefined;
+
+    findBtn("Prepare next page voice")!.click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(findBtn("Cancel")).toBeDefined();
+    });
+
+    findBtn("Cancel")!.click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".prefetch-badge")?.textContent?.trim()).toBe("Cancelled");
+    });
+    expect(mockedApi.cancelNarrationPrefetch).toHaveBeenCalledTimes(1);
+
+    resolvePending({
+      status: "ready",
+      book_id: "book-1",
+      page_id: "page-2",
+      cache_key: "late",
+      elapsed_ms: 900,
+      timing_mode: "unavailable",
+      cache_hit: false,
+      reason: null,
+    });
+    flushSync();
+    expect(host.querySelector(".prefetch-badge")?.textContent?.trim()).toBe("Cancelled");
+
+    // Switch to Page 2 whose next page (Page 3) already has saved audio -> Skipped.
+    const page2Tab = Array.from(host.querySelectorAll('.page-strip [role="tab"]'))[1] as HTMLButtonElement;
+    page2Tab.click();
+    flushSync();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".prefetch-badge")).toBeNull();
+    });
+
+    findBtn("Prepare next page voice")!.click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".prefetch-badge")?.textContent?.trim()).toBe("Skipped");
+    });
+    expect(mockedApi.prepareNextPageNarration).toHaveBeenCalledTimes(1);
+  });
 });

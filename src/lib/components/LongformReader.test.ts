@@ -19,6 +19,7 @@ function click(label:string) {
   button.click(); flushSync();
 }
 beforeEach(() => {
+  localStorage.removeItem("pagemaster.longform.resume.v1");
   Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{configurable:true,value:vi.fn()});
   vi.stubGlobal("IntersectionObserver",undefined);
   host=document.createElement("div");document.body.append(host);
@@ -64,14 +65,70 @@ describe("ephemeral longform reader",()=>{
     await vi.waitFor(()=>expect(host.querySelector("img")).toBeNull());
     expect(!!flow.inert || flow.hasAttribute("inert")).toBe(false);
     expect(flow.getAttribute("aria-hidden")).toBeNull();
-    click("More text");
+    click("Next page");
     await vi.waitFor(()=>expect(host.textContent).toContain("Continued"));
-    click("Earlier text");
+    click("Previous page");
     await vi.waitFor(()=>expect(host.textContent).toContain("literal text"));
     const select=host.querySelector("select")!;
     select.value="1";select.dispatchEvent(new Event("change",{bubbles:true}));flushSync();
     await vi.waitFor(()=>expect(host.textContent).toContain("Second chapter"));
     expect(ipc).toHaveBeenCalledWith("longform_chapter",{session:header.session,index:1,start:0}); if(app){await unmount(app);app=undefined;} expect(ipc).toHaveBeenCalledWith("close_longform_preview", {owner:expect.any(String)});
+  });
+  it("turns measured adult reader screens before fetching more text, and returns to prior section end",async()=>{
+    ipc.mockImplementation(async(command,args)=>{
+      if(command==="list_longform_library")return emptyShelf as never;
+      if(command==="open_longform_preview")return header as never;
+      if(command==="longform_chapter"){
+        const {index,start}=args as {index:number;start:number};
+        return index===1?{index,start,next:null,total_blocks:1,heading:"Second",text_blocks:["New chapter opening"],art:[],stripped_external_links:0} as never:{index,start,next:start===0?1:null,total_blocks:2,heading:"First",text_blocks:[start===0?"First long text block":"Second text block"],art:[],stripped_external_links:0} as never;
+      }
+      return undefined as never;
+    });
+    app=mount(LongformReader,{target:host,props:{onBack:vi.fn(),reduceMotion:true}});
+    click("Choose local EPUB");await vi.waitFor(()=>expect(host.textContent).toContain("First long text block"));
+    const flow=host.querySelector<HTMLDivElement>(".lf-screen-flow")!;
+    Object.defineProperties(flow,{clientHeight:{configurable:true,value:250},scrollHeight:{configurable:true,value:800}});
+    flow.dispatchEvent(new Event("scroll"));flushSync();
+    click("Next page");expect(flow.scrollTop).toBe(202);
+    expect(ipc.mock.calls.filter(c=>c[0]==="longform_chapter")).toHaveLength(1);
+    expect(flow.querySelector(".turn-a,.turn-b")).toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown",{key:"PageDown",cancelable:true}));flushSync();
+    expect(flow.scrollTop).toBe(404);
+    const select=host.querySelector("select")!;
+    select.dispatchEvent(new KeyboardEvent("keydown",{key:"PageDown",bubbles:true,cancelable:true}));flushSync();
+    expect(flow.scrollTop).toBe(404);
+    click("Next page");expect(flow.scrollTop).toBe(550);
+    expect(ipc.mock.calls.filter(c=>c[0]==="longform_chapter")).toHaveLength(1);
+    click("Next page");await vi.waitFor(()=>expect(host.textContent).toContain("Second text block"));
+    expect(flow.scrollTop).toBe(0);
+    click("Previous page");await vi.waitFor(()=>expect(host.textContent).toContain("First long text block"));
+    await vi.waitFor(()=>expect(flow.scrollTop).toBe(550));
+    click("Next page");await vi.waitFor(()=>expect(host.textContent).toContain("Second text block"));
+    flow.scrollTop=550;flow.dispatchEvent(new Event("scroll"));flushSync();
+    click("Next page");await vi.waitFor(()=>expect(host.textContent).toContain("New chapter opening"));
+    expect(flow.scrollTop).toBe(0);
+    click("Previous page");await vi.waitFor(()=>expect(host.textContent).toContain("Second text block"));
+    await vi.waitFor(()=>expect(flow.scrollTop).toBe(550));
+  });
+  it("preserves a reused raster's distinct placement alt and returns focus to the clicked placement",async()=>{
+    ipc.mockImplementation(async(command)=>{
+      if(command==="list_longform_library")return emptyShelf as never;
+      if(command==="open_longform_preview")return header as never;
+      if(command==="longform_chapter")return {index:0,start:0,next:null,total_blocks:1,heading:"First",text_blocks:["Body"],art:[
+        {resource_id:0,after_text_blocks:0,alt:"First placement",internal_name:"same.png"},
+        {resource_id:0,after_text_blocks:0,alt:"Second placement",internal_name:"same.png"}
+      ],stripped_external_links:0} as never;
+      if(command==="longform_art")return {data_uri:png,width:2,height:3,source_width:2,source_height:3,source_sha256:"b".repeat(64),edition_sha256:sha} as never;
+      return undefined as never;
+    });
+    app=mount(LongformReader,{target:host,props:{onBack:vi.fn()}});
+    click("Choose local EPUB");await vi.waitFor(()=>expect(host.textContent).toContain("View original artwork - Second placement"));
+    const second=host.querySelector<HTMLButtonElement>('button[data-art-index="1"]')!;
+    second.click();flushSync();
+    await vi.waitFor(()=>expect(host.querySelector(".lf-art-preview img")?.getAttribute("alt")).toBe("Second placement"));
+    expect(ipc).toHaveBeenCalledWith("longform_art",{session:header.session,chapter:0,resourceId:0});
+    window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}));
+    await vi.waitFor(()=>expect(document.activeElement).toBe(second));
   });
   it("native picker cancel leaves reader empty and does not request a chapter",async()=>{
     ipc.mockResolvedValue(null as never);
@@ -151,6 +208,49 @@ describe("ephemeral longform reader",()=>{
     expect(ipc).toHaveBeenCalledWith("open_longform_library",{owner:expect.any(String),id:sha});
     expect(ipc.mock.calls.filter(c=>c[0]==="add_longform_library")).toHaveLength(1);
   });
+  it("resumes exact saved digest and bounded chapter location without storing private text",async()=>{
+    const book={sha256:sha,bytes:112,title:"Fictional preview",creators:["Test writer"],language:"en",identifier:null,rights_statement:null,age_suggestion:null};
+    ipc.mockImplementation(async(command,args)=>{
+      if(command==="list_longform_library")return {...emptyShelf,books:[book],used_bytes:112} as never;
+      if(command==="open_longform_library")return header as never;
+      if(command==="longform_chapter"){
+        const {index,start}=args as {index:number,start:number};
+        return {index,start,next:null,total_blocks:1,heading:index===1?"Second":"First",text_blocks:["Text never persisted in preferences"],art:[],stripped_external_links:0} as never;
+      }
+      return undefined as never;
+    });
+    const key="pagemaster.longform.resume.v1";
+    localStorage.setItem(key,JSON.stringify({[sha]:{chapter:1,start:0,fraction:.5}}));
+    const oldHeight=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"clientHeight")!;
+    const oldScroll=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"scrollHeight")!;
+    Object.defineProperty(HTMLElement.prototype,"clientHeight",{configurable:true,get(){return this.classList.contains("lf-screen-flow")?250:0;}});
+    Object.defineProperty(HTMLElement.prototype,"scrollHeight",{configurable:true,get(){return this.classList.contains("lf-screen-flow")?800:0;}});
+    try{
+      app=mount(LongformReader,{target:host,props:{onBack:vi.fn(),reduceMotion:true}});
+      await vi.waitFor(()=>expect(host.textContent).toContain("Resume saved edition"));
+      click("Resume saved edition");
+      await vi.waitFor(()=>expect(ipc).toHaveBeenCalledWith("longform_chapter",{session:header.session,index:1,start:0}));
+      const flow=host.querySelector<HTMLDivElement>(".lf-screen-flow")!;
+      await vi.waitFor(()=>expect(flow.scrollTop).toBe(275));
+      click("Previous page");expect(flow.scrollTop).toBe(73);
+      await unmount(app);app=undefined;
+      const frozen=localStorage.getItem(key)!;const loc=JSON.parse(frozen)[sha];
+      expect(loc).toEqual({chapter:1,start:0,fraction:.133});expect(frozen).not.toContain("Text never persisted");
+      // An invalid stored cursor falls back without asking the native parser
+      // for a nonexistent chapter or block.
+      localStorage.setItem(key,JSON.stringify({[sha]:{chapter:999,start:200,fraction:.5}}));
+      app=mount(LongformReader,{target:host,props:{onBack:vi.fn()}});
+      await vi.waitFor(()=>expect(host.textContent).toContain("Resume saved edition"));
+      click("Resume saved edition");
+      await vi.waitFor(()=>expect(ipc).toHaveBeenCalledWith("longform_chapter",{session:header.session,index:0,start:0}));
+      expect(ipc.mock.calls.some(c=>c[0]==="longform_chapter"&&(c[1] as any)?.index===999)).toBe(false);
+    }finally{
+      if(oldHeight)Object.defineProperty(HTMLElement.prototype,"clientHeight",oldHeight);
+      else Reflect.deleteProperty(HTMLElement.prototype,"clientHeight");
+      if(oldScroll)Object.defineProperty(HTMLElement.prototype,"scrollHeight",oldScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype,"scrollHeight");
+    }
+  });
   it("bounds saved edition landing and reaches all six with explicit pages",async()=>{
     const books=Array.from({length:6},(_,i)=>({sha256:String(i).repeat(64),bytes:112,title:"Saved "+(i+1),creators:["Writer"],language:"en",identifier:null,rights_statement:null,age_suggestion:null}));
     ipc.mockImplementation(async command=>command==="list_longform_library"?{...emptyShelf,books,used_bytes:672} as never:undefined as never);
@@ -226,4 +326,79 @@ it("renders a long original chapter in vertical-only bounded flow without horizo
 
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+it("aligns privacy disclosure with local saved place, enforces 18px minimum text size, switches desk themes, and handles ArrowLeft/ArrowRight safely", async () => {
+  ipc.mockImplementation(async (command, args) => {
+    if (command === "list_longform_library") return emptyShelf as never;
+    if (command === "open_longform_preview") return header as never;
+    if (command === "longform_chapter") {
+      const { index, start } = args as { index: number; start: number };
+      return {
+        index,
+        start,
+        next: null,
+        total_blocks: 1,
+        heading: index === 0 ? "Chapter One" : "Chapter Two",
+        text_blocks: [index === 0 ? "Opening text." : "Second chapter text."],
+        art: [],
+        stripped_external_links: 0,
+      } as never;
+    }
+    return undefined as never;
+  });
+
+  app = mount(LongformReader, { target: host, props: { onBack: vi.fn(), reduceMotion: true } });
+
+  // Privacy disclosure no longer contradicts local saved reading place.
+  const privacyText = host.querySelector(".privacy")?.textContent ?? "";
+  expect(privacyText).toContain(
+    "No upload, automatic import, or active web links; when saved to your local library, your reading place stays strictly on this device.",
+  );
+  expect(privacyText).not.toContain("saved reading progress");
+
+  // Minimum text size floor is strictly 18px and clamped defensively.
+  const range = host.querySelector('input[aria-label="Reading text size"]') as HTMLInputElement;
+  expect(range.min).toBe("18");
+  expect(range.max).toBe("32");
+  expect(Number(range.value)).toBeGreaterThanOrEqual(18);
+  range.value = "12";
+  range.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  expect(host.querySelector(".font-label span")?.textContent).toBe("18px");
+
+  // Open chapter to verify desk theme switching and ArrowRight/ArrowLeft nav.
+  click("Choose local EPUB");
+  await vi.waitFor(() => expect(host.textContent).toContain("Opening text."));
+
+  const paper = host.querySelector(".chapter-paper") as HTMLElement;
+  expect(paper.dataset.deskTheme).toBe("paper");
+  expect(paper.getAttribute("style")).toContain("--lf-font: 18px");
+
+  const themeGroup = host.querySelector('[role="group"][aria-label="Reading desk theme"]')!;
+  const themeButtons = Array.from(themeGroup.querySelectorAll("button")) as HTMLButtonElement[];
+  expect(themeButtons.map((b) => b.textContent?.trim())).toEqual(["Paper", "Cream", "Dark"]);
+  themeButtons[1].click();
+  flushSync();
+  expect(paper.dataset.deskTheme).toBe("cream");
+  expect(themeButtons[1].getAttribute("aria-pressed")).toBe("true");
+  themeButtons[2].click();
+  flushSync();
+  expect(paper.dataset.deskTheme).toBe("dark");
+  expect(themeButtons[2].getAttribute("aria-pressed")).toBe("true");
+
+  // ArrowRight/ArrowLeft ignored inside input/select/textarea.
+  range.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(ipc.mock.calls.filter((c) => c[0] === "longform_chapter")).toHaveLength(1);
+  const select = host.querySelector("select")!;
+  select.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  flushSync();
+  expect(ipc.mock.calls.filter((c) => c[0] === "longform_chapter")).toHaveLength(1);
+
+  // ArrowRight advances chapter when focus is outside interactive controls.
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+  await vi.waitFor(() => expect(host.textContent).toContain("Second chapter text."));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", cancelable: true }));
+  await vi.waitFor(() => expect(host.textContent).toContain("Opening text."));
 });

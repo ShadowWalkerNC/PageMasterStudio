@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildAudioIdentityKey,
   createNarrationController,
+  deriveAudioLoadState,
   detectAudioFormat,
   type AudioPort,
   type SpeechPort,
@@ -322,5 +324,45 @@ describe("narrationController", () => {
     ctrl.syncRecordedPlaybackTime(0.1, 1.2);
     expect(ctrl.getSnapshot().activeWordIndex).toBeNull();
     expect(ctrl.getSnapshot().timingMode).toBeNull();
+  });
+
+  it("derives truthful audioLoadState and source-keyed audio identity", async () => {
+    expect(deriveAudioLoadState("idle-not-generated", null, null)).toBe("idle");
+    expect(deriveAudioLoadState("loading", "p3.wav", null)).toBe("loading");
+    expect(deriveAudioLoadState("idle-not-generated", "p3.wav", null)).toBe("loading");
+    expect(deriveAudioLoadState("missing-audio", "p3.wav", null)).toBe("missing");
+    expect(deriveAudioLoadState("error-load-failed", "p3.wav", null)).toBe("error");
+    expect(deriveAudioLoadState("ready", "p3.wav", "data:audio/wav;base64,AA==")).toBe("ready");
+    expect(deriveAudioLoadState("playing-recorded", "p3.wav", "data:audio/wav;base64,AA==")).toBe("ready");
+
+    expect(buildAudioIdentityKey("b1", "p3", "p3.wav")).toBe(
+      buildAudioIdentityKey("b1", "p3", "p3.wav"),
+    );
+    expect(buildAudioIdentityKey("b1", "p3", "p3.wav")).not.toBe(
+      buildAudioIdentityKey("b1", "p4", "p4.wav"),
+    );
+
+    // playRecorded while still loading must not emit a false missing-audio error
+    let resolveLoad!: (uri: string | null) => void;
+    const ctrl = createNarrationController({
+      audio: createFakeAudio(),
+      speech: createFakeSpeech(),
+      loadAudio: () =>
+        new Promise<string | null>((r) => {
+          resolveLoad = r;
+        }),
+    });
+    const pending = ctrl.loadPage({
+      pageId: "p3",
+      words: SYNTHETIC_WORDS,
+      audioFile: "p3.wav",
+      freshness: "current",
+    });
+    expect(ctrl.getSnapshot().status).toBe("loading");
+    await ctrl.playRecorded();
+    expect(ctrl.getSnapshot().status).toBe("loading");
+    resolveLoad("data:audio/wav;base64,AA==");
+    await pending;
+    expect(ctrl.getSnapshot().status).toBe("ready");
   });
 });

@@ -15,6 +15,7 @@ const state = {
   activeShareToken: "",
   accessModalSlug: null,
   feedbackInbox: null,
+  releaseCounts: null,
   feedbackOpen: false,
   feedbackStatus: "",
   releaseInfo: null,
@@ -413,7 +414,9 @@ function renderLandingView() {
   clear(mainEl);
 
   const info = state.releaseInfo;
-  const portable = info?.platforms?.windows_x64_portable;
+  const installer = info?.platforms?.windows_installer;
+  const windows = installer?.available ? installer : info?.platforms?.windows_x64_portable;
+  const format = installer?.available ? "installer (unsigned, fresh install only)" : "portable ZIP";
   const isSignedIn = Boolean(state.status?.authRequired && state.status?.authenticated);
 
   const hero = el("section", { class: "landing-hero", "aria-labelledby": "landing-title" }, [
@@ -424,27 +427,11 @@ function renderLandingView() {
       text: "A quiet desktop studio for creating, illustrating, narrating, and reading children's and family books. Your words stay yours — AI never writes stories.",
     }),
     el("div", { class: "landing-ctas" }, [
-      portable?.available && portable?.url
-        ? el("a", {
-            class: "btn btn-primary",
-            href: portable.url,
-            rel: "noopener noreferrer",
-            text: `Download Windows Portable (v${info.version})`,
-          })
-        : el("button", {
-            class: "btn btn-primary",
-            type: "button",
-            text: "Windows Download & Checksums",
-            onclick: () => openDownloadView(),
-          }),
-      portable?.available
-        ? el("button", {
-            class: "btn",
-            type: "button",
-            text: "Checksums & Platforms",
-            onclick: () => openDownloadView(),
-          })
-        : null,
+      el("a", {
+        class: "btn btn-primary",
+        href: "/download",
+        text: windows?.available ? `Download Windows x64 v${info.version}` : "Windows downloads",
+      }),
       el("button", {
         class: "btn",
         type: "button",
@@ -458,48 +445,46 @@ function renderLandingView() {
         ? String(state.status.publicBookCount) + " titles currently available to public visitors on this hosted shelf. Private local libraries are not included."
         : "Hosted public catalog availability could not be verified. Your private local library remains separate."
     }),
-    portable?.sha256
+    windows?.sha256
       ? el("p", {
           class: "meta landing-sha-note",
-          text: `Windows x64 Portable v${info.version || "0.1.0"} · SHA-256: ${portable.sha256.slice(0, 16)}…`,
+          text: `Windows x64 ${format} · SHA-256 ${windows.sha256.slice(0, 16)}…`,
         })
       : null,
   ]);
 
-  const gallery = el("section", { class: "landing-section", "aria-labelledby": "gallery-heading" }, [
-    el("h3", { id: "gallery-heading", text: "Desktop Screenshots (not the hosted catalog)" }),
-    el("div", { class: "landing-gallery" }, [
-      el("figure", { class: "landing-shot" }, [
-        el("img", {
-          src: "/screenshots/pagemaster-bookcase-public.png",
-          alt: "PageMaster Studio wooden bookcase displaying public-domain children's classics with real cover artwork",
-          loading: "lazy",
-        }),
-        el("figcaption", { text: "Cozy wooden bookcase organized by reading age with real cover art." }),
-      ]),
-      el("figure", { class: "landing-shot" }, [
-        el("img", {
-          src: "/screenshots/pagemaster-reader-public.png",
-          alt: "Open two-page book reader displaying an illustrated Beatrix Potter spread",
-          loading: "lazy",
-        }),
-        el("figcaption", { text: "Quiet two-page reader with viewport-fit pagination and zero clutter." }),
-      ]),
-      el("figure", { class: "landing-shot" }, [
-        el("img", {
-          src: "/screenshots/pagemaster-epub-preview.png",
-          alt: "EPUB fidelity checklist showing cover, chapters, headings, emphasis, and inline images before import",
-          loading: "lazy",
-        }),
-        el("figcaption", { text: "Offline EPUB fidelity checklist before importing into your library." }),
-      ]),
-    ]),
-  ]);
+  const gallery = el("section", { class: "landing-section", "aria-labelledby": "gallery-heading", hidden: true });
+  // Request only the public shelf. Never use an owner's authenticated list for the homepage.
+  if (info && state.status?.publicBookCount > 0) {
+    fetch("/api/books", { credentials: "omit", cache: "no-store" })
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => {
+        const books = data?.books?.filter((book) =>
+          /^[a-z0-9-]+$/.test(book.slug) &&
+          book.cover_url?.startsWith("/api/books/" + book.slug + "/asset/assets/")
+        ).slice(0, 3);
+        if (!books?.length || !gallery.isConnected) return;
+        gallery.append(
+          el("h3", { id: "gallery-heading", text: "Illustrated books on the public shelf" }),
+          el("div", { class: "landing-gallery" }, books.map((book) =>
+            el("figure", { class: "landing-shot" }, [
+              el("a", { href: "/app#book/" + book.slug }, [
+                el("img", { src: book.cover_url, alt: "", loading: "lazy" }),
+                el("span", { text: book.title }),
+              ]),
+              el("figcaption", { text: book.author }),
+            ])
+          )),
+        );
+        gallery.hidden = false;
+      })
+      .catch(() => { gallery.hidden = true; });
+  }
 
   const pillars = el("section", { class: "landing-section landing-pillars", "aria-label": "Core principles" }, [
     el("article", { class: "pillar-card" }, [
       el("h3", { text: "Human Authorship First" }),
-      el("p", { text: "Write, import, format, and export verbatim manuscripts. No AI story rewriting, no account walls, and zero cloud lock-in." }),
+      el("p", { text: "Create and read locally without an account. On this site anyone can read public titles. Managing the hosted library and sharing settings requires the owner PIN." }),
     ]),
     el("article", { class: "pillar-card" }, [
       el("h3", { text: "Local Kokoro Narration" }),
@@ -514,6 +499,7 @@ function renderLandingView() {
   mainEl.appendChild(hero);
   mainEl.appendChild(gallery);
   mainEl.appendChild(pillars);
+  mainEl.appendChild(projectLinks());
 }
 
 async function openWebShelf() {
@@ -529,6 +515,70 @@ function formatBytes(bytes) {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
   if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`;
   return `${n} B`;
+}
+
+function projectLinks() {
+  const repo = "https://github.com/ShadowWalkerNC/PageMasterStudio";
+  return el("nav", { class: "download-actions", "aria-label": "Project and policies" }, [
+    el("a", { class: "btn", href: "/privacy", text: "Privacy" }),
+    el("a", { class: "btn", href: "/terms", text: "Terms and sources" }),
+    el("a", { class: "btn", href: "/telemetry", text: "Optional telemetry" }),
+    el("a", { class: "btn", href: repo, rel: "noreferrer", text: "Source on GitHub" }),
+    el("a", { class: "btn", href: repo + "/releases", rel: "noreferrer", text: "Release history" }),
+    el("a", { class: "btn", href: "https://github.com/ShadowWalkerNC", rel: "noreferrer", text: "Follow ShadowWalkerNC on GitHub" }),
+  ]);
+}
+
+async function sendReleaseSignal(event) {
+  try {
+    const res = await fetch("/api/release/signal", {
+      method: "POST", credentials: "omit", referrerPolicy: "no-referrer", keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consent: true, event }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function installerCard(version, pkg) {
+  const optIn = el("input", { type: "checkbox" });
+  const status = el("p", { role: "status", class: "meta" });
+  const actions = ["installed", "trouble"].map((event) => el("button", {
+    type: "button", class: "btn",
+    text: event === "installed" ? "Report successful install" : "Report an install problem",
+    onclick: async () => {
+      for (const button of actions) button.disabled = true;
+      const ok = await sendReleaseSignal(event);
+      status.textContent = ok ? "Thank you. Your response was counted." : "Could not confirm your response.";
+      if (!ok) for (const button of actions) button.disabled = false;
+    },
+  }));
+  return el("section", { class: "download-primary" }, [
+    el("h3", { text: `Windows x64 installer · v${version}` }),
+    el("p", { text: "Unsigned · Fresh installs only. Setup will stop if it detects a previous installation. Back up your library separately." }),
+    el("p", { class: "meta", text: pkg.requirements }),
+    el("p", { class: "meta release-file", text: `${pkg.filename} · ${formatBytes(pkg.bytes)}` }),
+    el("label", { class: "release-consent" }, [optIn, "Include this click in the optional download count."]),
+    el("div", { class: "download-actions" }, [
+      el("a", {
+        class: "btn btn-primary", href: pkg.url, rel: "noreferrer", text: "Download Windows installer (.exe)",
+        onclick: () => { if (optIn.checked) void sendReleaseSignal("downloadClick"); },
+      }),
+      pkg.checksumUrl ? el("a", { class: "btn", href: pkg.checksumUrl, rel: "noreferrer", text: "Download SHA256SUMS.txt" }) : null,
+    ]),
+    el("h4", { text: "Verify and install" }),
+    el("pre", { class: "checksum-box", tabindex: "0", "aria-label": "Installer SHA-256", text: pkg.sha256 }),
+    el("ol", { class: "onboarding-steps" }, [
+      el("li", { text: `In PowerShell, open the download folder and run Get-FileHash ${pkg.filename} -Algorithm SHA256. Compare every character with the checksum above.` }),
+      el("li", { text: "If the hash differs or Windows blocks setup, stop. Never disable Windows protections. This package has no verified publisher signature." }),
+      el("li", { text: "Run the verified installer for your account. Open PageMaster Studio from Start and select Import Book to load a .pagemaster backup." }),
+    ]),
+    el("h4", { text: "Optional installation feedback" }),
+    el("p", { class: "meta", text: "Choose one response to send it. This site counts only the selected event and any download click you opt into. Counts reset on server restart. No books, notes, cookies or account details are included in these reports. The desktop app sends no telemetry." }),
+    el("div", { class: "download-actions" }, actions), status,
+  ]);
 }
 
 function renderDownloadView() {
@@ -551,7 +601,10 @@ function renderDownloadView() {
     wrap.appendChild(el("p", { class: "loading-msg", role: "status", text: "Loading release details…" }));
   } else {
     const portable = info.platforms?.windows_x64_portable;
-    if (portable?.available) {
+    const installer = info.platforms?.windows_installer;
+    if (installer?.available) {
+      wrap.appendChild(installerCard(info.version, installer));
+    } else if (portable?.available) {
       wrap.appendChild(
         el("div", { class: "download-primary" }, [
           el("h3", { text: `Windows x64 Portable · v${info.version}` }),
@@ -628,7 +681,7 @@ function renderDownloadView() {
 
     const platformRows = [
       ["Windows x64 Portable", portable?.available ? `Available (v${info.version})` : "Not staged", portable?.available ? "Ready — zero developer tools required." : (portable?.reason || "Pending package.")],
-      ["Windows Installer (MSI / NSIS)", "Pending", info.platforms?.windows_installer?.reason || "Pending toolchain."],
+      ["Windows x64 installer", installer?.available ? `Available (v${info.version})` : "Unavailable", installer?.available ? "Unsigned · Fresh installs only" : installer?.reason || "No installer available."],
       ["macOS Desktop", "Not yet available", info.platforms?.macos?.reason || "Use the web reader."],
       ["Linux Desktop", "Not yet available", info.platforms?.linux?.reason || "Use the web reader."],
       ["Android / iOS", "Deferred", info.platforms?.mobile?.reason || "Use as a mobile PWA."],
@@ -663,6 +716,7 @@ function renderDownloadView() {
     }
   }
 
+  wrap.appendChild(projectLinks());
   mainEl.appendChild(wrap);
 }
 
@@ -916,7 +970,8 @@ function renderShelfResults() {
     if (b.cover_url) {
       coverBox.appendChild(el("img", { src: b.cover_url, alt: b.cover_alt || `${b.title} cover` }));
     } else {
-      coverBox.appendChild(el("strong", { text: b.title }));
+      coverBox.setAttribute("aria-hidden", "true");
+      coverBox.appendChild(el("span", { text: "Cover unavailable" }));
     }
 
     const cardChildren = [
@@ -950,6 +1005,7 @@ function renderShelfResults() {
           class: "btn btn-primary",
           type: "button",
           text: "Read Book",
+          "aria-label": `Read Book · ${b.title} by ${b.author}`,
           onclick: () => openBook(b.slug),
         }),
       ]),
@@ -1199,6 +1255,7 @@ function renderShelf() {
             if (res.ok) {
               const d = await res.json();
               state.feedbackInbox = d.feedback || [];
+              state.releaseCounts = d.releaseCounts || null;
               renderShelf();
             }
           },
@@ -1218,6 +1275,9 @@ function renderShelf() {
     mainEl.appendChild(
       el("section", { class: "feedback-inbox", "aria-label": "Private reader feedback" }, [
         el("h3", { style: "margin:0 0 0.4rem", text: `Private Feedback (${state.feedbackInbox.length})` }),
+        state.releaseCounts
+          ? el("p", { class: "meta", text: `Optional reports since server start · Download clicks ${state.releaseCounts.downloadClick} · Installed ${state.releaseCounts.installed} · Problems ${state.releaseCounts.trouble}` })
+          : null,
         state.feedbackInbox.length === 0
           ? el("p", { class: "meta", text: "No private reader feedback submitted yet." })
           : el(

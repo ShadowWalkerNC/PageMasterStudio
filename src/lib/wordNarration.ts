@@ -3,7 +3,7 @@
  * Words keep a global page index so a tap can speak from that word
  * to the end of the page with the device voice.
  */
-import type { StoryBlock } from "./richtext";
+import { parseStoryBlocks, type StoryBlock } from "./richtext";
 
 export interface WordToken {
   word: string;
@@ -240,4 +240,57 @@ export function resolveWordIndexAtTimeMs(cues: WordTimingCue[], timeMs: number):
   }
   const last = cues[cues.length - 1];
   return t <= last.e + 250 ? last.i : null;
+}
+
+// This mode is deliberately separate from exact word synchronization. Source and
+// WAV hashes are verified by Rust; the client additionally validates the actual
+// displayed full-page text, frame ranges and media duration before showing a phrase.
+export interface MeasuredNarrationSegment {
+  i: number;
+  text: string;
+  startSample: number;
+  endSample: number;
+  sourceStart: number;
+  sourceEnd: number;
+}
+export interface MeasuredNarration {
+  mode: "measured-segments";
+  sampleRate: 24000;
+  durationMs: number;
+  segments: MeasuredNarrationSegment[];
+}
+export function parseMeasuredNarration(raw: string | undefined, pageText: string): MeasuredNarration | null {
+  if (!raw || raw.length > 65536) return null;
+  try {
+    const value = JSON.parse(raw);
+    if (value?.version !== 1 || value.mode !== "measured-segments" || value.sampleRate !== 24000 ||
+        value.timingSource !== "separate local Kokoro phrases concatenated at measured PCM frame boundaries" ||
+        !Number.isSafeInteger(value.durationMs) || value.durationMs <= 0 ||
+        !Array.isArray(value.segments) || value.segments.length < 2 || value.segments.length > 96) return null;
+    const source = parseStoryBlocks(pageText).map(b => b.runs.map(r => r.text).join("").trim()).filter(Boolean).join("\n\n");
+    const bytes = new TextEncoder().encode(source);
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    let lastByte = 0; let lastSample = 0;
+    const segments: MeasuredNarrationSegment[] = [];
+    for (const c of value.segments) {
+      if (!c || c.i !== segments.length || typeof c.text !== "string" || !c.text ||
+          ![c.sourceStart,c.sourceEnd,c.startSample,c.endSample].every(Number.isSafeInteger) ||
+          c.sourceStart < lastByte || c.sourceEnd <= c.sourceStart || c.sourceEnd > bytes.length ||
+          c.startSample !== lastSample || c.endSample <= c.startSample ||
+          c.endSample > 7_864_298 ||
+          decoder.decode(bytes.slice(lastByte,c.sourceStart)).trim() !== "" ||
+          decoder.decode(bytes.slice(c.sourceStart,c.sourceEnd)) !== c.text || c.text.trim() !== c.text) return null;
+      segments.push({i:c.i,text:c.text,sourceStart:c.sourceStart,sourceEnd:c.sourceEnd,startSample:c.startSample,endSample:c.endSample});
+      lastByte=c.sourceEnd; lastSample=c.endSample;
+    }
+    if (decoder.decode(bytes.slice(lastByte)).trim() !== "" ||
+        Math.abs(value.durationMs - Math.round(lastSample/24)) > 1) return null;
+    return {mode:"measured-segments",sampleRate:24000,durationMs:value.durationMs,segments};
+  } catch { return null; }
+}
+export function measuredPhraseAtTime(timings: MeasuredNarration | null, seconds: number, duration: number): string | null {
+  if (!timings || !Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(duration) ||
+      duration <= 0 || Math.abs(duration * 1000 - timings.durationMs) > 20) return null;
+  const frame = Math.floor(seconds * timings.sampleRate);
+  return timings.segments.find(s => frame >= s.startSample && frame < s.endSample)?.text ?? null;
 }

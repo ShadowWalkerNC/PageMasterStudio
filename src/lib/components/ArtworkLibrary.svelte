@@ -179,7 +179,12 @@
     for(const slot of board?.slots??[]){
       if(!targetCurrent(token))return;
       try{
-        const uri=await invoke<string>("thumbnail_review_artwork",{id:slot.asset_id});
+        // Restored references are attached to this book even when their source
+        // gallery is absent. Legacy references can still use the local gallery.
+        const uri=await invoke<string>("thumbnail_review_artwork",{id:slot.asset_id}).catch(async()=>{
+          if(!targetCurrent(token)||!board)return null;
+          return invoke<string>("thumbnail_attached_reference",{bookId:board.target.book_id,assetId:slot.asset_id});
+        });
         if(!targetCurrent(token))return;
         boardThumbs={...boardThumbs,[slot.asset_id]:uri};
       }catch{
@@ -283,7 +288,7 @@
       <button type="button" class="btn btn-secondary" disabled={busy} onclick={()=>chooseTarget(null,true)}>View scene references</button>
     </div>
   </header>
-  <p class="hint artwork-import-note">Review only: select files from this isolated review's files folder. Import PNG, JPEG or WebP, up to 10 MiB.</p>
+  <p class="hint artwork-import-note">Choose a local original with the native file picker (PNG, JPEG or WebP, up to 10 MiB). Isolated review stays confined to its own files folder.</p>
   {#if error}<p role="alert" class="error artwork-alert">{error}</p>{/if}
   {#if notice}<p role="status" class="artwork-notice">{notice}</p>{/if}
   {#if targetAsset || referenceMode}

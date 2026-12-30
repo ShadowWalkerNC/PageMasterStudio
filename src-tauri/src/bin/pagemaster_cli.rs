@@ -3,7 +3,7 @@
 //! Shares `pagemaster_lib` directly with the desktop GUI (zero network crates,
 //! pure stdlib argument parsing, deterministic exit codes, `--json`, `--dry-run`).
 
-use pagemaster_lib::db::{Database, db_path};
+use pagemaster_lib::db::{AgeBandMapEntry, Database, db_path};
 use pagemaster_lib::ebook_import::{
     EpubCommitOverrides, commit_epub_import_to_db, inspect_epub_for_import,
 };
@@ -19,7 +19,7 @@ use pagemaster_lib::models::{
 };
 use pagemaster_lib::{
     export_book_backup_to_path, export_book_epub_to_path, import_book_backup_from_path,
-    import_book_publication_from_path, validate_book_publication,
+    import_book_publication_from_path, validate_book_backup, validate_book_publication, import_offline_pack_from_paths, inspect_offline_pack_paths,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -384,7 +384,12 @@ fn resolve_db_location(global: &GlobalOpts) -> Result<DbLocation, CliError> {
 }
 
 fn open_db_mutating(loc: &DbLocation) -> Result<Database, CliError> {
-    Database::open(&loc.path).map_err(|e| CliError::io_db(format!("Failed to open database: {e}")))
+    let db = if loc.source == "env:PAGEMASTER_DATA_DIR" {
+        Database::open_empty_review(&loc.path)
+    } else {
+        Database::open(&loc.path)
+    };
+    db.map_err(|e| CliError::io_db(format!("Failed to open database: {e}")))
 }
 
 fn open_existing_db(loc: &DbLocation) -> Result<Database, CliError> {
@@ -394,7 +399,7 @@ fn open_existing_db(loc: &DbLocation) -> Result<Database, CliError> {
             loc.path.display()
         )));
     }
-    Database::open(&loc.path).map_err(|e| CliError::io_db(format!("Failed to open database: {e}")))
+    open_db_mutating(loc)
 }
 
 fn classify_db_error(msg: String) -> CliError {
@@ -533,6 +538,8 @@ fn dispatch(global: &GlobalOpts, subcommand: &str, args: &[String]) -> Result<(V
         "update-page" => cmd_update_page(global, args),
         "attach-image" => cmd_attach_image(global, args),
         "import" => cmd_import(global, args),
+        "import-offline-pack" => cmd_import_offline_pack(global,args),
+        "apply-age-map" => cmd_apply_age_map(global, args),
         "export-pdf" => cmd_export_pdf(global, args),
         "export-epub" => cmd_export_epub(global, args),
         "export-backup" => cmd_export_backup(global, args),
@@ -1355,6 +1362,140 @@ fn validate_override_text(val: &str, max_chars: usize, label: &str) -> Result<St
     Ok(trimmed.to_string())
 }
 
+fn cmd_apply_age_map(global: &GlobalOpts, args: &[String]) -> Result<(Value, String), CliError> {
+    let mut map_arg: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if (arg == "--map" || arg.starts_with("--map=")) && map_arg.is_none() {
+            map_arg = Some(parse_flag_value(args, &mut i, "--map")?);
+        } else {
+            return Err(CliError::usage(format!(
+                "Unexpected argument '{arg}' in `apply-age-map`. Use one `--map <json>`."
+            )));
+        }
+    }
+    let raw_map = map_arg.ok_or_else(|| CliError::usage("Missing required `--map <json>`."))?;
+    let map_path = resolve_cli_path(Path::new(&raw_map))?;
+    let meta = fs::metadata(&map_path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            CliError::not_found(format!("Age-band map file not found: {}", map_path.display()))
+        } else {
+            CliError::io_db(format!(
+                "Could not inspect age-band map {}: {e}",
+                map_path.display()
+            ))
+        }
+    })?;
+    if !meta.is_file() {
+        return Err(CliError::validation(format!(
+            "Age-band map path is not a regular file: {}",
+            map_path.display()
+        )));
+    }
+    if meta.len() > MAX_PACKAGE_BYTES as u64 {
+        return Err(CliError::validation(
+            "Age-band map file exceeds the 4 MiB limit.",
+        ));
+    }
+    let raw_bytes = fs::read(&map_path)
+        .map_err(|e| CliError::io_db(format!("Could not read age-band map: {e}")))?;
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum AgeBandMapInput {
+        Array(Vec<AgeBandMapEntry>),
+        Wrapped { entries: Vec<AgeBandMapEntry> },
+    }
+    let parsed_map: AgeBandMapInput = serde_json::from_slice(&raw_bytes).map_err(|e| {
+        CliError::validation(format!(
+            "Could not parse age-band map JSON (expected array of AgeBandMapEntry or {{\"entries\": [...]}}): {e}"
+        ))
+    })?;
+    let entries = match parsed_map {
+        AgeBandMapInput::Array(v) => v,
+        AgeBandMapInput::Wrapped { entries } => entries,
+    };
+
+    let loc = resolve_db_location(global)?;
+    if !loc.path.exists() {
+        return Err(CliError::not_found(format!(
+            "Database not found at {} (apply-age-map will not create it).",
+            loc.path.display()
+        )));
+    }
+    let db = if global.dry_run {
+        Database::open_read_only(&loc.path)
+            .map_err(|e| CliError::io_db(format!("Failed to open database read-only: {e}")))?
+    } else {
+        open_db_mutating(&loc)?
+    };
+    let report = db
+        .apply_age_band_map(&entries, global.dry_run)
+        .map_err(|msg| {
+            if msg == "Book not found." {
+                CliError::not_found(msg)
+            } else if msg.contains("mismatch")
+                || msg.contains("Preimage")
+                || msg.contains("Cannot remap")
+            {
+                CliError::preflight(msg)
+            } else if msg.contains("empty")
+                || msg.contains("exceeds maximum")
+                || msg.contains("Duplicate")
+                || msg.contains("Invalid")
+                || msg.contains("audience_note")
+            {
+                CliError::validation(msg)
+            } else {
+                CliError::io_db(msg)
+            }
+        })?;
+    let data = json!({
+        "dry_run": report.dry_run,
+        "db_path": loc.path.to_string_lossy(),
+        "map_path": map_path.to_string_lossy(),
+        "matched_count": report.matched_count,
+        "changed_count": report.changed_count,
+        "unchanged_count": report.unchanged_count,
+        "changes": report.changes,
+    });
+    let human = if report.dry_run {
+        format!(
+            "[dry-run] Matched {} book(s): {} would change, {} unchanged (zero writes).",
+            report.matched_count, report.changed_count, report.unchanged_count
+        )
+    } else {
+        format!(
+            "Applied age-band map to {} matched book(s): {} changed, {} unchanged.",
+            report.matched_count, report.changed_count, report.unchanged_count
+        )
+    };
+    Ok((data, human))
+}
+
+fn cmd_import_offline_pack(global:&GlobalOpts,args:&[String])->Result<(Value,String),CliError>{
+    let mut descriptor:Option<String>=None;let mut archive:Option<String>=None;let mut i=0;
+    while i<args.len(){
+        let arg=&args[i];
+        if (arg=="--descriptor"||arg.starts_with("--descriptor="))&&descriptor.is_none(){
+            descriptor=Some(parse_flag_value(args,&mut i,"--descriptor")?);
+        }else if (arg=="--archive"||arg.starts_with("--archive="))&&archive.is_none(){
+            archive=Some(parse_flag_value(args,&mut i,"--archive")?);
+        }else{return Err(CliError::usage("Use one --descriptor <local JSON> and one --archive <local .pagemaster>."));}
+    }
+    let desc=resolve_cli_path(Path::new(&descriptor.ok_or_else(||CliError::usage("Missing --descriptor local JSON."))?))?;
+    let archive=resolve_cli_path(Path::new(&archive.ok_or_else(||CliError::usage("Missing --archive local .pagemaster."))?))?;
+    if global.dry_run{
+        let report=inspect_offline_pack_paths(&desc,&archive).map_err(CliError::preflight)?;
+        return Ok((json!({"dry_run":true,"inspection":report}),"Verified selected archive identity only. No local book written; actual import parser validation still required.".into()));
+    }
+    let loc=resolve_db_location(global)?;
+    let db=open_db_mutating(&loc)?;
+    let book=import_offline_pack_from_paths(&db,&desc,&archive).map_err(CliError::preflight)?;
+    let human=format!("Saved a local offline pack copy as {}. Original descriptor and archive retained by the user; no publication clearance.",book.book.id);
+    Ok((json!({"book":book.book,"pages":book.pages,"publication_clearance":false,"local_reading_copy":true}),human))
+}
+
 fn cmd_import(global: &GlobalOpts, args: &[String]) -> Result<(Value, String), CliError> {
     let mut epub_path: Option<String> = None;
     let mut backup_path: Option<String> = None;
@@ -1788,12 +1929,15 @@ fn cmd_export_epub(global: &GlobalOpts, args: &[String]) -> Result<(Value, Strin
 fn cmd_export_backup(global: &GlobalOpts, args: &[String]) -> Result<(Value, String), CliError> {
     let mut book_id: Option<String> = None;
     let mut out: Option<String> = None;
+    let mut allow_private_unencrypted=false;
 
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--out" || arg.starts_with("--out=") {
             out = Some(parse_flag_value(args, &mut i, "--out")?);
+        } else if arg=="--allow-private-unencrypted" {
+            allow_private_unencrypted=true;i+=1;
         } else if arg.starts_with('-') {
             return Err(CliError::usage(format!(
                 "Unexpected flag '{arg}' in `export-backup`."
@@ -1823,7 +1967,11 @@ fn cmd_export_backup(global: &GlobalOpts, args: &[String]) -> Result<(Value, Str
         open_db_mutating(&loc)?
     };
     let book = db.get_book(&book_id).map_err(classify_db_error)?;
-    validate_book_publication(&book).map_err(CliError::preflight)?;
+    let private=db.get_private_edition_meta(&book_id).map_err(classify_db_error)?.is_some();
+    validate_book_backup(&book, private).map_err(CliError::preflight)?;
+    if private && !allow_private_unencrypted {
+        return Err(CliError::preflight("Private backup contains unencrypted personal content. Explicitly pass --allow-private-unencrypted and choose a local destination."));
+    }
 
     if global.dry_run {
         let data = json!({
@@ -1832,28 +1980,22 @@ fn cmd_export_backup(global: &GlobalOpts, args: &[String]) -> Result<(Value, Str
             "book_id": book.book.id,
             "out": out_path.to_string_lossy(),
             "page_count": book.pages.len(),
+            "private_unencrypted": private,
         });
-        let human = format!(
-            "[dry-run] Would export .pagemaster backup for \"{}\" to {}.",
-            book.book.title,
-            out_path.display()
-        );
+        let human=if private{format!("[dry-run] Would write private unencrypted backup to {}.",out_path.display())}else{format!("[dry-run] Would export .pagemaster backup for \"{}\" to {}.",book.book.title,out_path.display())};
         return Ok((data, human));
     }
 
-    ensure_parent_dir(&out_path)?;
+    if !private {ensure_parent_dir(&out_path)?;}
     export_book_backup_to_path(&db, &book, &out_path).map_err(CliError::preflight)?;
     let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
-    let human = format!(
-        "Exported .pagemaster backup ({bytes} B) for \"{}\" to {}.",
-        book.book.title,
-        out_path.display()
-    );
+    let human=if private{format!("Exported private unencrypted backup ({bytes} B); keep local.")}else{format!("Exported .pagemaster backup ({bytes} B) for \"{}\" to {}.",book.book.title,out_path.display())};
     Ok((
         json!({
             "book_id": book.book.id,
             "out": out_path.to_string_lossy(),
             "bytes": bytes,
+            "private_unencrypted": private,
         }),
         human,
     ))
@@ -1973,9 +2115,11 @@ SUBCOMMANDS:
   update-page    Update page text/layout/metadata <book-id> <page-id> [options]
   attach-image   Attach cover or page illustration <book-id> (--cover | --page <page-id>) --file <img-path>
   import         Import (--epub <path> | --backup <path> | --publication <path>) [--title <t>] [--author <a>]
+  import-offline-pack  Verify and import local descriptor and archive --descriptor <json> --archive <pagemaster>
+  apply-age-map  Apply preimage-checked age-band mapping --map <json> [--dry-run]
   export-pdf     Export print-ready PDF <book-id> --out <path> [--bleed]
   export-epub    Export EPUB 3 eBook <book-id> --out <path>
-  export-backup  Export lossless .pagemaster ZIP backup <book-id> --out <path>
+  export-backup  Export .pagemaster ZIP backup <book-id> --out <path> [--allow-private-unencrypted]
   manifest       Emit stable JSON publication manifest <book-id>
 
 EXIT CODES:
@@ -2031,6 +2175,8 @@ fn subcommand_help(subcommand: &str) -> Option<String> {
         "import" => format!(
             "USAGE:\n  {CLI_NAME} import (--epub <path> | --backup <path> | --publication <path>) [--title <t>] [--author <a>]\n\nImport an EPUB 3/2 book (with fidelity check), a .pagemaster v2/v3 backup, or a v1 .json publication."
         ),
+        "import-offline-pack" => format!("USAGE:\n  {CLI_NAME} import-offline-pack --descriptor <local JSON> --archive <local .pagemaster>\n\nExact title/edition/size/SHA and safe publication archive; one new local copy only, no rights grant. Dry-run verifies archive identity without creating a book."),
+        "apply-age-map" => format!("USAGE:\n  {CLI_NAME} apply-age-map --map <json> [--db <path>] [--dry-run] [--json]\n\nTransactionally apply explicit, preimage-checked `books.age_band` updates from a JSON array of AgeBandMapEntry objects or a wrapped `{{\"entries\": [...]}}` object. Rejects sample books, duplicates, invalid bands ({}), and title/age mismatches. Updates only `age_band` and `updated_at`. Dry-run opens SQLite read-only and makes zero writes.", AGE_BANDS.join(", ")),
         "export-pdf" => format!(
             "USAGE:\n  {CLI_NAME} export-pdf <book-id> --out <path> [--bleed]\n\nRun PDF preflight and write a print-ready PDF matching the book's trim size."
         ),

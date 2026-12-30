@@ -5,6 +5,7 @@
   import { flipLeafFor, spreadFor, type SpreadLeaf } from "../pageSpread";
   import { canvasPageLines, canvasPreviewIssue, wrapCanvasLines, loadExpectedArtwork, type TextMeasurer } from "../readerCanvasLayout";
   import { ageBandLabel, type Publication, type PublicationPage } from "../types";
+  import { createDemandRenderLoop } from "../threeDemandRender";
   import { isWebGLAvailable, prefersReducedMotion } from "../webgl";
   import FlatReader from "./FlatReader.svelte";
 
@@ -230,6 +231,12 @@
   }
 
   let triggerFlip: ((dir: "next" | "prev") => void) | null = null;
+  let wakeReaderRender: (() => void) | null = null;
+
+  $effect(() => {
+    void index;
+    wakeReaderRender?.();
+  });
 
   $effect(() => {
     if (!canUse3D || !artReady || !hostEl) return;
@@ -344,6 +351,34 @@
     let flipDir: "next" | "prev" = "next";
     const flipMs = 450;
 
+    let lastRenderedIdx = index;
+    const renderLoop = createDemandRenderLoop({
+      onFrame(now: number): boolean {
+        if (disposed) return false;
+        let stillAnimating = false;
+        if (flipping) {
+          const t = Math.min(1, Math.max(0, (now - flipStart) / flipMs));
+          const eased = 0.5 - Math.cos(t * Math.PI) * 0.5;
+          pivot.rotation.y = flipDir === "next" ? -Math.PI * eased : -Math.PI * (1 - eased);
+          if (t >= 1) {
+            flipping = false;
+            pivot.visible = false;
+            pivot.rotation.y = 0;
+            lastRenderedIdx = index;
+            refreshSpread();
+          } else {
+            stillAnimating = true;
+          }
+        } else if (lastRenderedIdx !== index) {
+          lastRenderedIdx = index;
+          refreshSpread();
+        }
+        renderer.render(scene, camera);
+        return stillAnimating;
+      },
+    });
+    wakeReaderRender = renderLoop.requestRender;
+
     triggerFlip = (dir) => {
       if (flipping) return;
       flipDir = dir;
@@ -356,6 +391,7 @@
       leafFrontMat.needsUpdate = true;
       leafBackMat.map = textureForLeaf(leaf.back);
       leafBackMat.needsUpdate = true;
+      renderLoop.requestRender();
     };
 
     // Click/drag page turns: click right side = next, left side = previous;
@@ -367,6 +403,7 @@
     function onCanvasPointerDown(e: PointerEvent) {
       pressX = e.clientX;
       pressY = e.clientY;
+      renderLoop.requestRender();
     }
 
     function onCanvasPointerUp(e: PointerEvent) {
@@ -389,11 +426,22 @@
     function onCanvasPointerCancel() {
       pressX = null;
       pressY = null;
+      renderLoop.requestRender();
+    }
+
+    function onCanvasWheel() {
+      renderLoop.requestRender();
+    }
+
+    function onVisibilityChange() {
+      renderLoop.onVisibilityChange();
     }
 
     renderer.domElement.addEventListener("pointerdown", onCanvasPointerDown);
     renderer.domElement.addEventListener("pointerup", onCanvasPointerUp);
     renderer.domElement.addEventListener("pointercancel", onCanvasPointerCancel);
+    renderer.domElement.addEventListener("wheel", onCanvasWheel, { passive: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     refreshSpread();
 
@@ -404,41 +452,24 @@
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
+      renderLoop.requestRender();
     });
     ro.observe(container);
 
-    let lastRenderedIdx = index;
-    let rafId = 0;
-    function animate(now: number) {
-      if (disposed) return;
-      if (flipping) {
-        const t = Math.min(1, (now - flipStart) / flipMs);
-        const eased = 0.5 - Math.cos(t * Math.PI) * 0.5;
-        pivot.rotation.y = flipDir === "next" ? -Math.PI * eased : -Math.PI * (1 - eased);
-        if (t >= 1) {
-          flipping = false;
-          pivot.visible = false;
-          pivot.rotation.y = 0;
-          lastRenderedIdx = index;
-          refreshSpread();
-        }
-      } else if (lastRenderedIdx !== index) {
-        lastRenderedIdx = index;
-        refreshSpread();
-      }
-      renderer.render(scene, camera);
-      rafId = requestAnimationFrame(animate);
-    }
-    rafId = requestAnimationFrame(animate);
+    // Render one initial frame on mount, then idle at 0 rAF until input/state changes.
+    renderLoop.requestRender();
 
     return () => {
       disposed = true;
       triggerFlip = null;
-      cancelAnimationFrame(rafId);
+      wakeReaderRender = null;
+      renderLoop.dispose();
       ro.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       renderer.domElement.removeEventListener("pointerdown", onCanvasPointerDown);
       renderer.domElement.removeEventListener("pointerup", onCanvasPointerUp);
       renderer.domElement.removeEventListener("pointercancel", onCanvasPointerCancel);
+      renderer.domElement.removeEventListener("wheel", onCanvasWheel);
       for (const tex of texCache.values()) tex.dispose();
       texCache.clear();
       blankTex?.dispose();

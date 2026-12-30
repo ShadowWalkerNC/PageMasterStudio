@@ -919,7 +919,18 @@ pub fn preflight_pdf(
                     y -= 28.0;
                 }
                 let overflow = count_blocks_overflow(&blocks, content_w, y, min_y, base_size);
-                if overflow > 0 {
+                // Try the existing Small preset only for an overflowing Art Top body.
+                // Keep caption failures and any text that still cannot fit blocking.
+                if overflow > 0 && page.layout == "art-top" && base_size > 12.0
+                    && count_blocks_overflow(&blocks, content_w, y, min_y, 12.0) == 0
+                {
+                    warnings.push(PdfPreflightIssue {
+                        section,
+                        page_position: Some(page.position),
+                        code: "art_top_fit_small".into(),
+                        message: format!("Page {} uses Small text (12 pt) in this PDF to fit below the art. The saved book is unchanged.", page.position),
+                    });
+                } else if overflow > 0 {
                     overflow_errors.push(PdfPreflightIssue {
                         section,
                         page_position: Some(page.position),
@@ -1253,6 +1264,13 @@ pub fn build_pdf_with_options(
             "sm" => 12.0,
             "lg" => 19.0,
             _ => 15.0,
+        };
+        let base_size = if report.warnings.iter().any(|issue| {
+            issue.code == "art_top_fit_small" && issue.page_position == Some(page.position)
+        }) {
+            12.0
+        } else {
+            base_size
         };
         let blocks = parse_blocks(&page.text);
         let mut rendered_xobject = false;
@@ -1619,7 +1637,7 @@ mod tests {
     #[test]
     fn builds_valid_pdf_with_cover_art_all_four_layouts_and_flate2_compression() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let input = NewBookInput {
             title: "Moon Boat".into(),
             author: "Jordan".into(),
@@ -1675,7 +1693,7 @@ mod tests {
     #[test]
     fn emits_exact_mediabox_for_portrait_and_trade_trims() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let img_path = dir.path().join("wide.png");
         let wide = image::RgbaImage::from_pixel(40, 20, image::Rgba([30, 120, 200, 255]));
         let mut cursor = std::io::Cursor::new(Vec::new());
@@ -1746,7 +1764,7 @@ mod tests {
     #[test]
     fn formats_catalog_and_adult_age_bands_without_ages_adult() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
 
         let kids = db
             .create_book(&NewBookInput {
@@ -1792,7 +1810,7 @@ mod tests {
     #[test]
     fn renders_dedication_credits_and_caption_without_private_reader_notes() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Gift PDF".into(),
@@ -1848,7 +1866,7 @@ mod tests {
     #[test]
     fn extracts_space_separated_words_across_plain_and_styled_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Spacing Check".into(),
@@ -1889,7 +1907,7 @@ mod tests {
     #[test]
     fn renders_visible_caption_in_side_by_side_and_full_bleed_layouts_and_checks_overflow() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Layout Captions".into(),
@@ -1950,7 +1968,7 @@ mod tests {
     #[test]
     fn rejects_overflowing_story_dedication_or_credits_instead_of_truncating() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Overflow Check".into(),
@@ -2030,7 +2048,7 @@ mod tests {
     #[test]
     fn computes_effective_dpi_from_cropped_pixels_and_physical_trim_without_1200px_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "DPI Check".into(),
@@ -2108,7 +2126,7 @@ mod tests {
     #[test]
     fn emits_exact_mediabox_bleedbox_and_trimbox_when_bleed_enabled() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Bleed Boxes".into(),
@@ -2140,7 +2158,7 @@ mod tests {
     #[test]
     fn preflight_discloses_static_pdf_when_book_has_narration_audio() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let book = db
             .create_book(&NewBookInput {
                 title: "Audio Note Check".into(),

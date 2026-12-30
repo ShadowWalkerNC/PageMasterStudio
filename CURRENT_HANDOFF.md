@@ -1,4 +1,8 @@
-# CURRENT_HANDOFF.md — PageMasterStudio v4.3 Beta Candidate (Offline Kokoro ONNX + Acceptance Fixes + Age-Band Presets)
+# PageMaster Studio 0.1.0
+
+The release source is tagged `v0.1.0`. See [installation](README.md), [packaging](scripts/windows-x64/README.md) and the [release manifest](server/release-meta.json). The Windows release uses the custom NSIS recipe in scripts/windows-x64. Earlier Tauri installer scaffolding and beta labels are historical.
+
+## Historical handoff for the v4.3 beta work
 
 Branch: **`feat/greatbooks-reader` (reconciled locally from verified v4.3 Beta stage; no merge to `main`, no push)**
 Gate: one reviewed PR per slice; never merge without Nate.
@@ -12,7 +16,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 - **Kokoro sentence-aligned timings (`kokoro_synth.py`, SHA-256 `8119393F7FD7067A0F01FCB3B68C894DC52941E3FD863114DE7E93CF2E8184CA`):** 2-sentence smoke test `wav_ms=3081`, `dur_ms=3081`, `cues=8` (exact 180 ms inter-sentence pause).
 - **Desktop Frontend (`npm test`):** **`24/24` files, `163/163` tests passed**; **`npm run check`: `0 errors, 0 warnings`**.
 - **Desktop Backend (`cargo test --offline --locked --jobs 2`):** **`123 passed; 0 failed; 1 ignored`** (`16.03s`).
-- **Isolated v4.4 Review EXE:** `C:\Users\white\Portfolio-QA\PageMaster-v4-4-Full-Review-20261226\pagemaster-v4-4-full.exe` (`26,015,232` B, SHA-256 **`8E50A1D641BE6A605D870D878B4F75C3A35DB4336226313B16F169349C9E21AD`**); launcher SHA-256 `6E02DED10C97AB4FE92B95A35344FC9A60A29B1CFCD9BB74864F2416904A3CDC`.
+- **Isolated v4.4 Review EXE:** `%USERPROFILE%\Portfolio-QA\PageMaster-v4-4-Full-Review-20261226\pagemaster-v4-4-full.exe` (`26,015,232` B, SHA-256 **`8E50A1D641BE6A605D870D878B4F75C3A35DB4336226313B16F169349C9E21AD`**); launcher SHA-256 `6E02DED10C97AB4FE92B95A35344FC9A60A29B1CFCD9BB74864F2416904A3CDC`.
 - **Live `1103×651` Screenshot:** `live-v44-shelf.png` (`73,255` B, SHA-256 `54D7AB094F0EB95CA2A364780261B772D1BE55AB96C76B6318244A02BCC75EAD`) confirms `"Lantern Garden QA"` cover, title, author, and `4/4` badge visible above the fold.
 - **Standalone Web Server & PWA (`npm run test:server`):** **`2/2 passed` (`542 ms`)** + live loopback smoke check (`206 Partial Content`, `bytes 0-1023/136236`, `b'RIFF'`, `PRIVATE_QA_NOTE` stripped, PIN auth `401`/`200`, uploads `403` when disabled).
 - **Safety:** Real `%APPDATA%\com.pagemaster.studio\pagemaster.db` untouched (`40,960` B, `mtime=1798157007.689`); prior EXEs (`10B11A4C...`, `1070A8BA...`) untouched; `C:` free **`11.72 GiB`**.
@@ -47,7 +51,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 - **Live Isolated Windows Launch:** **`PASS`** (`Pagemaster (Isolated Review)`, window ready in `0.5s`, `1115x657` `PrintWindow` screenshot captured at `48,309` B, SHA-256 `9EC34E9AC838FF5AE03B0487A5A34B12A6AF4DB4EF9CEE0C89075BF6FEF97D09`, isolated DB at `PageMaster-v4-3-Beta-Profile-20261226\data\app-data\pagemaster.db`, `EBWebView` 28 entries).
 
 ### Executables & Integrity Checks
-- **NEW Review EXE:** `C:\Users\white\Portfolio-QA\PageMaster-v4-3-Beta-Review-20261226\pagemaster-v4-3-beta.exe` (`25,998,848` B, SHA-256 **`11247DF5215BFE25E2E08CFEF5D01D48089EAA71F3C84CB2797C3AF1BBF79514`**)
+- **NEW Review EXE:** `%USERPROFILE%\Portfolio-QA\PageMaster-v4-3-Beta-Review-20261226\pagemaster-v4-3-beta.exe` (`25,998,848` B, SHA-256 **`11247DF5215BFE25E2E08CFEF5D01D48089EAA71F3C84CB2797C3AF1BBF79514`**)
 - **No-Bypass Launcher:** `Launch-PageMaster-v4-3-Review.cmd` (SHA-256 `75EA157F155C99B02AC38AA8ABC5D2DE8B0D41FEEA9D5E32D9411C370B4D32F4`)
 - **Prior EXEs untouched:** Release `10B11A4C8E0D56081A8276D914365766199599EF9B1069F8B8415D67829E8329`; Debug `1070A8BAF7262F72AD117276FB197D0436C7EB943DD39F55AD52027D27C32BB8`.
 - **Real owner DB untouched:** `%APPDATA%\com.pagemaster.studio\pagemaster.db` (`40,960` B, `mtime=1798157007.689`).
@@ -81,7 +85,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 - **P1 Strengthened Real `PG14838` Test (`src-tauri/src/studio.rs`):**
   - Pinned exact SHA-256 `11cf577316a5813923382a62c683478754c4496f31e4a01198504cc6c53f4d00` (fails explicitly if absent — no silent return), verified `29` pages, `28` exact original image SHA-256s + cover SHA-256, dropped & reopened SQLite DB to verify all `29` texts and all `28` images, and verified source archive SHA-256 unchanged.
 
-### Standalone Raw Receipts (`C:\Users\white\Portfolio-QA\PageMaster-Bundle-Hardened-20261225\receipts\`)
+### Standalone Raw Receipts (`%USERPROFILE%\Portfolio-QA\PageMaster-Bundle-Hardened-20261225\receipts\`)
 - `01-fail-first-rust.log` (`2,032` B, SHA-256 `3A4FE41E437CA9D5EAB45E255BF5E1015C08F0393FC2123E193A60C1F5924B72`) — Red fail-first: `0 passed; 1 failed` (`EXIT_CODE=101`).
 - `02-targeted-rust-pass.log` (`2,518` B, SHA-256 `F82BA18B9CF028D91E8551A53979C6324BC9FFE15C17125D031CB779B45EADC0`) — **`10 passed, 0 failed`** (`RUST_EXIT_CODE=0`); live `--nocapture` run confirmed physical NTFS `hard_link` succeeded and was rejected (no `SKIP`).
 - `03-targeted-frontend-pass.log` (`971` B, SHA-256 `F4792AAF5580FF50C7D8B2867667C9B451DE0444BDB3E031FD7EDE1738192C62`) — Vitest **`24 passed (24)`** + `svelte-check` **`0 errors, 0 warnings`** (`FE_EXIT_CODE=0`).
@@ -90,7 +94,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 
 ### Staged Candidate & Integrity Verification
 - **NEW Candidate (NOT launched):**
-  - `C:\Users\white\Portfolio-QA\PageMaster-Bundle-Hardened-20261225\bin\pagemaster-bundle-hardened.exe` (`24,671,744` B) — SHA-256 **`1070A8BAF7262F72AD117276FB197D0436C7EB943DD39F55AD52027D27C32BB8`** (`index-CUDH02cI.js = True`, `index-15SnSRwL.css = True`).
+  - `%USERPROFILE%\Portfolio-QA\PageMaster-Bundle-Hardened-20261225\bin\pagemaster-bundle-hardened.exe` (`24,671,744` B) — SHA-256 **`1070A8BAF7262F72AD117276FB197D0436C7EB943DD39F55AD52027D27C32BB8`** (`index-CUDH02cI.js = True`, `index-15SnSRwL.css = True`).
   - Pure no-bypass launcher: `Launch-PageMaster-Bundle-Hardened.cmd` (`1,662` B, SHA-256 `C41DC0706790D3B38312E62C337AD904FB0C1BC189249505374F5BD48125DB61`, `CERTUTIL_MATCH=True`, pins `1070A8BA...` via `certutil`, `tasklist` duplicate guard, zero `-ExecutionPolicy Bypass`, zero `-ResetProfile`).
 - **All 7 prior executables untouched:** `10B1`, `8CCD`, `FE8C`, `22E6`, `30CD`, `BEEC`, and `102213` (`102213667ABFF00AB22DCFA57DBBF75D5C53B947EC5F6C1575610492A18A945B`).
 - **`BEEC` profile untouched:** `pagemaster.db` `4,096` B (`2026-12-25T01:02:41.3766346-05:00`), `-wal` `53,592` B, `-shm` `32,768` B.
@@ -116,7 +120,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 - `src/lib/types.ts`, `src/lib/api.ts`, `src/lib/api.test.ts` — Added `PlainManuscriptSplitMode`, `BundlePageSummary`, `BundleInspectionReport`, and 3 API wrappers + unit assertions.
 - `src/lib/components/ContentBundleModal.svelte`, `src/lib/components/ContentBundleModal.test.ts`, `src/lib/components/Shelf.svelte`, `src/lib/components/ShelfShowcase.test.ts`, `src/app.css` — Added accessible read-only preview/confirmation modal (genuine `<img>` decoded thumbnails, rights/license notice, validation/duplicate blockers, explicit confirmation checkbox bound to `bundle_sha256`, discard on close/Esc, single-column under `40rem`).
 
-### Standalone Raw Receipts (`C:\Users\white\Portfolio-QA\PageMaster-Bundle-Import-20261225\receipts\`)
+### Standalone Raw Receipts (`%USERPROFILE%\Portfolio-QA\PageMaster-Bundle-Import-20261225\receipts\`)
 - `01-fail-first-rust.log` (`4,056` B, SHA-256 `B4963117A87CE9600EA3049471F295EADC8994016942A129AAAFF7B6A7F81F2A`) — Red fail-first: `0 passed; 1 failed` (`EXIT_CODE=101`).
 - `02-targeted-rust-pass.log` (`2,433` B, SHA-256 `3706B9BBC5A02CD89B0DDA0AD620375309A83705CD819F5F79262532A2838DB4`) — **`10 passed, 0 failed`** (`RUST_EXIT_CODE=0`), incl. real `PG14838` Peter Rabbit source-byte + thumbnail + atomic commit check.
 - `03-targeted-frontend-pass.log` (`971` B, SHA-256 `6493FDABA3D0151F6276A684C387A83641F0BE8856A035C34EAF045C953B3C54`) — Vitest **`22 passed (22)`** + `svelte-check` **`0 errors, 0 warnings`** (`FE_EXIT_CODE=0`).
@@ -125,7 +129,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 
 ### Staged Candidate & Integrity Verification
 - **NEW Candidate (NOT launched):**
-  - `C:\Users\white\Portfolio-QA\PageMaster-Bundle-Import-20261225\bin\pagemaster-bundle-import.exe` (`24,615,424` B) — SHA-256 **`102213667ABFF00AB22DCFA57DBBF75D5C53B947EC5F6C1575610492A18A945B`**
+  - `%USERPROFILE%\Portfolio-QA\PageMaster-Bundle-Import-20261225\bin\pagemaster-bundle-import.exe` (`24,615,424` B) — SHA-256 **`102213667ABFF00AB22DCFA57DBBF75D5C53B947EC5F6C1575610492A18A945B`**
   - Embedded `dist/` verified: `index-kuPOv3NL.js = True`, `index-15SnSRwL.css = True`.
   - Pure no-bypass launcher: `Launch-PageMaster-Bundle-Import.cmd` (`1,652` B, SHA-256 `CE09AC1B4AC082DD8547FEDF231E438BDEAE59AF5173EB743BDE6FFEF93CCBD9`, `CERTUTIL_MATCH=True`, pins `10221366...` via `certutil`, `tasklist` duplicate guard, zero `-ExecutionPolicy Bypass`, zero `-ResetProfile`).
 - **All 6 prior executables untouched:** `10B1`, `8CCD`, `FE8C`, `22E6`, `30CD`, `BEEC` (`BEEC4DEA71FE2D0CD05546B0A31962297FEAF4678A53812B7C357DE60B2EDCB8`).
@@ -165,11 +169,11 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 - **P1 Canonical Path Fail-Closed & Sibling Checks (`src-tauri/src/lib.rs`):**
   - Changed `canonical_deepest_existing` to `Result<PathBuf, String>` (fails closed on missing root or `canonicalize` error).
   - Both `validate_strict_review_dir` and `resolve_runtime_layout` fail closed on canonical protected-path checks and enforce pairwise canonical non-overlap across all 6 isolated directories before and after `create_dir_all`.
-- **P1 Pure No-Bypass Launcher (`C:\Users\white\Portfolio-QA\PageMaster-Review-Gate-20261225\Launch-PageMaster-Review-Gate.cmd`):**
+- **P1 Pure No-Bypass Launcher (`%USERPROFILE%\Portfolio-QA\PageMaster-Review-Gate-20261225\Launch-PageMaster-Review-Gate.cmd`):**
   - Zero `-ExecutionPolicy Bypass`, zero PowerShell policy change, zero `-ResetProfile` / recursive delete.
   - Pins exact `pagemaster-review-gate.exe` SHA-256 via native `certutil -hashfile` (exit 4 on mismatch) and guards duplicate process via native `tasklist` (exit 3 if already running).
 
-### Standalone Raw Receipts (`C:\Users\white\Portfolio-QA\PageMaster-Review-Gate-20261225\receipts\`)
+### Standalone Raw Receipts (`%USERPROFILE%\Portfolio-QA\PageMaster-Review-Gate-20261225\receipts\`)
 - `01-fail-first-rust.log` (`4,971` B, SHA-256 `B1416BD51B9F365C0922785B31779509D4D874418D27E1131711466FA9294F1C`) — red fail-first proof (`EXIT_CODE=101`, `0 passed; 2 failed`).
 - `02-targeted-rust-pass.log` (`5,328` B, SHA-256 `C69FF6C70AC10F3B912412C2A5D51F3619DB4A78B7F3F60C93DBA543E9C54D15`) — **`18 passed, 0 failed`** (`RUST_EXIT_CODE=0`).
 - `02b-audio-studio-config-pass.log` (`3,758` B, SHA-256 `195538B4D99633D925E3ECF0B27E56E5244116C3A1A12A627E4488B4452AE208`) — **`5 passed, 0 failed`** (`RUST2_EXIT_CODE=0`).
@@ -179,10 +183,10 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 
 ### Staged Review-Gate Candidate & Integrity Verification
 - **NEW Candidate (NOT launched):**
-  - `C:\Users\white\Portfolio-QA\PageMaster-Review-Gate-20261225\bin\pagemaster-review-gate.exe` (`24,161,792` B)
+  - `%USERPROFILE%\Portfolio-QA\PageMaster-Review-Gate-20261225\bin\pagemaster-review-gate.exe` (`24,161,792` B)
   - SHA-256: **`BEEC4DEA71FE2D0CD05546B0A31962297FEAF4678A53812B7C357DE60B2EDCB8`**
   - Embedded `dist/` verified: `index-CM2-107T.js = True`, `index-CSQXswqU.css = True`.
-  - Pure no-bypass launcher: `C:\Users\white\Portfolio-QA\PageMaster-Review-Gate-20261225\Launch-PageMaster-Review-Gate.cmd` (`1,642` B, SHA-256 `F54261DB2857497CA324291DFD16B990E43E4C2CA2C5B9740042733082A35183`, `CERTUTIL_MATCH=True`).
+  - Pure no-bypass launcher: `%USERPROFILE%\Portfolio-QA\PageMaster-Review-Gate-20261225\Launch-PageMaster-Review-Gate.cmd` (`1,642` B, SHA-256 `F54261DB2857497CA324291DFD16B990E43E4C2CA2C5B9740042733082A35183`, `CERTUTIL_MATCH=True`).
 - **All 5 prior executables untouched:**
   - `stable-10B1` (`14,311,424` B): `10B11A4C8E0D56081A8276D914365766199599EF9B1069F8B8415D67829E8329`
   - `preiso-8CCD` (`22,523,904` B): `8CCD811423DEDB745ABA5FB49991389B10900EF4EFAB55001BDD233B3046C6B8`
@@ -226,7 +230,7 @@ License: Dual-licensed **`MIT OR Apache-2.0`** (`LICENSE-MIT`, `LICENSE-APACHE`;
 
 ### Staged Unified Candidate & Preserved Baselines (Verified 2026-12-25)
 - **NEW Unified Review Candidate (NOT launched):**
-  - Binary: `C:\Users\white\Portfolio-QA\PageMaster-Unified-Review-20261225\bin\pagemaster-unified-review.exe` (`24,147,968` B, LWT `2026-12-25T00:10:29.7997875-05:00`)
+  - Binary: `%USERPROFILE%\Portfolio-QA\PageMaster-Unified-Review-20261225\bin\pagemaster-unified-review.exe` (`24,147,968` B, LWT `2026-12-25T00:10:29.7997875-05:00`)
   - SHA-256: **`30CD659EE721A80088D281420EADEE3418677B3CECF4D915A523CBA206E3AD7A`**
   - Embedded `dist/` confirmed inside binary: `index-DL18pegw.js` = `True`, `index-CSQXswqU.css` = `True`.
   - No-reset launchers (zero `-ResetProfile` / zero recursive delete):
@@ -364,7 +368,7 @@ Distinguishes `7fd9dab` 2.0-C evidence (`.qa/v20c_lib.png`, `.qa/v20c_shelf3d.pn
   4. `cargo test --manifest-path src-tauri/Cargo.toml --offline --locked --lib -j 2 -- apply_manuscript_pages_is_atomic_on_error_and_blocks_sample rejects_overflowing_story_dedication_or_credits_instead_of_truncating`: **exit 0, 2/2 passed (`0.11s`)** → **45/45 total unique Rust `--lib` unit tests green**.
   5. `cargo build --manifest-path src-tauri/Cargo.toml --offline --locked --bin pagemaster -j 2` (default `custom-protocol` feature active, reusing debug deps): **exit 0 (`1m 07s`)**, 1 minor `dead_code` warning on test-only helper `export_pdf::build_pdf` (`src/export_pdf.rs:897`).
 - **Artifacts & Untouched Baseline Proof:**
-  - **NEW isolated review executable:** `C:\Users\white\BraveBookMaker\src-tauri\target\debug\pagemaster.exe`
+  - **NEW isolated review executable:** `%USERPROFILE%\BraveBookMaker\src-tauri\target\debug\pagemaster.exe`
     - Size: `22,523,904` B · LastWriteTime: `2026-12-24T20:36:13.2751851-05:00`
     - SHA-256: **`8CCD811423DEDB745ABA5FB49991389B10900EF4EFAB55001BDD233B3046C6B8`**
     - Embedded production `dist/` verified statically inside binary: `index-C6ldJB2G.js` = `True`, `index-CGuBvWDu.css` = `True`.
@@ -395,7 +399,7 @@ Distinguishes `7fd9dab` 2.0-C evidence (`.qa/v20c_lib.png`, `.qa/v20c_shelf3d.pn
 
 ### Safe Live-Review Isolation Gate, Targeted Build & Live Launch (2026-12-24, `20:41–20:51 -0500`)
 
-- **Skills loaded & applied:** `ponytail` (`C:\Users\white\.agents\skills\ponytail\SKILL.md`, `full`) and `team` (`C:\Users\white\.gemini\config\skills\team\SKILL.md`). Antigravity remained sole app-code writer; zero duplicate writers, zero new dependencies, zero repeated unchanged `45` Rust / `32` frontend suites.
+- **Skills loaded & applied:** `ponytail` (`%USERPROFILE%\.agents\skills\ponytail\SKILL.md`, `full`) and `team` (`%USERPROFILE%\.gemini\config\skills\team\SKILL.md`). Antigravity remained sole app-code writer; zero duplicate writers, zero new dependencies, zero repeated unchanged `45` Rust / `32` frontend suites.
 - **Exact source changes for fail-closed review isolation (only 2 files touched):**
   - `src-tauri/src/lib.rs`:
     - Added opt-in `PAGEMASTER_DATA_DIR` and `PAGEMASTER_WEBVIEW2_DIR` resolved at startup **before** `tauri::Builder::default()...run(context)`.
@@ -412,33 +416,33 @@ Distinguishes `7fd9dab` 2.0-C evidence (`.qa/v20c_lib.png`, `.qa/v20c_shelf3d.pn
 - **Single custom-protocol candidate build & artifact hashes:**
   - Command: `cargo build --manifest-path src-tauri/Cargo.toml --offline --locked --bin pagemaster -j 2` → **exit 0 (`42.38s`)**.
   - **Preserved stable release baseline (untouched, original path):**
-    `C:\Users\white\BraveBookMaker\src-tauri\target\release\pagemaster.exe` (`14,311,424` B)
+    `%USERPROFILE%\BraveBookMaker\src-tauri\target\release\pagemaster.exe` (`14,311,424` B)
     SHA-256: **`10B11A4C8E0D56081A8276D914365766199599EF9B1069F8B8415D67829E8329`** (`MATCH=True`)
   - **Preserved pre-isolation debug candidate (archived before rebuild):**
-    `C:\Users\white\Portfolio-QA\PageMaster-Candidate-PreIsolation-20261224\pagemaster-8ccd8114.exe` (`22,523,904` B)
+    `%USERPROFILE%\Portfolio-QA\PageMaster-Candidate-PreIsolation-20261224\pagemaster-8ccd8114.exe` (`22,523,904` B)
     SHA-256: **`8CCD811423DEDB745ABA5FB49991389B10900EF4EFAB55001BDD233B3046C6B8`** (`MATCH=True`)
   - **NEW isolated review candidate executable:**
-    `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\bin\pagemaster-review.exe` (copied from `src-tauri\target\debug\pagemaster.exe`, `22,577,664` B, LWT `2026-12-24T20:49:45.5869590-05:00`)
+    `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\bin\pagemaster-review.exe` (copied from `src-tauri\target\debug\pagemaster.exe`, `22,577,664` B, LWT `2026-12-24T20:49:45.5869590-05:00`)
     SHA-256: **`FE8C7DE4A63B01226B5B622D91956F960146B4612A918BE38F6CE6CD93E7DF83`**
     Embedded unchanged `dist/` verified inside binary: `index-C6ldJB2G.js` = `True`, `index-CGuBvWDu.css` = `True`.
   - **Safe isolated review launchers:**
-    - `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\Launch-PageMaster-Review.ps1`
+    - `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\Launch-PageMaster-Review.ps1`
       SHA-256: **`C413CFAE68D7EB06C91841546FE4B339478B743B2ACE7C222E199230D3067099`**
-    - `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\Launch-PageMaster-Review.cmd`
+    - `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\Launch-PageMaster-Review.cmd`
       SHA-256: **`2150D01AB6092CCD623DFAE9F0DA4C99C11648663FA9E878E8ADD4F06F30333B`**
 - **Live isolated launch & fail-closed runtime proof (currently open and visible for Muse Desktop):**
   - Binary fail-closed smoke (`PAGEMASTER_DATA_DIR="   "`): exited immediately with **`FAIL_CLOSED_EXIT=2`** (`Pagemaster startup aborted (fail-closed review profile): PAGEMASTER_DATA_DIR must not be empty when set.`), zero window/DB touch.
   - Launched via `Launch-PageMaster-Review.ps1 -ResetProfile`:
     - **`LIVE_PID=25948`**, `HasExited=False`, `Responding=True`, **`MainWindowTitle="Pagemaster (Isolated Review)"`** (left open & visible on screen).
-    - Isolated SQLite DB created: `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\profile\app-data\pagemaster.db` (`ISO_DB_EXISTS=True`).
-    - Isolated WebView2 User Data Folder created: `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\webview2\EBWebView` (`ISO_WEBVIEW2_EXISTS=True`).
-    - Staged synthetic non-story fixtures in `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\profile\files\`: `synthetic-manuscript-4pages.txt`, `synthetic-overflow-block.txt`, `synthetic-cover-1600x1600.png`, `synthetic-hi-300dpi-2400x2400.png`, `synthetic-lowdpi-600x600.png`, `synthetic-wide-crop-3000x900.png`.
+    - Isolated SQLite DB created: `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\profile\app-data\pagemaster.db` (`ISO_DB_EXISTS=True`).
+    - Isolated WebView2 User Data Folder created: `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\webview2\EBWebView` (`ISO_WEBVIEW2_EXISTS=True`).
+    - Staged synthetic non-story fixtures in `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\profile\files\`: `synthetic-manuscript-4pages.txt`, `synthetic-overflow-block.txt`, `synthetic-cover-1600x1600.png`, `synthetic-hi-300dpi-2400x2400.png`, `synthetic-lowdpi-600x600.png`, `synthetic-wide-crop-3000x900.png`.
     - **Owner real DB 100% untouched (`%APPDATA%\com.pagemaster.studio\pagemaster.db`):** `40,960` B, LWT `2026-12-24T19:03:27.6891145-05:00`; `-wal` `8,272` B, LWT `2026-12-24T19:09:02.3038517-05:00` (identical before & after).
   - **Measured disk remaining:** `C:` = **`21,470,265,344` B (`20.00 GiB`)** (well above `6 GiB` floor).
 
 ### Live Human / Muse Desktop Computer Use Acceptance Handoff (Pending Visual Verification — NOT Beta-Complete Yet)
 
-- **Launch rule (MANDATORY):** Attach to the already-visible window **`Pagemaster (Isolated Review)` (`PID 25948`)**. For restart persistence checks, close the window normally and relaunch **ONLY** via `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\Launch-PageMaster-Review.cmd` (without `-ResetProfile` so saved books/notes persist across restart). **Never** launch `src-tauri\target\release\pagemaster.exe` or `pagemaster-review.exe` without the launcher, and **never** browse outside `C:\Users\white\Portfolio-QA\PageMaster-Live-Review-20261224\profile\files\`.
+- **Launch rule (MANDATORY):** Attach to the already-visible window **`Pagemaster (Isolated Review)` (`PID 25948`)**. For restart persistence checks, close the window normally and relaunch **ONLY** via `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\Launch-PageMaster-Review.cmd` (without `-ResetProfile` so saved books/notes persist across restart). **Never** launch `src-tauri\target\release\pagemaster.exe` or `pagemaster-review.exe` without the launcher, and **never** browse outside `%USERPROFILE%\Portfolio-QA\PageMaster-Live-Review-20261224\profile\files\`.
 - **10-Step Live Walkthrough Checklist for Muse Desktop:**
   1. **Library & Resize / Accessibility Baseline (`1100×620` & resized):** Confirm titlebar reads `Pagemaster (Isolated Review)`, `Your Library` has **no** stuck blue focus ring on load, `Tab` produces clear `:focus-visible` outlines, and seeded fictional sample opens read-only.
   2. **Create New Book:** Click `+ New Book`; enter synthetic non-story title `"Synthetic Layout Harness"`, author `"QA Fixture"`, age band `"7-9"` (renders `"Ages 7-9"`), trim `"Square 8×8 in"`, `4` pages → create.

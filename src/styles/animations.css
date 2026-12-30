@@ -47,15 +47,15 @@
     }
   }
 
-  @keyframes pm-page-turn-fade {
-    from {
-      opacity: 0.72;
-      transform: translateY(3px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
+  /* The two names intentionally alternate on each real page/spread turn.
+     No duplicate old page or DOM remount is needed; geometry stays fixed. */
+  @keyframes pm-page-turn-a {
+    from { opacity: 0.94; transform: perspective(1200px) translateX(var(--page-turn-x)) rotateY(var(--page-turn-angle)); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes pm-page-turn-b {
+    from { opacity: 0.94; transform: perspective(1200px) translateX(var(--page-turn-x)) rotateY(var(--page-turn-angle)); }
+    to { opacity: 1; transform: none; }
   }
 
   @keyframes pm-focus-pill-fade {
@@ -111,12 +111,24 @@
     }
   }
 
-  /* Reader page-turn subtle transition */
-  .app-shell:not(.reduce-motion) .quiet-open-book,
-  .app-shell:not(.reduce-motion) .quiet-reader-shell .reader-cover,
-  .quiet-open-book:not(.reduce-motion),
-  .quiet-reader-shell:not(.reduce-motion) .reader-cover:not(.reduce-motion) {
-    animation: pm-page-turn-fade 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* Direction-aware incoming spread motion; the real page remains the only view. */
+  .quiet-open-book[data-turn-direction="forward"],
+  .reader-cover[data-turn-direction="forward"] {
+    --page-turn-x: 8px;
+    --page-turn-angle: -4deg;
+  }
+  .quiet-open-book[data-turn-direction="backward"],
+  .reader-cover[data-turn-direction="backward"] {
+    --page-turn-x: -8px;
+    --page-turn-angle: 4deg;
+  }
+  .quiet-open-book[data-page-turn="a"],
+  .reader-cover[data-page-turn="a"] {
+    animation: pm-page-turn-a 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .quiet-open-book[data-page-turn="b"],
+  .reader-cover[data-page-turn="b"] {
+    animation: pm-page-turn-b 0.26s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* Focus-controls pill fade */

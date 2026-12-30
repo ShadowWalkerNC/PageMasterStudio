@@ -1,11 +1,12 @@
 import { isKidsAgeBand } from "./readerSettings";
-import type { Book } from "./types";
+import { ageBandLabel, type Book } from "./types";
 
 export type ShelfGroupId =
   | "faith-family"
   | "picture"
   | "middle"
-  | "older"
+  | "young-adult"
+  | "adult"
   | "other"
   | "sample";
 
@@ -31,7 +32,8 @@ export function groupBooksIntoShelves(books: Book[]): ShelfGroup[] {
     "faith-family": [],
     picture: [],
     middle: [],
-    older: [],
+    "young-adult": [],
+    adult: [],
     other: [],
     sample: [],
   };
@@ -50,11 +52,18 @@ export function groupBooksIntoShelves(books: Book[]): ShelfGroup[] {
       buckets.picture.push(book);
     } else if (band === "8-12" || band === "10-13") {
       buckets.middle.push(book);
-    } else if (band === "14-18" || band === "Adult" || band === "College") {
-      buckets.older.push(book);
+    } else if (band === "14-18") {
+      buckets["young-adult"].push(book);
+    } else if (band === "Adult" || band === "College") {
+      buckets.adult.push(book);
     } else {
       buckets.other.push(book);
     }
+  }
+
+  function exactAudienceLabel(label: string, group: Book[]): string {
+    const exact = [...new Set(group.map(book => ageBandLabel(book.age_band)))];
+    return exact.length === 1 ? `${label} (${exact[0]})` : label;
   }
 
   const ordered: ShelfGroup[] = [
@@ -66,21 +75,27 @@ export function groupBooksIntoShelves(books: Book[]): ShelfGroup[] {
     },
     {
       id: "picture",
-      label: "Picture Books (Ages 0–9)",
+      label: exactAudienceLabel("Picture Books", buckets.picture),
       isSampleShelf: false,
       books: buckets.picture,
     },
     {
       id: "middle",
-      label: "Middle Grade & Classics (Ages 8–13)",
+      label: exactAudienceLabel("Middle Grade & Classics", buckets.middle),
       isSampleShelf: false,
       books: buckets.middle,
     },
     {
-      id: "older",
-      label: "Teen & Adult",
+      id: "young-adult",
+      label: "Young Adult (Ages 14–18)",
       isSampleShelf: false,
-      books: buckets.older,
+      books: buckets["young-adult"],
+    },
+    {
+      id: "adult",
+      label: "Adult & College",
+      isSampleShelf: false,
+      books: buckets.adult,
     },
     {
       id: "other",

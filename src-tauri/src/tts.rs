@@ -38,6 +38,15 @@ pub const PINNED_MODEL_FP32_SHA256: &str =
     "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a";
 pub const PINNED_MODEL_INT8_SHA256: &str =
     "6e742170d309016e5891a994e1ce1559c702A2CCD0075E67EF7157974F6406CB";
+/// Official model-files-v1.1 release digest (new CPU INT8 export).
+pub const PINNED_MODEL_INT8_V11_SHA256: &str =
+    "ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9c";
+
+#[cfg(any(windows, test))]
+fn is_pinned_int8_model_digest(actual: &str) -> bool {
+    actual.eq_ignore_ascii_case(PINNED_MODEL_INT8_SHA256)
+        || actual.eq_ignore_ascii_case(PINNED_MODEL_INT8_V11_SHA256)
+}
 
 /// Canonical owner-approved English voices (Heart, Sarah, Michael).
 const APPROVED_KOKORO_VOICES: [(&str, &str, &str, &str); 3] = [
@@ -262,7 +271,17 @@ fn kokoro_runtime_from_dir(dir: &Path) -> Result<KokoroRuntime, String> {
         );
     };
 
-    verify_pinned_file_sha256(&model_path, expected_model_sha, "model weights")?;
+    if expected_model_sha == PINNED_MODEL_INT8_SHA256 {
+        let actual = sha256_hex_file_cached(&model_path)?;
+        if !is_pinned_int8_model_digest(&actual) {
+            return Err(format!(
+                "Local Kokoro model weights failed SHA-256 verification ({}). Refusing unverified weights.",
+                model_path.display()
+            ));
+        }
+    } else {
+        verify_pinned_file_sha256(&model_path, expected_model_sha, "model weights")?;
+    }
     verify_pinned_file_sha256(&voices_path, PINNED_VOICES_SHA256, "voices-v1.0.bin")?;
 
     Ok(KokoroRuntime {
@@ -285,6 +304,46 @@ fn resolve_kokoro_runtime() -> Result<KokoroRuntime, String> {
         ));
     };
     kokoro_runtime_from_dir(&dir).map_err(|e| unavailable_message(&e))
+}
+
+// Cache identity is obtained from the same pinned runtime that synthesizes audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ValidatedCacheIdentity {
+    pub model_sha256: String,
+    pub runtime_sha256: String,
+    pub supports_duration_outputs: bool,
+}
+#[cfg(windows)]
+fn cache_identity(rt: &KokoroRuntime) -> Result<ValidatedCacheIdentity, String> {
+    Ok(ValidatedCacheIdentity {
+        model_sha256: sha256_hex_file_cached(&rt.model_path)?,
+        runtime_sha256: sha256_hex_bytes(format!("{}\n{}", PINNED_VOICES_SHA256, KOKORO_RUNNER_SCRIPT).as_bytes()),
+        supports_duration_outputs: rt.supports_duration_outputs,
+    })
+}
+#[cfg(windows)]
+pub(crate) fn validated_cache_identity() -> Result<ValidatedCacheIdentity, String> {
+    cache_identity(&resolve_kokoro_runtime()?)
+}
+#[cfg(not(windows))]
+pub(crate) fn validated_cache_identity() -> Result<ValidatedCacheIdentity, String> {
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
+}
+#[cfg(windows)]
+pub(crate) fn synthesize_exact_cache_identity(raw_text: &str, voice: &str, rate: i32,
+    out_path: &Path, scratch: &Path, expected: &ValidatedCacheIdentity) -> Result<Option<String>, String> {
+    let rt = resolve_kokoro_runtime()?;
+    if &cache_identity(&rt)? != expected { return Err("Narration runtime changed before synthesis.".into()); }
+    let runner = write_temp_runner(Some(scratch))?;
+    let result = synthesize_kokoro_with_runtime(&rt, &runner, raw_text, Some(voice), rate, out_path, Some(scratch));
+    let _ = fs::remove_file(&runner);
+    if &validated_cache_identity()? != expected { return Err("Narration runtime changed during synthesis.".into()); }
+    result
+}
+#[cfg(not(windows))]
+pub(crate) fn synthesize_exact_cache_identity(_raw: &str, _voice: &str, _rate: i32,
+    _out: &Path, _scratch: &Path, _expected: &ValidatedCacheIdentity) -> Result<Option<String>, String> {
+    Err(unavailable_message("local Kokoro runner currently targets Windows"))
 }
 
 #[cfg(windows)]
@@ -441,6 +500,79 @@ pub fn validate_exact_timings_json(
     Some(trimmed.to_string())
 }
 
+/// Validate the exact 24kHz mono PCM16 WAV emitted by the local runner.
+fn pcm16_frame_count(wav: &[u8]) -> Option<u64> {
+    fn le16(w: &[u8], at: usize) -> Option<u16> {
+        Some(u16::from_le_bytes(w.get(at..at+2)?.try_into().ok()?))
+    }
+    fn le32(w: &[u8], at: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(w.get(at..at+4)?.try_into().ok()?))
+    }
+    if wav.len() < 46 || wav.len() as u64 > crate::db::MAX_AUDIO_BYTES
+        || wav.get(0..4)? != b"RIFF" || wav.get(8..16)? != b"WAVEfmt "
+        || wav.get(36..40)? != b"data" || le32(wav,4)? as usize != wav.len()-8
+        || le32(wav,16)? != 16 || le16(wav,20)? != 1 || le16(wav,22)? != 1
+        || le32(wav,24)? != 24_000 || le32(wav,28)? != 48_000
+        || le16(wav,32)? != 2 || le16(wav,34)? != 16
+    { return None; }
+    let bytes = le32(wav,40)? as usize;
+    if bytes != wav.len()-44 || bytes % 2 != 0 { return None; }
+    Some((bytes / 2) as u64)
+}
+
+/// The timing is not word alignment: each phrase was synthesized separately and
+/// its exact non-overlapping PCM frames are joined into the playable recording.
+pub fn validate_measured_segment_timings_json(
+    raw_json: &str, spoken_text: &str, wav_bytes: &[u8], voice_id: &str,
+) -> Option<String> {
+    let raw=raw_json.trim();
+    if raw.is_empty() || raw.len()>MAX_TIMINGS_JSON_BYTES { return None; }
+    let v:serde_json::Value=serde_json::from_str(raw).ok()?;
+    let o=v.as_object()?;
+    let voice=voice_id.strip_prefix(KOKORO_VOICE_PREFIX).unwrap_or(voice_id);
+    if !APPROVED_KOKORO_VOICES.iter().any(|(v,_,_,_)| *v==voice) { return None; }
+    if o.get("version")?.as_u64()?!=1 || o.get("mode")?.as_str()? != "measured-segments"
+        || o.get("voice")?.as_str()? != voice || o.get("sampleRate")?.as_u64()?!=24_000
+        || o.get("timingSource")?.as_str()? != "separate local Kokoro phrases concatenated at measured PCM frame boundaries"
+        || o.get("textSha256")?.as_str()? != sha256_hex_bytes(spoken_text.as_bytes())
+        || o.get("audioSha256")?.as_str()? != sha256_hex_bytes(wav_bytes)
+    { return None; }
+    let frames=pcm16_frame_count(wav_bytes)?;
+    let duration_ms=o.get("durationMs")?.as_u64()?;
+    if duration_ms==0 || duration_ms.abs_diff((frames+12)/24)>1 { return None; }
+    let segments=o.get("segments")?.as_array()?;
+    if !(2..=96).contains(&segments.len()) { return None; }
+    let mut previous_source=0usize;
+    let mut previous_sample=0u64;
+    for (i,segment) in segments.iter().enumerate() {
+        let c=segment.as_object()?;
+        if c.get("i")?.as_u64()? != i as u64 { return None; }
+        let ss=usize::try_from(c.get("sourceStart")?.as_u64()?).ok()?;
+        let ee=usize::try_from(c.get("sourceEnd")?.as_u64()?).ok()?;
+        let start=c.get("startSample")?.as_u64()?;
+        let end=c.get("endSample")?.as_u64()?;
+        if ss<previous_source || ee<=ss || ee>spoken_text.len()
+            || !spoken_text.is_char_boundary(ss) || !spoken_text.is_char_boundary(ee)
+            || start!=previous_sample || end<=start || end>frames
+        {return None;}
+        let source=spoken_text.get(ss..ee)?;
+        if source.trim()!=source || source!=c.get("text")?.as_str()?
+            || !spoken_text.get(previous_source..ss)?.chars().all(char::is_whitespace)
+        {return None;}
+        previous_source=ee;
+        previous_sample=end;
+    }
+    if previous_sample!=frames || !spoken_text.get(previous_source..)?.chars().all(char::is_whitespace) {return None;}
+    Some(raw.to_string())
+}
+
+/// Existing exact timings remain separate. Unavailable/guessed formats are never admitted.
+pub fn validate_narration_timings_json(raw:&str, spoken_text:&str, wav:&[u8], voice:&str)->Option<String>{
+    let voice=voice.strip_prefix(KOKORO_VOICE_PREFIX).unwrap_or(voice);
+    validate_exact_timings_json(raw,spoken_text,wav,voice)
+        .or_else(||validate_measured_segment_timings_json(raw,spoken_text,wav,voice))
+}
+
 #[cfg(windows)]
 fn read_validated_exact_timings(
     path: &Path,
@@ -486,6 +618,7 @@ fn synthesize_kokoro_with_runtime(
         .env("PAGEMASTER_TTS_TIMINGS_FILE", &timings_file)
         .env("PAGEMASTER_TTS_VOICE", voice_id)
         .env("PAGEMASTER_TTS_SPEED", format!("{speed:.2}"))
+        .env("PAGEMASTER_TTS_SEGMENT_MODE", if runtime.supports_duration_outputs {"0"} else {"1"})
         .output();
     let _ = fs::remove_file(&text_file);
 
@@ -507,7 +640,8 @@ fn synthesize_kokoro_with_runtime(
     let timings_json = if runtime.supports_duration_outputs {
         read_validated_exact_timings(&timings_file, &spoken, &wav_bytes, voice_id)
     } else {
-        None
+        fs::read_to_string(&timings_file).ok().and_then(|raw|
+            validate_measured_segment_timings_json(&raw, &spoken, &wav_bytes, voice_id))
     };
     let _ = fs::remove_file(&timings_file);
     Ok(timings_json)
@@ -681,6 +815,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn int8_model_accepts_only_two_exact_pinned_releases() {
+        assert!(is_pinned_int8_model_digest(PINNED_MODEL_INT8_SHA256));
+        assert!(is_pinned_int8_model_digest(PINNED_MODEL_INT8_V11_SHA256));
+        assert!(is_pinned_int8_model_digest(
+            &PINNED_MODEL_INT8_V11_SHA256.to_ascii_uppercase()
+        ));
+        assert!(!is_pinned_int8_model_digest(PINNED_MODEL_FP32_SHA256));
+        assert!(!is_pinned_int8_model_digest(""));
+        assert!(!is_pinned_int8_model_digest(
+            "ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9d"
+        ));
+    }
+
+    #[test]
     fn story_to_spoken_text_strips_markdown() {
         let raw = "# Night Sky\n\nThe **velvet** owl *flew* home.\n\nSweet dreams!";
         assert_eq!(
@@ -816,6 +964,38 @@ mod tests {
         fs::write(dir.path().join("voices-v1.0.bin"), b"tampered-voices").unwrap();
         let err = kokoro_runtime_from_dir(dir.path()).expect_err("must reject tampered hash");
         assert!(err.contains("SHA-256 verification"));
+    }
+
+    #[test]
+    fn measured_segments_validate_exact_wav_and_complete_utf8_source() {
+        let text="Café.\n\nMoon!";
+        let frames=7_200u32;
+        let data_bytes=frames*2;
+        let mut wav=Vec::new();
+        wav.extend_from_slice(b"RIFF");wav.extend_from_slice(&(36+data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&24_000u32.to_le_bytes());wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(44+data_bytes as usize,1);
+        let json=serde_json::json!({
+          "version":1,"mode":"measured-segments","sampleRate":24000,"durationMs":300,
+          "voice":"af_heart","textSha256":sha256_hex_bytes(text.as_bytes()),"audioSha256":sha256_hex_bytes(&wav),
+          "timingSource":"separate local Kokoro phrases concatenated at measured PCM frame boundaries",
+          "segments":[
+            {"i":0,"text":"Café.","sourceStart":0,"sourceEnd":6,"startSample":0,"endSample":2400},
+            {"i":1,"text":"Moon!","sourceStart":8,"sourceEnd":13,"startSample":2400,"endSample":7200}
+          ]});
+        assert!(validate_narration_timings_json(&json.to_string(),text,&wav,"kokoro:af_heart").is_some());
+        assert!(validate_exact_timings_json(&json.to_string(),text,&wav,"af_heart").is_none());
+        let mut bad=json.clone();bad["segments"][1]["startSample"]=serde_json::json!(2401);
+        assert!(validate_measured_segment_timings_json(&bad.to_string(),text,&wav,"af_heart").is_none());
+        let mut bad=json.clone();bad["segments"][1]["sourceStart"]=serde_json::json!(9);
+        assert!(validate_measured_segment_timings_json(&bad.to_string(),text,&wav,"af_heart").is_none());
+        assert!(validate_measured_segment_timings_json(&json.to_string(),"Changed page.",&wav,"af_heart").is_none());
+        let n=wav.len()-1;wav[n]=2;
+        assert!(validate_measured_segment_timings_json(&json.to_string(),text,&wav,"af_heart").is_none());
     }
 
     #[cfg(windows)]

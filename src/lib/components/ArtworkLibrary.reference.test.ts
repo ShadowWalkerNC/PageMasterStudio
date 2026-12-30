@@ -163,6 +163,18 @@ describe("review scene references UI with mocked local commands",()=>{
     expect(host.textContent).toContain("Reference source");
   });
 
+  it("renders a restored attached reference using only the selected book scope when the source gallery is absent",async()=>{
+    const fallback=api.getMockImplementation()!;
+    current=board("restored",[slot(oldId,"Restored reference")]);
+    api.mockImplementation(((command:string,args:any)=>command==="thumbnail_attached_reference"
+      ? Promise.resolve("data:image/png;base64,RESTORED_FIXTURE")
+      : fallback(command,args)) as typeof invoke);
+    await launch();button("View scene references").click();await waitForText("Human manuscript fixture");
+    select("Book","book-1");
+    await vi.waitFor(()=>{flushSync();expect(host.querySelector(".reference-board img")?.getAttribute("src")).toBe("data:image/png;base64,RESTORED_FIXTURE");});
+    expect(api).toHaveBeenCalledWith("thumbnail_attached_reference",{bookId:"book-1",assetId:oldId});
+    expect(api.mock.calls.some(call=>call[0]==="save_scene_reference"||call[0]==="remove_scene_reference")).toBe(false);
+  });
   it("loads saved board on revisit and refuses mismatched foreign page target rather than showing stale references",async()=>{
     current=board("saved",[slot(id,"Reference source")]);returnForeignPage=true;
     await launch();button("View scene references").click();await waitForText("Human manuscript fixture");

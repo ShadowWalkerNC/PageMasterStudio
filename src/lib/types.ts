@@ -220,6 +220,57 @@ export interface UpdateBookInput {
   credits?: string;
 }
 
+export interface PrivateEditionArtProfileInput {
+  style_preset_id: string;
+  visual_name: string;
+  appearance: string;
+  wardrobe: string;
+  theme: string;
+}
+
+export interface CreatePrivateEditionInput {
+  master_book_id: string;
+  expected_master_revision: string;
+  edition_title: string;
+  slot_values: Record<string, string>;
+  dedication_note: string | null;
+  art_profile: PrivateEditionArtProfileInput | null;
+  affected_scene_targets: string[];
+}
+
+export interface OfflinePackReceipt {
+  source_edition_id: string;
+  archive_sha256: string;
+  archive_bytes: number;
+  claimed_access: "owner-private" | "rights-cleared";
+}
+
+export interface PrivateEditionSceneReadiness {
+  target_key: string;
+  master_target_key: string;
+  position: number | null;
+  art_status: "preserved" | "held_needs_art" | "no_media";
+  audio_status: "preserved" | "held_text_changed" | "no_media";
+  had_master_art: boolean;
+  had_master_audio: boolean;
+}
+
+export interface CreatePrivateEditionResult {
+  edition: BookWithPages;
+  master_book_id: string;
+  master_revision: string;
+  replaced_count: number;
+  slots_used: string[];
+  preserved_art_count: number;
+  held_art_count: number;
+  preserved_audio_count: number;
+  held_audio_count: number;
+  provider: string;
+  default_rights: string;
+  publication_allowed: boolean;
+  scene_readiness: PrivateEditionSceneReadiness[];
+}
+
 export interface SavePageInput {
   id: string;
   page_id: string;
@@ -430,4 +481,27 @@ export interface EpubCommitOverrides {
   author?: string | null;
   age_band?: string | null;
   trim?: string | null;
+}
+
+export type KokoroPrepareStatus = "hit" | "ready" | "cancelled" | "skipped";
+
+export interface KokoroPrepareResult {
+  status: KokoroPrepareStatus;
+  book_id: string;
+  page_id: string | null;
+  cache_key: string | null;
+  elapsed_ms: number;
+  timing_mode: string | null;
+  cache_hit: boolean;
+  reason: string | null;
+}
+
+export interface KokoroCacheStats {
+  entries: number;
+  total_bytes: number;
+  max_bytes: number;
+  hits: number;
+  misses: number;
+  evictions: number;
+  cache_dir: string;
 }

@@ -65,7 +65,7 @@
     {#if book.is_sample}
       <span class="badge">Sample</span>
     {:else if percent === 100}
-      <span class="badge badge-done">Complete</span>
+      <span class="badge badge-done" title="All text pages written; illustration, narration and publishing rights are not verified by this badge.">Text complete</span>
     {:else}
       <span class="badge badge-draft">In progress</span>
     {/if}

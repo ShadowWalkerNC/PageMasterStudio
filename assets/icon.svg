@@ -1,4 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">BB</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="PageMaster Studio">
+  <title>PageMaster Studio</title>
+  <path fill="#8C3F1D" fill-rule="nonzero" d="M3 29C3 14.641 14.641 3 29 3L99 3C113.359 3 125 14.641 125 29C125 29 125 29 125 29L125 99C125 113.359 113.359 125 99 125L29 125C14.641 125 3 113.359 3 99Z"/>
+  <path fill="#FFF8EA" fill-rule="nonzero" d="M27 27L75 27L102 54L102 102L27 102Z"/>
+  <path fill="#EBC477" fill-rule="nonzero" d="M75 27L75 54L102 54Z"/>
+  <path fill="#8C3F1D" fill-rule="nonzero" d="M40 68C40 66.343 41.343 65 43 65L80 65C81.657 65 83 66.343 83 68C83 68 83 68 83 68L83 69C83 70.657 81.657 72 80 72L43 72C41.343 72 40 70.657 40 69Z"/>
+  <path fill="#8C3F1D" fill-rule="nonzero" d="M40 84C40 82.343 41.343 81 43 81L68 81C69.657 81 71 82.343 71 84C71 84 71 84 71 84L71 85C71 86.657 69.657 88 68 88L43 88C41.343 88 40 86.657 40 85Z"/>
+  <path fill="#EBC477" fill-rule="nonzero" d="M102 18L106 27L115 31L106 35L102 44L98 35L89 31L98 27Z"/>
 </svg>

@@ -18,6 +18,7 @@ import {
 
 export type NativeAudioFormat = "wav" | "mp3" | "ogg" | "m4a" | "webm";
 export type NarrationFreshness = "none" | "current" | "stale" | "unverified";
+export type AudioLoadState = "idle" | "loading" | "ready" | "error" | "missing";
 
 export type NarrationStatus =
   | "idle-not-generated"
@@ -89,6 +90,35 @@ export function detectAudioFormat(filename: string | null): NativeAudioFormat | 
   if (dot < 0 || dot === filename.length - 1) return null;
   const ext = filename.slice(dot + 1).toLowerCase();
   return SUPPORTED_AUDIO_FORMATS.has(ext) ? (ext as NativeAudioFormat) : null;
+}
+
+/**
+ * Derive truthful UI audio load state distinguishing attached audio from loaded audio URI.
+ */
+export function deriveAudioLoadState(
+  status: NarrationStatus,
+  audioFile: string | null | undefined,
+  audioUri: string | null | undefined,
+): AudioLoadState {
+  const attached = Boolean(audioFile);
+  const loaded = Boolean(audioUri);
+  if (status === "loading") return "loading";
+  if (status === "missing-audio") return "missing";
+  if (status === "error-load-failed") return "error";
+  if (loaded) return "ready";
+  if (attached) return "loading";
+  return "idle";
+}
+
+/**
+ * Key audio loading strictly on source book + page + attached filename (never slice slotIndex).
+ */
+export function buildAudioIdentityKey(
+  bookId: string,
+  pageId: string | null | undefined,
+  audioFile: string | null | undefined,
+): string {
+  return `${bookId}::${pageId ?? ""}::${audioFile ?? ""}`;
 }
 
 function freshnessNoticeFor(freshness: NarrationFreshness): string | null {
@@ -227,6 +257,9 @@ export function createNarrationController(deps: NarrationControllerDeps) {
   async function playRecorded(): Promise<void> {
     stopSpeechInternal();
     if (!snapshot.audioUri) {
+      if (snapshot.status === "loading") {
+        return;
+      }
       emit({
         status: snapshot.audioFile ? "missing-audio" : "idle-not-generated",
         activeWordIndex: null,

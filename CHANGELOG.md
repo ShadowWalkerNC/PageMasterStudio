@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0 · Windows x64
+
+- Stabilized the page-range footer and reading progress on illustrated spreads.
+- Preserved repeated illustrations across large backup imports and exports.
+- Added a fresh-install Windows setup with a matching release manifest, notices and checksums.
+- Clearly separated offline desktop use, hosted reading and voluntary website feedback.
+
 All notable changes to **PageMaster Studio** are documented here.
 Dual-licensed under **MIT OR Apache-2.0**.
 

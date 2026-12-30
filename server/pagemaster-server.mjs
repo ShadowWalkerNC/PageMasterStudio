@@ -191,6 +191,8 @@ export function createPageMasterServer(options = {}) {
   fs.mkdirSync(libraryDir, { recursive: true });
 
   const META_PATH = path.join(libraryDir, "library-meta.json");
+  // Ephemeral, self-reported totals. No per-visitor records or event log.
+  const releaseCounts = { downloadClick: 0, installed: 0, trouble: 0 };
   const FEEDBACK_PATH = path.join(libraryDir, "private-feedback.jsonl");
   const FALLBACK_RELEASE_META_PATH = path.join(__dirname, "release-meta.json");
 
@@ -368,57 +370,59 @@ export function createPageMasterServer(options = {}) {
         ? manifest.checksumUrl.trim()
         : null;
 
-    return {
-      version,
-      platforms: {
-        windows_x64_portable:
-          fileInfo && filename && sha256
+    const isInstaller = filename === "PageMasterStudio-" + version + "-windows-x64-setup.exe";
+    const windowsPackage =
+      fileInfo && filename && sha256
+        ? {
+            available: true,
+            filename,
+            url: `/downloads/${encodeURIComponent(filename)}`,
+            sha256,
+            bytes: fileInfo.size,
+            checksumUrl: checksumInfo ? `/downloads/${encodeURIComponent(checksumFile)}` : null,
+            checksumFile: checksumInfo ? checksumFile : null,
+            requirements:
+              "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
+          }
+        : downloadUrl && filename && sha256 && metaBytes
+          ? {
+              available: true,
+              filename,
+              url: downloadUrl,
+              sha256,
+              bytes: metaBytes,
+              checksumUrl,
+              checksumFile: checksumUrl ? checksumFile : null,
+              externalUrl,
+              hostedOn: "github-releases",
+              requirements:
+                "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
+            }
+          : sha256 && filename
             ? {
-                available: true,
+                available: false,
                 filename,
-                url: `/downloads/${encodeURIComponent(filename)}`,
                 sha256,
-                bytes: fileInfo.size,
-                checksumUrl: checksumInfo ? `/downloads/${encodeURIComponent(checksumFile)}` : null,
-                checksumFile: checksumInfo ? checksumFile : null,
+                bytes: metaBytes,
+                externalUrl,
+                reason:
+                  "Verified checksum published below; binary archive is not staged on this server instance yet.",
                 requirements:
                   "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
               }
-            : downloadUrl && filename && sha256 && metaBytes
-              ? {
-                  available: true,
-                  filename,
-                  url: downloadUrl,
-                  sha256,
-                  bytes: metaBytes,
-                  checksumUrl,
-                  checksumFile: checksumUrl ? checksumFile : null,
-                  externalUrl,
-                  hostedOn: "github-releases",
-                  requirements:
-                    "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
-                }
-              : sha256 && filename
-                ? {
-                    available: false,
-                    filename,
-                    sha256,
-                    bytes: metaBytes,
-                    externalUrl,
-                    reason:
-                      "Verified checksum published below; binary archive is not staged on this server instance yet.",
-                    requirements:
-                      "Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime (preinstalled on Windows 11). Zero developer tools required.",
-                  }
-                : {
-                    available: false,
-                    reason: "No portable Windows package is staged on this server instance yet.",
-                  },
-        windows_installer: {
-          available: false,
-          reason:
-            "Graphical one-EXE Windows installer wizard is in progress; use the verified Windows x64 Portable ZIP.",
-        },
+            : {
+                available: false,
+                reason: "No Windows package is staged on this server instance yet.",
+              };
+    return {
+      version,
+      platforms: {
+        windows_x64_portable: isInstaller
+          ? { available: false, reason: "This release ships as a Windows installer." }
+          : windowsPackage,
+        windows_installer: isInstaller
+          ? { ...windowsPackage, signed: false, freshOnly: true }
+          : { available: false, reason: "No Windows installer in this release." },
         macos: {
           available: false,
           reason: "Desktop build not yet packaged; use this web reader in Safari/Chrome.",
@@ -557,6 +561,29 @@ export function createPageMasterServer(options = {}) {
         return;
       }
 
+      if (pathname === "/api/release/signal" && req.method === "POST") {
+        if (url.search || !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "") ||
+            (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) {
+          sendJson(res, 400, { error: "Expected a same-site JSON signal." });
+          return;
+        }
+        let input;
+        try {
+          input = await readJsonBody(req, 128);
+        } catch (err) {
+          sendJson(res, err.statusCode || 400, { error: "Invalid signal." });
+          return;
+        }
+        if (input?.consent !== true || Object.keys(input).length !== 2 ||
+            typeof input.event !== "string" || !Object.hasOwn(releaseCounts, input.event)) {
+          sendJson(res, 400, { error: "Choose one event and consent." });
+          return;
+        }
+        releaseCounts[input.event] += 1;
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       // Public download route for explicitly manifested release artifacts only
       if (pathname.startsWith("/downloads/")) {
         if (req.method !== "GET" && req.method !== "HEAD") {
@@ -579,11 +606,12 @@ export function createPageMasterServer(options = {}) {
           return;
         }
         const release = loadReleaseInfo();
-        const portable = release.platforms.windows_x64_portable;
+        const { windows_installer, windows_x64_portable } = release.platforms;
         const allowed = new Set();
-        if (portable.available) {
-          allowed.add(portable.filename);
-          if (portable.checksumFile) allowed.add(portable.checksumFile);
+        for (const pkg of [windows_installer, windows_x64_portable]) {
+          if (!pkg.available || !pkg.url.startsWith("/downloads/")) continue;
+          allowed.add(pkg.filename);
+          if (pkg.checksumFile) allowed.add(pkg.checksumFile);
         }
         if (!allowed.has(rawName)) {
           sendJson(res, 404, { error: "Release artifact not found." });
@@ -884,7 +912,7 @@ export function createPageMasterServer(options = {}) {
                 .filter(Boolean);
             }
           } catch {}
-          sendJson(res, 200, { feedback: items });
+          sendJson(res, 200, { feedback: items, releaseCounts });
           return;
         }
 
@@ -1184,7 +1212,8 @@ export function createPageMasterServer(options = {}) {
         sendJson(res, 405, { error: "Method not allowed." });
         return;
       }
-      const rel =
+      const policyPath = /^\/(privacy|terms|telemetry)\/?$/.exec(pathname);
+      const rel = policyPath ? policyPath[1] + ".html" :
         pathname === "/" ||
         pathname === "/app" ||
         pathname === "/app/" ||

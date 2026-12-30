@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import tempfile
+import wave
 
 APPROVED_VOICES = [
     ("af_heart", "en-US", "Female", "Kokoro · Heart (Warm Female)"),
@@ -119,6 +120,58 @@ def align_exact_words(text: str, timings, tokenizer, duration: float) -> list[di
     return out
 
 
+MAX_SEGMENTS = 96
+MAX_PCM_FRAMES = (15 * 1024 * 1024 - 44) // 2
+
+
+def source_segments(text: str) -> list[tuple[int, int, str]]:
+    """Split only at existing sentence punctuation/paragraph boundaries; preserve source spans."""
+    boundaries = [0]
+    for boundary in re.finditer(r"(?<=[.!?])(?=\s)|\n\s*\n", text):
+        boundaries.append(boundary.end())
+    boundaries.append(len(text))
+    out = []
+    for start, end in zip(boundaries, boundaries[1:]):
+        while start < end and text[start].isspace():
+            start += 1
+        while end > start and text[end - 1].isspace():
+            end -= 1
+        if start < end:
+            out.append((start, end, text[start:end]))
+    return out if 1 < len(out) <= MAX_SEGMENTS else []
+
+
+def synthesize_measured_segments(text: str, synthesize, np):
+    """Render each exact source phrase separately, concatenate actual PCM, measure frame boundaries."""
+    parts = source_segments(text)
+    if not parts:
+        return None
+    arrays = []
+    cues = []
+    cursor = 0
+    for start, end, segment in parts:
+        samples, sample_rate, _ = synthesize(segment)
+        arr = np.asarray(samples, dtype=np.float32)
+        if sample_rate != 24000 or arr.ndim != 1 or arr.size == 0 or not bool(np.all(np.isfinite(arr))):
+            raise ValueError("Invalid local Kokoro segment PCM.")
+        if not bool(np.any(np.abs(arr) > 1e-8)):
+            raise ValueError("Kokoro returned silent segment.")
+        following = cursor + int(arr.size)
+        if following > MAX_PCM_FRAMES:
+            raise ValueError("Measured segments exceed narration file size limit.")
+        cues.append({
+            "i": len(cues),
+            "sourceStart": len(text[:start].encode("utf-8")),
+            "sourceEnd": len(text[:end].encode("utf-8")),
+            "text": segment,
+            "startSample": cursor,
+            "endSample": following,
+        })
+        arrays.append(arr)
+        cursor = following
+    return np.concatenate(arrays), cues
+
+
 def _write_atomic(out_file: str, writer) -> None:
     out_dir = os.path.dirname(os.path.abspath(out_file)) or "."
     os.makedirs(out_dir, exist_ok=True)
@@ -133,6 +186,21 @@ def _write_atomic(out_file: str, writer) -> None:
         except OSError:
             pass
         raise
+
+
+def _write_pcm16_mono(path: str, samples, sample_rate: int) -> None:
+    """Encode strictly bounded format, preserving exact sample count for timing checks."""
+    import numpy as np
+
+    arr = np.asarray(samples, dtype=np.float32)
+    if sample_rate != 24000 or arr.ndim != 1 or not arr.size or not np.isfinite(arr).all():
+        raise ValueError("Invalid local Kokoro PCM format.")
+    pcm = np.rint(np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2")
+    with wave.open(path, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(sample_rate)
+        output.writeframes(pcm.tobytes())
 
 
 def main() -> int:
@@ -197,14 +265,24 @@ def main() -> int:
         print("Narration text is empty.", file=sys.stderr)
         return 2
 
+    # A verified CPU-only runtime must never use an inherited alternate provider.
+    os.environ["ONNX_PROVIDER"] = "CPUExecutionProvider"
     import numpy as np
-    import soundfile as sf
     from kokoro_onnx import Kokoro
 
     kokoro = Kokoro(model_path, voices_path)
-    samples, sample_rate, spoken = kokoro.create_timed(
-        text, voice=voice, speed=speed, lang="en-us"
-    )
+    def synthesize(segment):
+        return kokoro.create_timed(segment, voice=voice, speed=speed, lang="en-us")
+
+    measured = None
+    if os.environ.get("PAGEMASTER_TTS_SEGMENT_MODE") == "1" and timings_file:
+        measured = synthesize_measured_segments(text, synthesize, np)
+    if measured is not None:
+        samples, _ = measured
+        sample_rate = 24000
+        spoken = []
+    else:
+        samples, sample_rate, spoken = synthesize(text)
     arr = np.asarray(samples, dtype=np.float32)
     if arr.size == 0 or not bool(np.all(np.isfinite(arr))):
         print("Kokoro returned empty or non-finite audio samples.", file=sys.stderr)
@@ -218,10 +296,30 @@ def main() -> int:
     duration_ms = int(round(duration_s * 1000.0))
     _write_atomic(
         out_file,
-        lambda p: sf.write(p, arr, sr, format="WAV", subtype="PCM_16"),
+        lambda p: _write_pcm16_mono(p, arr, sr),
     )
 
     if timings_file:
+        if measured is not None:
+            with open(out_file, "rb") as af:
+                audio_sha256 = hashlib.sha256(af.read()).hexdigest()
+            payload = {
+                "version": 1,
+                "mode": "measured-segments",
+                "durationMs": duration_ms,
+                "sampleRate": sr,
+                "voice": voice,
+                "textSha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "audioSha256": audio_sha256,
+                "timingSource": "separate local Kokoro phrases concatenated at measured PCM frame boundaries",
+                "segments": measured[1],
+            }
+            encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+            # Gate oversized metadata, keep actual audio playable without timing.
+            if len(encoded.encode("utf-8")) > 64 * 1024:
+                encoded = json.dumps({"version": 1, "mode": "unavailable", "reason": "timing metadata limit"})
+            _write_atomic(timings_file, lambda p: open(p, "w", encoding="utf-8").write(encoded))
+            return 0
         try:
             cues = align_exact_words(text, spoken, kokoro.tokenizer, duration_s)
             with open(out_file, "rb") as af:

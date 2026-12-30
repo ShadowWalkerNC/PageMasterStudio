@@ -1,0 +1,11 @@
+# Optional local voice setup — third-party terms and sources
+
+The app installer contains only the setup source and its local runner, not Python, model weights, voice data or any wheel. Choosing INSTALL downloads exact publisher releases directly to the Windows user's device; no paid API and no external text submission. The program remains usable if narration is skipped.
+
+- Python 3.14.11 x64: Python Software Foundation, official distribution, [Python license](https://docs.python.org/3/license.html). The setup requires the pinned installer bytes and a valid Python Software Foundation Authenticode signature.
+- Kokoro English model/stock voices: pinned official assets from [kokoro-onnx model-files-v1.1](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1) (the files retain English v1.0 filenames). Upstream [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) identifies Apache-2.0. No custom/celebrity voices or third-party book text are sent.
+- [Kokoro-ONNX](https://github.com/thewh1teagle/kokoro-onnx) wrapper: upstream MIT; exact pinned wheel license metadata did not supply a definitive license file during private testing. Installation is direct from upstream PyPI after user opt-in; redistributing that wheel is held.
+- [phonemizer](https://github.com/bootphon/phonemizer) 3.6.0: GPLv3+; [eSpeak NG](https://github.com/espeak-ng/espeak-ng): GPLv3+, provided by the pinned espeakng-loader wheel. The wheel's metadata did not supply a license; redistribution is held. Optional external Python process uses these user-installed packages directly; do not bundle them in the app installer.
+- Remaining exact pinned package notices and licenses are supplied by the respective PyPI distributions: attrs, cloudpickle, dlinfo, flatbuffers, joblib, NumPy, ONNX Runtime, packaging, protobuf, typing-extensions. Direct upstream installation retains package metadata/licenses. Review actual complete dependency license texts before any separate redistribution approval.
+
+The source pins are taken from the verified private local Windows runtime; they do not constitute a new publication or redistribution permission. The app installers must not embed runtime weights, wheelhouse, Python installer or private book audio.

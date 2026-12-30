@@ -1,0 +1,26 @@
+{
+  "product": "PageMaster Studio",
+  "appIdentifier": "com.pagemaster.studio",
+  "technicalVersion": "0.1.0",
+  "desktop": {
+    "file": "PageMasterStudio.exe",
+    "bytes": 19451392,
+    "sha256": "0867505bd492b3ab12d5a98a4ccf11f91a40168491ce306520199351cdc6518d"
+  },
+  "cli": {
+    "file": "pagemaster-cli.exe",
+    "bytes": 6208512,
+    "sha256": "3ce508c6ac6ef2a8e528af345af6134340eb69086fdc5b04ca75172e7ff28516"
+  },
+  "icon": "3df3a7a7ad799310938f71860e59faf65143403a0f42b58167f42dc6dcb204da",
+  "cargoLock": "0fad0bb5a47715b4925ea277baaaa49c5fa533ac402fd6490e56c8916baf734c",
+  "packageLock": "fcf2a146afbf2d0ff50783279f554cbc667971565ad0a5508a17ef644ca9b6c7",
+  "freshOnly": true,
+  "signed": false,
+  "voiceRuntimeBundled": false,
+  "privateCatalogBundled": false,
+  "platform": "windows-x64",
+  "installer": "NSIS",
+  "architecture": "x86_64",
+  "mplSourcesSha256": "b3395416b2b68ca9fe0900410c053adeeaa1266199297c2bc1c03ed3fbfdfc3c"
+}
