@@ -731,7 +731,20 @@ fn offline_pack_cli_explicit_identity_dry_run_import_and_duplicate_refusal(){
     let src=tmp.path().join("source");fs::create_dir(&src).unwrap();
     let db=Database::open_empty_review(&db_path(&src)).unwrap();
     let book=db.create_book(&NewBookInput{title:"Synthetic pack CLI".into(),author:"QA".into(),age_band:"4-7".into(),page_count:4,trim:TRIM_SQUARE_8X8.into()}).unwrap();
-    for page in &book.pages{db.save_page_text(&book.book.id,&page.id,"","One exact local test page.").unwrap();}
+    for page in &book.pages {
+        db.save_page(&pagemaster_lib::models::SavePageInput {
+            id: book.book.id.clone(),
+            page_id: page.id.clone(),
+            original_text: page.text.clone(),
+            text: "One exact local test page.".into(),
+            text_align: page.text_align.clone(),
+            font_size: page.font_size.clone(),
+            layout: page.layout.clone(),
+            image_alt: String::new(),
+            caption: String::new(),
+            image_fit: page.image_fit.clone(),
+        }).unwrap();
+    }
     let book=db.get_book(&book.book.id).unwrap();
     let archive=tmp.path().join("edition.pagemaster");
     pagemaster_lib::export_book_backup_to_path(&db,&book,&archive).unwrap();
