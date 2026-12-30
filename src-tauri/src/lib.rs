@@ -588,14 +588,17 @@ pub fn export_book_publication_to_path(
 #[test]
 fn review_artwork_path_rejects_outside_and_oversized_files(){
     let dir=tempfile::tempdir().unwrap();
-    let root=dir.path().join("files");std::fs::create_dir(&root).unwrap();
+    // Windows CI may give TEMP an 8.3 alias. Construct every selected file
+    // from the same long path as the canonical picker root.
+    let profile = canonical_local_disk_dir(dir.path(), "Test profile").unwrap();
+    let root=profile.join("files");std::fs::create_dir(&root).unwrap();
     let file=root.join("image.png");std::fs::write(&file,b"abc").unwrap();
     assert_eq!(read_review_artwork(&file,&root).unwrap(),b"abc");
-    assert!(read_review_artwork(&dir.path().join("outside.png"),&root).is_err());
+    assert!(read_review_artwork(&profile.join("outside.png"),&root).is_err());
     assert!(read_review_artwork(&root.join("..").join("files").join("image.png"),&root).is_err());
     let large=root.join("large.png");std::fs::File::create(&large).unwrap().set_len(asset_library::MAX_ASSET_BYTES as u64+1).unwrap();
     assert!(read_review_artwork(&large,&root).is_err());
-    let selected=dir.path().join("owner-image.png");std::fs::write(&selected,b"original").unwrap();
+    let selected=profile.join("owner-image.png");std::fs::write(&selected,b"original").unwrap();
     assert_eq!(read_selected_artwork(&selected,None).unwrap(),b"original");
     assert!(read_selected_artwork(&selected,Some(&root)).is_err());
     assert!(read_selected_artwork(&large,None).is_err());
@@ -2294,10 +2297,14 @@ pub fn import_offline_pack_from_paths(db:&Database,descriptor_path:&Path,archive
 #[cfg(all(test,windows))]
 #[test]
 fn offline_pack_selected_file_confinement_and_bounds(){
-    let temp=tempfile::tempdir().unwrap();let root=temp.path().join("files");std::fs::create_dir(&root).unwrap();
+    let temp=tempfile::tempdir().unwrap();
+    // Windows CI may give TEMP an 8.3 alias. Construct every selected file
+    // from the same long path as the canonical picker root.
+    let profile = canonical_local_disk_dir(temp.path(), "Test profile").unwrap();
+    let root=profile.join("files");std::fs::create_dir(&root).unwrap();
     let descriptor=root.join("pack.json");std::fs::write(&descriptor,b"{}").unwrap();
     let archive=root.join("book.pagemaster");std::fs::write(&archive,b"test").unwrap();
-    let outside=temp.path().join("outside.json");std::fs::write(&outside,b"{}").unwrap();
+    let outside=profile.join("outside.json");std::fs::write(&outside,b"{}").unwrap();
     assert_eq!(read_selected_pack_file(&descriptor,Some(&root),"json",16).unwrap(),b"{}");
     assert_eq!(read_selected_pack_file(&outside,None,"json",16).unwrap(),b"{}");
     assert!(read_selected_pack_file(&outside,Some(&root),"json",16).is_err());

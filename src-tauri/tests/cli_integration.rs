@@ -728,7 +728,11 @@ fn private_backup_cli_requires_explicit_unencrypted_consent_and_restores_scope()
 fn offline_pack_cli_explicit_identity_dry_run_import_and_duplicate_refusal(){
     use pagemaster_lib::models::{NewBookInput,TRIM_SQUARE_8X8};
     let tmp=tempfile::tempdir().unwrap();
-    let src=tmp.path().join("source");fs::create_dir(&src).unwrap();
+    // The CLI requires ordinary absolute paths, without aliases or device prefixes.
+    let full = tmp.path().canonicalize().unwrap();
+    let long = full.to_str().unwrap();
+    let profile = Path::new(long.strip_prefix(r"\\?\").unwrap_or(long));
+    let src=profile.join("source");fs::create_dir(&src).unwrap();
     let db=Database::open_empty_review(&db_path(&src)).unwrap();
     let book=db.create_book(&NewBookInput{title:"Synthetic pack CLI".into(),author:"QA".into(),age_band:"4-7".into(),page_count:4,trim:TRIM_SQUARE_8X8.into()}).unwrap();
     for page in &book.pages {
@@ -746,16 +750,16 @@ fn offline_pack_cli_explicit_identity_dry_run_import_and_duplicate_refusal(){
         }).unwrap();
     }
     let book=db.get_book(&book.book.id).unwrap();
-    let archive=tmp.path().join("edition.pagemaster");
+    let archive=profile.join("edition.pagemaster");
     pagemaster_lib::export_book_backup_to_path(&db,&book,&archive).unwrap();
     let bytes=fs::read(&archive).unwrap();
-    let desc=tmp.path().join("descriptor.json");
+    let desc=profile.join("descriptor.json");
     fs::write(&desc,serde_json::to_vec(&serde_json::json!({
         "format":"pagemaster-offline-pack","version":1,"edition_id":book.book.id,"title":book.book.title,
         "archive_bytes":bytes.len(),"archive_sha256":pagemaster_lib::studio::sha256_hex(&bytes),
         "access":"owner-private","download_path":"/api/books/qa-pack/download"
     })).unwrap()).unwrap();
-    let target=tmp.path().join("target");fs::create_dir(&target).unwrap();
+    let target=profile.join("target");fs::create_dir(&target).unwrap();
     let dest=db_path(&target);
     let d=dest.to_str().unwrap();let a=archive.to_str().unwrap();let p=desc.to_str().unwrap();
     let dry=run_cli(&["--json","--dry-run","--db",d,"import-offline-pack","--descriptor",p,"--archive",a],&[]);
