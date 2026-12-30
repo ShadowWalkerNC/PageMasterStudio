@@ -84,7 +84,7 @@ function applyTheme(theme) {
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
+    if (v === undefined || v === null || v === false || k === "icon") continue;
     if (k === "class") node.className = v;
     else if (k === "text") node.textContent = v;
     else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
@@ -93,6 +93,12 @@ function el(tag, attrs = {}, children = []) {
   for (const child of Array.isArray(children) ? children : [children]) {
     if (child === null || child === undefined || child === false) continue;
     node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  if (["library", "export"].includes(attrs.icon)) {
+    const icon = document.createElement("span");
+    icon.className = "pm-ui-icon pm-icon-" + attrs.icon;
+    icon.setAttribute("aria-hidden", "true");
+    node.prepend(icon);
   }
   return node;
 }
@@ -298,6 +304,7 @@ function renderTopbar() {
       el("button", {
         class: "btn btn-primary",
         type: "button",
+        icon: "library",
         text: "Open Web App",
         onclick: () => openWebShelf(),
       }),
@@ -315,6 +322,7 @@ function renderTopbar() {
       el("button", {
         class: "btn btn-primary",
         type: "button",
+        icon: "library",
         text: "Open Web App",
         onclick: () => openWebShelf(),
       }),
@@ -332,6 +340,7 @@ function renderTopbar() {
       el("button", {
         class: "btn",
         type: "button",
+        icon: "export",
         text: "Download App",
         onclick: () => openDownloadView(),
       }),
@@ -439,10 +448,16 @@ function renderLandingView() {
       el("button", {
         class: "btn",
         type: "button",
+        icon: "library",
         text: isSignedIn ? "Open Web App (Signed In)" : "Open Web App",
         onclick: () => openWebShelf(),
       }),
     ]),
+    el("p", { class: "meta", role: "status", text:
+      Number.isInteger(state.status?.publicBookCount)
+        ? String(state.status.publicBookCount) + " titles currently available to public visitors on this hosted shelf. Private local libraries are not included."
+        : "Hosted public catalog availability could not be verified. Your private local library remains separate."
+    }),
     portable?.sha256
       ? el("p", {
           class: "meta landing-sha-note",
@@ -452,7 +467,7 @@ function renderLandingView() {
   ]);
 
   const gallery = el("section", { class: "landing-section", "aria-labelledby": "gallery-heading" }, [
-    el("h3", { id: "gallery-heading", text: "Real Screenshots (Public-Domain Classics)" }),
+    el("h3", { id: "gallery-heading", text: "Desktop Screenshots (not the hosted catalog)" }),
     el("div", { class: "landing-gallery" }, [
       el("figure", { class: "landing-shot" }, [
         el("img", {

@@ -1,0 +1,1 @@
+Owner-approved functional SVGs. Exact source ZIP SHA-256: 60b3e34427d6e3aa1124ef1753b568e2645d9b62f3b876019be7166da798916b. Lucide ISC and Feather MIT notice included. Web runtime uses two controls under server/public/icons; remaining vectors are available for native integration without shipping unused assets.
