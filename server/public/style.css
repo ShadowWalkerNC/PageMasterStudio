@@ -316,7 +316,59 @@ main {
   text-align: center;
   min-width: 0;
 }
-.cover-box img { width: 100%; height: 100%; object-fit: contain; background: rgba(0, 0, 0, 0.08); }
+.cover-box img { width: 100%; height: 100%; object-fit: contain; }
+.cover-box:has(img) { padding: .4rem; background: var(--paper-edge); }
+.book-card > .meta { margin: 0; }
+.type-cover.pine { --cloth: #20463b; }
+.type-cover.oxblood { --cloth: #6b2930; }
+.type-cover.ink { --cloth: #223953; }
+.type-cover.plum { --cloth: #50314f; }
+.type-cover.teal { --cloth: #144951; }
+.type-cover.umber { --cloth: #603b28; }
+.type-cover {
+  container-type: inline-size;
+  overflow: visible;
+  height: auto;
+  flex-shrink: 0;
+  padding: .7rem .65rem .7rem .95rem;
+  color: #fff8e4;
+  border-radius: 4px 8px 8px 4px;
+  background:
+    linear-gradient(90deg, #0005, #fff2 3px, #0003 8px, #0000 14px),
+    repeating-linear-gradient(35deg, #ffffff03 0 1px, #00000006 1px 3px),
+    var(--cloth, #223953);
+  box-shadow: inset 0 0 0 1px #27161155, 0 2px 3px #27161130;
+}
+.type-face {
+  width: 100%;
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: .65rem;
+  border: 3px double #e8cd8fa8;
+  padding: 1rem .55rem;
+  overflow-wrap: anywhere;
+}
+.type-face > * { margin: 0; max-width: 100%; text-wrap: balance; }
+.type-face .type-edition {
+  font: 600 .7rem/1.45 system-ui, sans-serif;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: #f5dca7;
+  margin-bottom: auto;
+}
+.type-face h3 {
+  font: 600 clamp(1.28rem, 12cqi, 2.25rem)/1.13 Georgia, serif;
+  letter-spacing: -.025em;
+  padding-top: .6rem;
+}
+.type-face h3.type-long { font-size: clamp(1.1rem, 9.4cqi, 1.65rem); }
+.type-ornament { display: flex; align-items: center; gap: .45rem; color: #f6d595; font-size: .72rem; }
+.type-ornament::before, .type-ornament::after { content: ""; width: 2rem; border-top: 1px solid currentColor; }
+.type-author { font: italic 1rem/1.3 Georgia, serif; margin-top: auto; }
+.type-subtitle { font: .85rem/1.35 Georgia, serif; margin: .6rem 0 0; overflow-wrap: anywhere; }
 .meta { font-family: system-ui, sans-serif; font-size: 0.82rem; color: var(--ink-soft); }
 .badge {
   display: inline-block;
