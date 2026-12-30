@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   BOOKMARK_PAGE_KEY,
+  chooseAuthoritativeBookmark,
   clearLocalBookmark,
   extractBookmarkFromReaderState,
   loadLocalBookmark,
@@ -62,5 +63,27 @@ describe("readerBookmark", () => {
 
     clearLocalBookmark("book-1");
     expect(loadLocalBookmark("book-1")).toBeNull();
+  });
+
+  it("chooses the authoritative bookmark by valid updatedAt timestamp without letting stale DB overwrite newer local", () => {
+    const staleDb = { version: 1 as const, pageId: "p2", pagePosition: 2, wordIndex: 0, updatedAt: 1000 };
+    const newerLocal = { version: 1 as const, pageId: "p7", pagePosition: 7, wordIndex: 14, updatedAt: 2000 };
+    const newerDb = { version: 1 as const, pageId: "p9", pagePosition: 9, wordIndex: 3, updatedAt: 3000 };
+
+    expect(chooseAuthoritativeBookmark(staleDb, newerLocal)).toEqual(newerLocal);
+    expect(chooseAuthoritativeBookmark(newerDb, newerLocal)).toEqual(newerDb);
+    // Exact tie prefers durable DB record
+    const tieLocal = { version: 1 as const, pageId: "p5", pagePosition: 5, wordIndex: 0, updatedAt: 3000 };
+    expect(chooseAuthoritativeBookmark(newerDb, tieLocal)).toEqual(newerDb);
+    // Null/invalid fallbacks
+    expect(chooseAuthoritativeBookmark(null, newerLocal)).toEqual(newerLocal);
+    expect(chooseAuthoritativeBookmark(staleDb, null)).toEqual(staleDb);
+    expect(chooseAuthoritativeBookmark(null, null)).toBeNull();
+    expect(
+      chooseAuthoritativeBookmark(
+        { version: 1 as const, pageId: "", pagePosition: 1, wordIndex: 0, updatedAt: 9999 },
+        newerLocal,
+      ),
+    ).toEqual(newerLocal);
   });
 });

@@ -122,7 +122,18 @@ pub(crate) fn contains_markup(text: &str) -> bool {
     })
 }
 
+pub(crate) const BACKUP_PAGE_MAX: i64 = 1024;
+pub(crate) const BACKUP_TITLE_MAX: usize = 256;
+
 pub(crate) fn validate_metadata(pub_data: &Publication) -> Result<(), String> {
+    validate_content(pub_data, None)
+}
+
+// Asset-free JSON must never accept an empty page. Only the backup encoder
+// has the original page images and can verify the actual bytes before writing.
+fn validate_content(pub_data: &Publication, backup: Option<&BookWithPages>) -> Result<(), String> {
+    let title_max = if backup.is_some() { BACKUP_TITLE_MAX } else { TITLE_MAX_CHARS };
+    let page_max = if backup.is_some() { BACKUP_PAGE_MAX } else { PAGE_COUNT_MAX };
     if pub_data.format != FORMAT_ID {
         return Err("This file is not a Pagemaster book package.".into());
     }
@@ -141,8 +152,8 @@ pub(crate) fn validate_metadata(pub_data: &Publication) -> Result<(), String> {
         return Err("Book timestamps are too long.".into());
     }
     let title = pub_data.title.trim();
-    if title.is_empty() || title.chars().count() > TITLE_MAX_CHARS || contains_markup(title) {
-        return Err("Book title must be plain text (1–120 characters).".into());
+    if title.is_empty() || title.chars().count() > title_max || contains_markup(title) {
+        return Err(format!("Book title must be plain text (1–{title_max} characters)."));
     }
     let author = pub_data.author.trim();
     if author.is_empty() || author.chars().count() > AUTHOR_MAX_CHARS || contains_markup(author) {
@@ -160,9 +171,9 @@ pub(crate) fn validate_metadata(pub_data: &Publication) -> Result<(), String> {
         return Err("Release 1 book packages must have an empty assets list.".into());
     }
     let page_count = i64::try_from(pub_data.pages.len()).unwrap_or(i64::MAX);
-    if !(PAGE_COUNT_MIN..=PAGE_COUNT_MAX).contains(&page_count) {
+    if !(PAGE_COUNT_MIN..=page_max).contains(&page_count) {
         return Err(format!(
-            "Book must contain between {PAGE_COUNT_MIN} and {PAGE_COUNT_MAX} pages."
+            "Book must contain between {PAGE_COUNT_MIN} and {page_max} pages."
         ));
     }
     let mut seen_ids = HashSet::with_capacity(pub_data.pages.len());
@@ -174,7 +185,9 @@ pub(crate) fn validate_metadata(pub_data: &Publication) -> Result<(), String> {
         if !seen_ids.insert(page.id.as_str()) {
             return Err(format!("Page {number} has a duplicate page ID."));
         }
-        if blank(&page.text) {
+        if blank(&page.text) && !backup.is_some_and(|book| {
+            book.pages.iter().any(|p| p.id == page.id && p.image_file.is_some())
+        }) {
             return Err(format!(
                 "Page {number} is unfinished. Add the story text before exporting."
             ));
@@ -200,6 +213,10 @@ pub(crate) fn validate_metadata(pub_data: &Publication) -> Result<(), String> {
 }
 
 pub(crate) fn from_book(source: &BookWithPages) -> Result<Publication, String> {
+    from_source(source, false)
+}
+
+pub(crate) fn from_source(source: &BookWithPages, full_backup: bool) -> Result<Publication, String> {
     let book = &source.book;
     if source.pages.is_empty() || usize::try_from(book.page_count).ok() != Some(source.pages.len())
     {
@@ -242,7 +259,7 @@ pub(crate) fn from_book(source: &BookWithPages) -> Result<Publication, String> {
         pages,
         assets: Vec::new(),
     };
-    validate_metadata(&pub_data)?;
+    validate_content(&pub_data, full_backup.then_some(source))?;
     Ok(pub_data)
 }
 
@@ -313,7 +330,7 @@ mod tests {
     #[test]
     fn round_trips_full_metadata_and_persistent_page_ids() {
         let folder = tempfile::tempdir().unwrap();
-        let database = Database::open(&db::db_path(folder.path())).unwrap();
+        let database = Database::open_seeded_test_fixture(&db::db_path(folder.path())).unwrap();
         let input = NewBookInput {
             title: "Starlight Boat".into(),
             author: "Jordan".into(),
@@ -359,9 +376,28 @@ mod tests {
     }
 
     #[test]
+    fn full_backup_limits_do_not_expand_json_or_private_validation() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(folder.path())).unwrap();
+        let mut sample = db.get_book(&db.list_books().unwrap()[0].id).unwrap();
+        sample.book.title = "T".repeat(BACKUP_TITLE_MAX);
+        assert!(from_source(&sample, true).is_ok());
+        assert!(from_book(&sample).is_err());
+        sample.book.title.push('T');
+        assert!(from_source(&sample, true).is_err());
+        sample.book.title = "Illustrated".into();
+        sample.pages[0].text.clear();
+        sample.pages[0].image_file = None;
+        assert!(from_source(&sample, true).is_err());
+        sample.pages[0].image_file = Some("illustration.png".into());
+        assert!(from_source(&sample, true).is_ok());
+        assert!(from_book(&sample).is_err());
+    }
+
+    #[test]
     fn rejects_invalid_packages_and_non_empty_assets() {
         let folder = tempfile::tempdir().unwrap();
-        let database = Database::open(&db::db_path(folder.path())).unwrap();
+        let database = Database::open_seeded_test_fixture(&db::db_path(folder.path())).unwrap();
         let sample_meta = database.list_books().unwrap().remove(0);
         let sample = database.get_book(&sample_meta.id).unwrap();
 
@@ -442,7 +478,7 @@ mod tests {
     #[test]
     fn round_trips_catalog_age_bands_and_rejects_en_dash() {
         let folder = tempfile::tempdir().unwrap();
-        let database = Database::open(&db::db_path(folder.path())).unwrap();
+        let database = Database::open_seeded_test_fixture(&db::db_path(folder.path())).unwrap();
         let created = database
             .create_book(&NewBookInput {
                 title: "Catalog Age Test".into(),

@@ -322,6 +322,66 @@ describe("EpubImportModal", () => {
     });
   });
 
+  it("rejects oversized and empty EPUB drops before reading bytes without losing a valid preview", async () => {
+    const existing = makeEpubReport({ import_token: "existing-preview" });
+    const replacement = makeEpubReport({ import_token: "replacement-preview", title: "New Story" });
+    const onChooseEpub = vi.fn().mockResolvedValue(existing);
+    const onInspectEpubBytes = vi.fn().mockResolvedValue(replacement);
+    const onDiscardEpub = vi.fn().mockResolvedValue(undefined);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const app = mount(EpubImportModal, {
+      target: host,
+      props: { onImported: vi.fn(), onClose: vi.fn(), onChooseEpub, onInspectEpubBytes, onDiscardEpub },
+    });
+    flushSync();
+    mounted.push({ app, host });
+    const choose = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Choose EPUB File"),
+    )!;
+    choose.click();
+    await vi.waitFor(() => expect(host.querySelector(".epub-checklist-card")).not.toBeNull());
+    const dropzone = host.querySelector(".epub-dropzone") as HTMLElement;
+    function drop(file: File) {
+      const event = new Event("drop", { bubbles: true, cancelable: true }) as DragEvent;
+      Object.defineProperty(event, "dataTransfer", { value: { files: [file], getData: () => "" } });
+      dropzone.dispatchEvent(event);
+      flushSync();
+    }
+    const tooLarge = new File([], "huge.epub");
+    Object.defineProperty(tooLarge, "size", { value: 72 * 1024 * 1024 + 1 });
+    const oversizedRead = vi.fn().mockResolvedValue(new ArrayBuffer(1));
+    tooLarge.arrayBuffer = oversizedRead;
+    drop(tooLarge);
+    expect(host.textContent).toContain("EPUB archive exceeds the 72 MiB safety limit.");
+    expect(oversizedRead).not.toHaveBeenCalled();
+    expect(onInspectEpubBytes).not.toHaveBeenCalled();
+    expect(onDiscardEpub).not.toHaveBeenCalled();
+    expect(host.querySelector(".epub-checklist-card")).not.toBeNull();
+
+    const empty = new File([], "empty.epub");
+    const emptyRead = vi.fn().mockResolvedValue(new ArrayBuffer(0));
+    empty.arrayBuffer = emptyRead;
+    drop(empty);
+    expect(host.textContent).toContain("The selected EPUB file is empty.");
+    expect(emptyRead).not.toHaveBeenCalled();
+    expect(onInspectEpubBytes).not.toHaveBeenCalled();
+    expect(onDiscardEpub).not.toHaveBeenCalled();
+    expect(host.querySelector(".epub-checklist-card")).not.toBeNull();
+
+    const bytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const valid = new File([bytes], "valid.epub");
+    valid.arrayBuffer = vi.fn().mockResolvedValue(bytes.buffer);
+    drop(valid);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(onDiscardEpub).toHaveBeenCalledExactlyOnceWith("existing-preview");
+      expect(onInspectEpubBytes).toHaveBeenCalledExactlyOnceWith("valid.epub", bytes);
+      expect((host.querySelector("#epub-override-title") as HTMLInputElement)?.value).toBe("New Story");
+      expect(host.textContent).not.toContain("The selected EPUB file is empty.");
+    });
+  });
+
   it("blocks commit when can_commit is false and prevents Esc while commit is in flight", async () => {
     const blocked = makeEpubReport({ can_commit: false, warnings: ["Page 1 exceeds 32 KiB."] });
     const onChooseEpub = vi.fn().mockResolvedValueOnce(blocked).mockResolvedValueOnce(makeEpubReport());

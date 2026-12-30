@@ -291,12 +291,98 @@ export function prevStepSlot(slotIndex: number, spreadMode: boolean): number {
   return Math.max(1, leftSlot - 2);
 }
 
+/**
+ * Slot-array aware backward step. In spread mode it always lands on the left leaf of the
+ * strictly previous spread (cover when already on the first spread), regardless of which
+ * leaf holds focus and however many slices a source page was split into. In single mode it
+ * steps exactly one slot back. The result is always clamped to the real `slots` bounds, so
+ * a transient re-slice can never leave a backward turn on the spread it started from.
+ */
+export function prevDistinctSpreadStep(
+  slots: ReaderSlot[],
+  currentSlotIndex: number,
+  spreadMode: boolean,
+): number {
+  if (slots.length === 0) return 0;
+  const maxSlot = slots.length - 1;
+  const raw = Number.isFinite(currentSlotIndex) ? Math.floor(currentSlotIndex) : 0;
+  const cur = Math.min(Math.max(0, raw), maxSlot);
+  if (cur === 0) return 0;
+  if (!spreadMode) return cur - 1;
+  const leftSlot = cur % 2 === 1 ? cur : cur - 1;
+  if (leftSlot <= 1) return 0;
+  return Math.min(maxSlot, Math.max(1, leftSlot - 2));
+}
+
+export interface ExplicitFocusAnchor {
+  pageId: string;
+  pagePosition: number;
+  wordIndex: number;
+}
+
+/**
+ * Resolve an explicit user focus anchor back to a slot after any repagination or reflow.
+ * Exact `pageId` + `wordIndex` slice wins; only when the page id no longer exists does it
+ * fall back to `pagePosition`, and only when that is gone too does it return the cover (0).
+ * A `null` anchor or the cover anchor resolves to 0.
+ */
+export function preserveExplicitFocusLocator(
+  slots: ReaderSlot[],
+  anchor: ExplicitFocusAnchor | null | undefined,
+): number {
+  if (!anchor || slots.length === 0) return 0;
+  const pageId = anchor.pageId?.trim() ?? "";
+  if (pageId === "cover") return 0;
+  const wordIndex =
+    typeof anchor.wordIndex === "number" && Number.isFinite(anchor.wordIndex) && anchor.wordIndex >= 0
+      ? anchor.wordIndex
+      : 0;
+  const pageSlices = slots.filter((s) => s.kind === "page-slice");
+  let candidates = pageId ? pageSlices.filter((s) => s.pageId === pageId) : [];
+  if (candidates.length === 0 && typeof anchor.pagePosition === "number" && anchor.pagePosition >= 1) {
+    candidates = pageSlices.filter((s) => s.pageIndex === anchor.pagePosition);
+  }
+  if (candidates.length === 0) return 0;
+  const containing = candidates.find(
+    (s) =>
+      wordIndex >= s.startWordIndex &&
+      (wordIndex < s.endWordIndex || s.sliceIndex === s.sliceCount - 1),
+  );
+  return (containing ?? candidates[0]).slotIndex;
+}
+
+/** Non-PII timing record for one real reader page turn (no ids, titles, or text). */
+export interface ReaderTurnMetric {
+  direction: "forward" | "backward";
+  fromSlot: number;
+  toSlot: number;
+  /** Source page position (0 = cover). */
+  fromPage: number;
+  toPage: number;
+  /** Milliseconds from the turn request until the synchronous state update finished. */
+  ackMs: number;
+  /** Milliseconds from the turn request until the next painted frame. */
+  visibleMs: number;
+  /** Pages probed synchronously in the DOM by pagination for this turn (0 when warm). */
+  syncProbePages: number;
+  imageCacheHit: boolean;
+  audioCacheHit: boolean;
+}
+
 export function isAtLastStep(
   slotIndex: number,
   totalSlots: number,
   spreadMode: boolean,
 ): boolean {
   return nextStepSlot(slotIndex, totalSlots, spreadMode) === Math.min(Math.max(0, slotIndex), Math.max(0, totalSlots));
+}
+
+// Measuring later pages can change the total number of display slices.
+// Use the first visible source page so a spread keeps its place during reflow.
+export function readerProgressPercent(firstPage: number, pageCount: number, lastStep: boolean): number {
+  if (firstPage <= 0 || pageCount <= 0) return 0;
+  if (lastStep) return 100;
+  return Math.max(1, Math.min(99, Math.round((firstPage / pageCount) * 100)));
 }
 
 function formatSliceTag(slot: ReaderSlot): string {
@@ -437,4 +523,206 @@ export function paginatePageByMeasure(
 export function formatLeafFooterLabel(slot: ReaderSlot | null | undefined): string {
   if (!slot || slot.kind !== "page-slice") return "";
   return formatSliceTag(slot);
+}
+
+export interface ActiveMeasureWindow {
+  /** Inclusive 0-based source page index. */
+  start: number;
+  /** Inclusive 0-based source page index (-1 when pageCount <= 0). */
+  end: number;
+}
+
+/**
+ * Compute the bounded synchronous pagination window around the active source page:
+ * `[activePageIdx - 1 .. activePageIdx + 2]` (current + previous + next spread, <= 4 pages).
+ */
+export function computeActiveMeasureWindow(
+  activePageIdx: number,
+  pageCount: number,
+  radiusBefore = 1,
+  radiusAfter = 2,
+): ActiveMeasureWindow {
+  if (pageCount <= 0) return { start: 0, end: -1 };
+  const clampedCenter = Math.max(0, Math.min(pageCount - 1, Math.floor(activePageIdx)));
+  const start = Math.max(0, clampedCenter - Math.max(0, Math.floor(radiusBefore)));
+  const end = Math.min(pageCount - 1, clampedCenter + Math.max(0, Math.floor(radiusAfter)));
+  return { start, end };
+}
+
+export function buildLayoutCacheKey(input: {
+  bookId: string;
+  probeWidthPx: number;
+  probeBudgetPx: number;
+  scale: number;
+  kids: boolean;
+  wrap: boolean;
+}): string {
+  return `${input.bookId}|w:${Math.round(input.probeWidthPx)}|h:${Math.round(input.probeBudgetPx)}|s:${input.scale}|k:${input.kids ? 1 : 0}|r:${input.wrap ? 1 : 0}`;
+}
+
+export interface LazyPageSchedulerOptions {
+  pageIds: string[];
+  alreadyMeasured?: (pageId: string) => boolean;
+  priorityCenterIdx?: number;
+  /** Max pages measured per idle/timer tick (clamped to 1..2). */
+  batchSize?: number;
+  measureBatch: (batchPageIds: string[]) => void;
+  onComplete?: () => void;
+  /** Injectable scheduler returning a cancel function; defaults to requestIdleCallback / setTimeout. */
+  scheduleTick?: (run: () => void) => () => void;
+}
+
+export interface LazyPageScheduler {
+  start: () => void;
+  cancel: () => void;
+  isCancelled: () => boolean;
+  pendingCount: () => number;
+}
+
+function defaultScheduleTick(run: () => void): () => void {
+  const g = globalThis as typeof globalThis & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (typeof g.requestIdleCallback === "function") {
+    const id = g.requestIdleCallback(run, { timeout: 60 });
+    return () => {
+      if (typeof g.cancelIdleCallback === "function") {
+        g.cancelIdleCallback(id);
+      }
+    };
+  }
+  const id = setTimeout(run, 16);
+  return () => clearTimeout(id);
+}
+
+/**
+ * Cancellable incremental background pagination scheduler.
+ * Measures at most 2 unmeasured pages per idle/timer tick and immediately stops on cancel().
+ */
+export function createLazyPageScheduler(options: LazyPageSchedulerOptions): LazyPageScheduler {
+  const maxPerTick = Math.max(1, Math.min(2, Math.floor(options.batchSize ?? 2)));
+  const alreadyMeasured = options.alreadyMeasured ?? (() => false);
+  const scheduleTick = options.scheduleTick ?? defaultScheduleTick;
+
+  const orderedIndices: number[] = [];
+  const total = options.pageIds.length;
+  if (typeof options.priorityCenterIdx === "number" && total > 0) {
+    const center = Math.max(0, Math.min(total - 1, Math.floor(options.priorityCenterIdx)));
+    orderedIndices.push(center);
+    for (let offset = 1; orderedIndices.length < total; offset += 1) {
+      if (center + offset < total) orderedIndices.push(center + offset);
+      if (center - offset >= 0) orderedIndices.push(center - offset);
+    }
+  } else {
+    for (let i = 0; i < total; i += 1) orderedIndices.push(i);
+  }
+
+  const queue: string[] = [];
+  const seen = new Set<string>();
+  for (const idx of orderedIndices) {
+    const id = options.pageIds[idx];
+    if (!id || seen.has(id) || alreadyMeasured(id)) continue;
+    seen.add(id);
+    queue.push(id);
+  }
+
+  let cancelled = false;
+  let started = false;
+  let cancelPendingTick: (() => void) | null = null;
+
+  function scheduleNext() {
+    if (cancelled || queue.length === 0) return;
+    cancelPendingTick = scheduleTick(() => {
+      cancelPendingTick = null;
+      if (cancelled) return;
+      const batch: string[] = [];
+      while (batch.length < maxPerTick && queue.length > 0) {
+        const nextId = queue.shift()!;
+        if (!alreadyMeasured(nextId)) {
+          batch.push(nextId);
+        }
+      }
+      if (batch.length > 0) {
+        options.measureBatch(batch);
+      }
+      if (cancelled) return;
+      if (queue.length > 0) {
+        scheduleNext();
+      } else {
+        options.onComplete?.();
+      }
+    });
+  }
+
+  return {
+    start() {
+      if (cancelled || started) return;
+      started = true;
+      if (queue.length === 0) {
+        options.onComplete?.();
+        return;
+      }
+      scheduleNext();
+    },
+    cancel() {
+      cancelled = true;
+      if (cancelPendingTick) {
+        const fn = cancelPendingTick;
+        cancelPendingTick = null;
+        fn();
+      }
+    },
+    isCancelled() {
+      return cancelled;
+    },
+    pendingCount() {
+      return queue.length;
+    },
+  };
+}
+
+export interface AutoAdvanceTarget {
+  targetSlotIndex: number;
+  targetPageId: string;
+}
+
+/**
+ * Resolve the next distinct source page to auto-play after the currently active
+ * source page finishes. In spread mode, if the left leaf finishes and the right
+ * leaf holds a distinct source page, shift focus to the right leaf without turning
+ * the spread yet. Never replays another visual slice of the same source page.
+ */
+export function resolveNextAutoAdvanceTarget(
+  slots: ReaderSlot[],
+  currentSlotIndex: number,
+  spreadMode: boolean,
+): AutoAdvanceTarget | null {
+  const maxSlot = Math.max(0, slots.length - 1);
+  const clamped = Math.min(Math.max(0, currentSlotIndex), maxSlot);
+  const active = slots[clamped];
+  if (!active || active.kind !== "page-slice") return null;
+
+  if (spreadMode) {
+    const pair = computeSpreadPair(clamped, maxSlot, true);
+    if (pair.kind === "spread" && pair.rightSlot !== null) {
+      const right = slots[pair.rightSlot];
+      if (
+        clamped === pair.leftSlot &&
+        right &&
+        right.kind === "page-slice" &&
+        right.pageId !== active.pageId
+      ) {
+        return { targetSlotIndex: right.slotIndex, targetPageId: right.pageId };
+      }
+    }
+  }
+
+  for (let i = clamped + 1; i <= maxSlot; i += 1) {
+    const candidate = slots[i];
+    if (candidate && candidate.kind === "page-slice" && candidate.pageId !== active.pageId) {
+      return { targetSlotIndex: candidate.slotIndex, targetPageId: candidate.pageId };
+    }
+  }
+  return null;
 }

@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "python": {
+    "file": "python-3.14.11-amd64.exe",
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe",
+    "sha256": "6151191bc5710e215e92edd214056313415330105e563c8028b78054539dabae",
+    "bytes": 33396784
+  },
+  "model": {
+    "file": "kokoro-v1.0.int8.onnx",
+    "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.int8.onnx",
+    "sha256": "ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9c",
+    "bytes": 114119327
+  },
+  "voices": {
+    "file": "voices-v1.0.bin",
+    "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin",
+    "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+    "bytes": 28214398
+  },
+  "wheels": [
+    {
+      "package": "attrs",
+      "version": "26.1.0",
+      "file": "attrs-26.1.0-py3-none-any.whl",
+      "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+      "metadata_url": "https://pypi.org/pypi/attrs/26.1.0/json"
+    },
+    {
+      "package": "cloudpickle",
+      "version": "3.1.3",
+      "file": "cloudpickle-3.1.3-py3-none-any.whl",
+      "sha256": "1654f4f18e416447210a63c5c25a135d65a292156aa5fa519dfa4baf7726dddb",
+      "metadata_url": "https://pypi.org/pypi/cloudpickle/3.1.3/json"
+    },
+    {
+      "package": "dlinfo",
+      "version": "2.0.0",
+      "file": "dlinfo-2.0.0-py3-none-any.whl",
+      "sha256": "b32cc18e3ea67c0ca9ca409e5b41eed863bd1363dbc9dd3de90fedf11b61e7bc",
+      "metadata_url": "https://pypi.org/pypi/dlinfo/2.0.0/json"
+    },
+    {
+      "package": "espeakng-loader",
+      "version": "0.2.4",
+      "file": "espeakng_loader-0.2.4-py3-none-win_amd64.whl",
+      "sha256": "41f1e08ac9deda2efd1ea9de0b81dab9f5ae3c4b24284f76533d0a7b1dd7abd7",
+      "metadata_url": "https://pypi.org/pypi/espeakng-loader/0.2.4/json"
+    },
+    {
+      "package": "flatbuffers",
+      "version": "25.12.19",
+      "file": "flatbuffers-25.12.19-py2.py3-none-any.whl",
+      "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+      "metadata_url": "https://pypi.org/pypi/flatbuffers/25.12.19/json"
+    },
+    {
+      "package": "joblib",
+      "version": "1.6.0",
+      "file": "joblib-1.6.0-py3-none-any.whl",
+      "sha256": "3dbbf9f6e4b592a2357b854608e980fe6390d131d7a82f011a377ef2ebef7aba",
+      "metadata_url": "https://pypi.org/pypi/joblib/1.6.0/json"
+    },
+    {
+      "package": "kokoro-onnx",
+      "version": "0.7.0",
+      "file": "kokoro_onnx-0.7.0-py3-none-any.whl",
+      "sha256": "59ccb1cb2dab49eb03865b1b19c1a30a27fc9151c376942caff0929b0b26ec0e",
+      "metadata_url": "https://pypi.org/pypi/kokoro-onnx/0.7.0/json"
+    },
+    {
+      "package": "numpy",
+      "version": "2.5.3",
+      "file": "numpy-2.5.3-cp314-cp314-win_amd64.whl",
+      "sha256": "2c25dfa72943e4336ddb6b0ee4277b47a0c85bede0807530ec68103bf58e2c10",
+      "metadata_url": "https://pypi.org/pypi/numpy/2.5.3/json"
+    },
+    {
+      "package": "onnxruntime",
+      "version": "1.31.1",
+      "file": "onnxruntime-1.31.1-cp314-cp314-win_amd64.whl",
+      "sha256": "0a3998e18cb667ef54287556bd62291a788ed235723dd90c83b2294b24e71d81",
+      "metadata_url": "https://pypi.org/pypi/onnxruntime/1.31.1/json"
+    },
+    {
+      "package": "packaging",
+      "version": "26.3",
+      "file": "packaging-26.3-py3-none-any.whl",
+      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+      "metadata_url": "https://pypi.org/pypi/packaging/26.3/json"
+    },
+    {
+      "package": "phonemizer",
+      "version": "3.6.0",
+      "file": "phonemizer-3.6.0-py3-none-any.whl",
+      "sha256": "efb0703d3204f334756cafc9c97390c588446469c69214af4092836ca128cbab",
+      "metadata_url": "https://pypi.org/pypi/phonemizer/3.6.0/json"
+    },
+    {
+      "package": "protobuf",
+      "version": "7.36.2",
+      "file": "protobuf-7.36.2-cp310-abi3-win_amd64.whl",
+      "sha256": "a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353",
+      "metadata_url": "https://pypi.org/pypi/protobuf/7.36.2/json"
+    },
+    {
+      "package": "typing-extensions",
+      "version": "4.16.0",
+      "file": "typing_extensions-4.16.0-py3-none-any.whl",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "metadata_url": "https://pypi.org/pypi/typing-extensions/4.16.0/json"
+    }
+  ],
+  "runner": {
+    "file": "kokoro_synth.py",
+    "sha256": "2e3474d83a8e1a4a70e1ec83fb666d3da29cf03c64716b097f1680a9462b71d0",
+    "bytes": 13553
+  },
+  "bibledesk_worker": {
+    "file": "kokoro_worker.py",
+    "sha256": "70c5a39d3ec4705a2771bc78aa55e310f68075c89e4f293f84b58555e26b70a7",
+    "bytes": 3967,
+    "app": "BibleDesk"
+  }
+}

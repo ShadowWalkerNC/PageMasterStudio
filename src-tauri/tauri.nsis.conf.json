@@ -1,0 +1,40 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "externalBin": [
+      "bin/pagemaster-cli"
+    ],
+    "resources": {
+      "../LICENSE-APACHE": "LICENSE-APACHE",
+      "../LICENSE-MIT": "LICENSE-MIT",
+      "installer/Readme.txt": "Readme.txt",
+      "kokoro-setup/Setup-Kokoro.cmd": "kokoro-setup/Setup-Kokoro.cmd",
+      "kokoro-setup/Setup-Kokoro.ps1": "kokoro-setup/Setup-Kokoro.ps1",
+      "kokoro-setup/kokoro-pins.json": "kokoro-setup/kokoro-pins.json",
+      "kokoro-setup/kokoro_synth.py": "kokoro-setup/kokoro_synth.py",
+      "kokoro-setup/THIRD-PARTY-NOTICES.md": "kokoro-setup/THIRD-PARTY-NOTICES.md",
+      "kokoro-setup/README.md": "kokoro-setup/README.md",
+      "kokoro-setup/kokoro_worker.py": "kokoro-setup/kokoro_worker.py"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "skip"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerTarget": "x86-unicode",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "startMenuFolder": "PageMaster Studio",
+        "installerHooks": "installer/installer-hooks.nsh",
+        "languages": [
+          "English"
+        ]
+      }
+    }
+  }
+}

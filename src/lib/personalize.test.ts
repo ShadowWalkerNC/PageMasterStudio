@@ -3,6 +3,8 @@ import type { BookWithPages } from "./types";
 import {
   applyPersonalization,
   buildPersonalizedEditionPlan,
+  buildPersonalizedArtProfile,
+  computeMasterRevision,
   extractTemplateSlots,
 } from "./personalize";
 
@@ -96,5 +98,48 @@ describe("personalize", () => {
     // Master source book untouched
     expect(src.book.title).toBe(originalTitle);
     expect(src.pages[0].text).toBe(originalP1);
+  });
+});
+
+describe("private personalized character profile", () => {
+  it("builds only bounded local art direction, not prose or a provider request", () => {
+    const src = makeSource();
+    const before = JSON.stringify(src);
+    const profile = buildPersonalizedArtProfile({
+      stylePresetId: "7-9",
+      visualName: "Avery",
+      appearance: "Curly hair, round glasses",
+      wardrobe: "Green jacket",
+      theme: "Woodland",
+    });
+    expect(profile).toContain("Style: [7-9]");
+    expect(profile).toContain("Visual name: Avery");
+    expect(profile).toContain("Appearance: Curly hair, round glasses");
+    expect(profile).toContain("Wardrobe: Green jacket");
+    expect(profile).toContain("Scenery: Woodland");
+    expect(JSON.stringify(src)).toBe(before);
+    expect(() => buildPersonalizedArtProfile({
+      stylePresetId: "7-9", visualName: "<img>", appearance: "", wardrobe: "", theme: ""
+    })).toThrow("plain text");
+  });
+
+  it("computes the canonical cross-language master revision digest matching Rust", () => {
+    const src = makeSource();
+    const before = JSON.stringify(src);
+    expect(computeMasterRevision(src)).toBe(
+      "edfdf0865ca8c4331e97d37f3f8a3144b3689f5f12519678574f15d6d4080ee3",
+    );
+    const reordered = { ...src, pages: [src.pages[1], src.pages[0]] };
+    expect(computeMasterRevision(reordered)).toBe(
+      "edfdf0865ca8c4331e97d37f3f8a3144b3689f5f12519678574f15d6d4080ee3",
+    );
+    const modified = {
+      ...src,
+      pages: [{ ...src.pages[0], image_file: "new.png" }, src.pages[1]],
+    };
+    expect(computeMasterRevision(modified)).not.toBe(
+      "edfdf0865ca8c4331e97d37f3f8a3144b3689f5f12519678574f15d6d4080ee3",
+    );
+    expect(JSON.stringify(src)).toBe(before);
   });
 });

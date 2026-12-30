@@ -182,7 +182,7 @@ fn usage(conn:&Connection)->Result<(usize,u64)>{
 }
 fn empty()->ShelfListing{ShelfListing{books:vec![],used_bytes:0,pending_count:0,max_bytes:MAX_BYTES,max_books:MAX_BOOKS}}
 #[cfg(windows)]
-fn pin_directory(root:&Path)->Result<File>{
+pub(crate) fn pin_directory(root:&Path)->Result<File>{
  use std::os::windows::{fs::OpenOptionsExt,io::AsRawHandle,ffi::OsStringExt};
  #[link(name="kernel32")]
  extern "system" {fn GetFinalPathNameByHandleW(h:*mut std::ffi::c_void,b:*mut u16,n:u32,flags:u32)->u32;}

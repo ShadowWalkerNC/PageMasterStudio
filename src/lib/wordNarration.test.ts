@@ -6,6 +6,8 @@ import {
   countSentences,
   countWords,
   parseNarrationTimings,
+  parseMeasuredNarration,
+  measuredPhraseAtTime,
   resolveWordIndexAtCharOffset,
   splitRunPreservingSpaces,
   spokenTextFrom,
@@ -110,5 +112,32 @@ describe("wordNarration", () => {
         }),
       ),
     ).toBeNull();
+  });
+});
+
+describe("measured PCM phrase follow-along", () => {
+  const fixture = {version:1,mode:"measured-segments",sampleRate:24000,durationMs:300,
+    timingSource:"separate local Kokoro phrases concatenated at measured PCM frame boundaries",
+    segments:[
+      {i:0,text:"Café.",sourceStart:0,sourceEnd:6,startSample:0,endSample:2400},
+      {i:1,text:"Moon!",sourceStart:8,sourceEnd:13,startSample:2400,endSample:7200},
+    ]};
+  it("uses actual contiguous frame ranges; never maps them to individual words",()=>{
+    const t=parseMeasuredNarration(JSON.stringify(fixture),"**Café.**\n\nMoon!")!;
+    expect(t.mode).toBe("measured-segments");
+    expect(measuredPhraseAtTime(t,0.099,0.3)).toBe("Café.");
+    expect(measuredPhraseAtTime(t,0.1,0.3)).toBe("Moon!");
+    expect(measuredPhraseAtTime(t,0.3,0.3)).toBeNull();
+    expect(measuredPhraseAtTime(t,0.1,0.8)).toBeNull();
+    expect(parseNarrationTimings(JSON.stringify(fixture))).toBeNull();
+  });
+  it("rejects changed source, false timing source, noncontiguous samples, or incomplete coverage",()=>{
+    expect(parseMeasuredNarration(JSON.stringify(fixture),"Coffee.\n\nMoon!")).toBeNull();
+    for (const mutation of [
+      {...fixture, timingSource:"estimated"},
+      {...fixture, durationMs:900},
+      {...fixture,segments:[fixture.segments[0], {...fixture.segments[1], startSample:2500}]},
+      {...fixture,segments:[fixture.segments[0], {...fixture.segments[1], sourceStart:9}]},
+    ]) expect(parseMeasuredNarration(JSON.stringify(mutation),"Café.\n\nMoon!")).toBeNull();
   });
 });

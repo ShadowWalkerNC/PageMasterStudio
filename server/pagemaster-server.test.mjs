@@ -649,7 +649,7 @@ test("parseStoryBlocks matches src/lib/richtext.ts single-newline and heading pa
 
 test("CLI uploader validates paths, refuses AppData/DB files, and round-trips against local server", async () => {
   assert.throws(
-    () => validateUploadFilePath("C:\\Users\\white\\AppData\\Roaming\\com.pagemaster.studio\\pagemaster.db"),
+    () => validateUploadFilePath("C:\\Users\\Example\\AppData\\Roaming\\com.pagemaster.studio\\pagemaster.db"),
     /Refusing database file/,
   );
   assert.throws(
@@ -724,7 +724,7 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v10/);
+  assert.match(sw, /pagemaster-shell-v11/);
   assert.match(sw, /SW_UPDATED/);
   assert.match(sw, /client\.navigate/);
   assert.match(sw, /cache:\s*"reload"/);
@@ -1040,6 +1040,39 @@ test("offline cache purge & PIN-protected caching guard plus shared full-spread 
   );
 });
 
+test("opt-in installer reports accept only consented counters in the protected inbox", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-release-signals-"));
+  const pin = "246810";
+  const { server, base } = await startTestServer({ libraryDir: dir, pin });
+  try {
+    const submit = (body, headers = {}) => fetch(base + "/api/release/signal", {
+      method: "POST", headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    const sample = { consent: true, event: "downloadClick" };
+    for (const invalid of [{ event: "installed" }, { ...sample, consent: false },
+      { ...sample, notes: "private" }, { ...sample, event: "__proto__" }, null]) {
+      assert.equal((await submit(invalid)).status, 400);
+    }
+    assert.equal((await submit(sample, { "Sec-Fetch-Site": "cross-site" })).status, 400);
+    assert.equal((await fetch(base + "/api/feedback")).status, 401);
+    for (const event of ["installed", "trouble", "downloadClick"]) {
+      assert.equal((await submit({ consent: true, event })).status, 200);
+    }
+    const auth = await fetch(base + "/api/auth", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }),
+    });
+    const Cookie = auth.headers.get("set-cookie").split(";")[0];
+    const inbox = await (await fetch(base + "/api/feedback", { headers: { Cookie } })).json();
+    assert.deepEqual(inbox.releaseCounts, { installed: 1, trouble: 1, downloadClick: 1 });
+    assert.deepEqual(inbox.feedback, []);
+    assert.equal(fs.existsSync(path.join(dir, "private-feedback.jsonl")), false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmdirSync(dir);
+  }
+});
+
 test("GET /api/release without downloadsDir reports honest platform availability and GitHub Release link", async () => {
   const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rel-none-"));
   const { server, base } = await startTestServer({ libraryDir: libDir, pin: "112233" });
@@ -1047,10 +1080,10 @@ test("GET /api/release without downloadsDir reports honest platform availability
     const res = await fetch(`${base}/api/release`);
     assert.equal(res.status, 200);
     const json = await res.json();
-    assert.equal(json.platforms.windows_x64_portable.available, true);
-    assert.equal(json.platforms.windows_x64_portable.hostedOn, "github-releases");
-    assert.match(json.platforms.windows_x64_portable.url, /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\/releases\/download\//);
-    assert.equal(json.platforms.windows_installer.available, false);
+    assert.equal(json.platforms.windows_installer.available, true);
+    assert.equal(json.platforms.windows_installer.hostedOn, "github-releases");
+    assert.match(json.platforms.windows_installer.url, /^https:\/\/github\.com\/ShadowWalkerNC\/PageMasterStudio\/releases\/download\//);
+    assert.equal(json.platforms.windows_x64_portable.available, false);
     assert.equal(json.platforms.macos.available, false);
     assert.equal(json.platforms.linux.available, false);
     assert.equal(json.platforms.mobile.available, false);
@@ -1401,16 +1434,20 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
     const relRes = await fetch(`${base}/api/release`);
     assert.equal(relRes.status, 200);
     const rel = await relRes.json();
-    const portable = rel.platforms.windows_x64_portable;
-    assert.equal(portable.available, true);
+    const installer = rel.platforms.windows_installer;
+    assert.equal(installer.available, true);
     assert.equal(
-      portable.url,
-      "https://github.com/ShadowWalkerNC/PageMasterStudio/releases/download/v0.1.0-rc1/PageMasterStudio-0.1.0-win-x64-portable.zip",
+      installer.url,
+      "https://github.com/ShadowWalkerNC/PageMasterStudio/releases/download/v0.1.0/PageMasterStudio-0.1.0-windows-x64-setup.exe",
     );
-    assert.equal(portable.sha256, "0156875764C4A67FA7B70C306BD1EDB67A588F9C5067E5F9277BAA935B407377");
-    assert.equal(portable.bytes, 9470604);
-    assert.equal(portable.hostedOn, "github-releases");
-    assert.equal(rel.platforms.windows_installer.available, false);
+    assert.equal(installer.sha256, "34ACF901E778384001A70F58065B12799FBACACB1DB866DFE4B93762CB580BBA");
+    assert.equal(installer.bytes, 9989364);
+    assert.equal(installer.hostedOn, "github-releases");
+    assert.equal(rel.platforms.windows_x64_portable.available, false);
+    assert.equal(rel.version, "0.1.0");
+    assert.equal(installer.freshOnly, true);
+    assert.equal(installer.signed, false);
+    assert.equal(installer.checksumUrl, installer.url.replace(installer.filename, "SHA256SUMS.txt"));
 
     for (const p of ["/", "/app", "/download", "/app.js", "/style.css", "/sw.js"]) {
       const r = await fetch(`${base}${p}`);
@@ -1421,6 +1458,12 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
         `Expected no-cache, must-revalidate for ${p}`,
       );
     }
+    for (const policy of ["privacy", "terms", "telemetry"]) {
+      const page = await fetch(base + "/" + policy);
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get("content-type"), /text\/html/);
+      assert.match(await page.text(), /<h1>/);
+    }
     const appHtml = await (await fetch(`${base}/app`)).text();
     assert.match(appHtml, /<title>PageMaster Studio<\/title>/);
 
@@ -1429,7 +1472,7 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
     assert.match(appJs, /return openLandingView\(\);/);
 
     const swJs = await (await fetch(`${base}/sw.js`)).text();
-    assert.match(swJs, /pagemaster-shell-v10/);
+    assert.match(swJs, /pagemaster-shell-v11/);
     assert.match(swJs, /SW_UPDATED/);
     assert.match(swJs, /client\.navigate/);
   } finally {

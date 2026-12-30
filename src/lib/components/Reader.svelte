@@ -7,11 +7,12 @@
 
   interface Props {
     bookId: string;
+    initialPageId?: string | null;
     onBack: () => void;
     onEdit?: (pageId?: string | null) => void;
   }
 
-  let { bookId, onBack, onEdit }: Props = $props();
+  let { bookId, initialPageId = null, onBack, onEdit }: Props = $props();
 
   let loaded = $state<BookWithPages | null>(null);
   let error = $state<string | null>(null);
@@ -19,14 +20,27 @@
   // Shared page position so switching Flat <-> 3D never resets to the cover.
   let pageIndex = $state(0);
 
+  function resolveInitialPageIndex(
+    book: BookWithPages,
+    targetPageId: string | null | undefined,
+  ): number {
+    if (!targetPageId) return 0;
+    const idx = book.pages.findIndex((p) => p.id === targetPageId);
+    return idx >= 0 ? idx + 1 : 0;
+  }
+
   $effect(() => {
     let active = true;
+    const targetPageId = initialPageId;
     loaded = null;
     error = null;
     pageIndex = 0;
     getBook(bookId)
       .then((result) => {
-        if (active) loaded = result;
+        if (active) {
+          loaded = result;
+          pageIndex = resolveInitialPageIndex(result, targetPageId);
+        }
       })
       .catch((e: unknown) => {
         if (active) error = e instanceof Error ? e.message : String(e);

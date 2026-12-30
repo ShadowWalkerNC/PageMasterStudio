@@ -681,7 +681,7 @@ fn is_art_media(media: &str) -> bool {
     )
 }
 
-fn validate_and_decode_raster(bytes: &[u8]) -> Result<(&'static str, String), String> {
+fn validate_and_decode_raster(bytes: &[u8]) -> Result<(&'static str, String, (u32, u32)), String> {
     if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err("EPUB image exceeds 10 MiB limit or is empty.".into());
     }
@@ -696,7 +696,7 @@ fn validate_and_decode_raster(bytes: &[u8]) -> Result<(&'static str, String), St
     let decoded = image::load_from_memory_with_format(bytes, format)
         .map_err(|_| "EPUB image failed to decode cleanly.".to_string())?;
     let thumb = make_thumbnail_data_uri(&decoded)?;
-    Ok((ext, thumb))
+    Ok((ext, thumb, decoded.dimensions()))
 }
 
 fn make_thumbnail_data_uri(img: &DynamicImage) -> Result<String, String> {
@@ -818,6 +818,7 @@ struct ExtractedImage {
     alt: String,
     caption: String,
     wrap_hint: bool,
+    unlabeled_enlarge_control: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1065,6 +1066,7 @@ impl<'a> ChapterExtractor<'a> {
             alt: String::new(),
             caption: String::new(),
             wrap_hint: false,
+            unlabeled_enlarge_control: false,
         }));
         Ok(())
     }
@@ -1385,11 +1387,24 @@ impl<'a> ChapterExtractor<'a> {
         }
 
         let wrap_hint = wrap || Self::has_wrap_hint(img);
+        // Preserve small illustrations unless the original file name explicitly denotes a
+        // display control and there is no authored alt, caption or other accessible label.
+        let unlabeled_enlarge_control = path
+            .rsplit('/')
+            .next()
+            .and_then(|file| file.rsplit_once('.'))
+            .is_some_and(|(stem, _)| stem.to_ascii_lowercase().ends_with("_enlarge"))
+            && raw_alt.trim().is_empty()
+            && raw_cap.trim().is_empty()
+            && ["title", "aria-label", "aria-labelledby"]
+                .iter()
+                .all(|attr| img.attr(attr).unwrap_or("").trim().is_empty());
         self.events.push(ChapterEvent::Image(ExtractedImage {
             path,
             alt: image_alt,
             caption,
             wrap_hint,
+            unlabeled_enlarge_control,
         }));
         Ok(())
     }
@@ -1784,7 +1799,7 @@ pub fn inspect_epub_bytes_for_import(
             if is_admitted_raster(media) {
                 let raw = archive.read(cov_path, MAX_IMAGE_BYTES)?;
                 match validate_and_decode_raster(&raw) {
-                    Ok((ext, _thumb)) => {
+                    Ok((ext, _thumb, _dimensions)) => {
                         cover_image_payload = Some((ext.to_string(), raw));
                         checklist.has_cover = true;
                     }
@@ -1799,15 +1814,15 @@ pub fn inspect_epub_bytes_for_import(
     }
 
     // Cache decoded inline images & thumbnails by archive path
-    let mut decoded_images: HashMap<String, (String, Vec<u8>, String)> = HashMap::new();
+    let mut decoded_images: HashMap<String, (String, Vec<u8>, String, (u32, u32))> = HashMap::new();
     for ch in &chapters_data {
         for ev in &ch.events {
             if let ChapterEvent::Image(img) = ev {
                 if !decoded_images.contains_key(&img.path) {
                     let raw = archive.read(&img.path, MAX_IMAGE_BYTES)?;
                     match validate_and_decode_raster(&raw) {
-                        Ok((ext, thumb)) => {
-                            decoded_images.insert(img.path.clone(), (ext.to_string(), raw, thumb));
+                        Ok((ext, thumb, dimensions)) => {
+                            decoded_images.insert(img.path.clone(), (ext.to_string(), raw, thumb, dimensions));
                         }
                         Err(e) => warnings.push(format!("Skipped image {}: {e}", img.path)),
                     }
@@ -1938,6 +1953,20 @@ pub fn inspect_epub_bytes_for_import(
                     cur_chars += formatted.len();
                 }
                 ChapterEvent::Image(img) => {
+                    // Do not promote an unlabeled, icon-sized enlarge control to book artwork.
+                    // Use intrinsic decoded dimensions, never untrusted HTML size attributes.
+                    if img.unlabeled_enlarge_control
+                        && decoded_images
+                            .get(&img.path)
+                            .is_some_and(|(_, _, _, (w, h))| *w <= 32 && *h <= 32)
+                    {
+                        checklist.inline_images -= 1;
+                        warnings.push(format!(
+                            "Skipped decorative enlarge control at {}; source EPUB unchanged.",
+                            img.path
+                        ));
+                        continue;
+                    }
                     if cur_img.is_some() || cur_chars > MAX_PAGE_TARGET_CHARS / 2 {
                         flush_spread(
                             &mut spreads,
@@ -2062,7 +2091,7 @@ pub fn inspect_epub_bytes_for_import(
 
         let (image_payload, thumb_uri, image_alt, caption, wrap_hint) = match sp.image {
             Some(img) => {
-                if let Some((ext, raw, thumb)) = decoded_images.get(&img.path) {
+                if let Some((ext, raw, thumb, _dimensions)) = decoded_images.get(&img.path) {
                     let wrap = img.wrap_hint || !blank(&sp.pagemaster_text);
                     (
                         Some((ext.clone(), raw.clone())),
@@ -2347,6 +2376,69 @@ mod tests {
 </container>"#;
 
     #[test]
+    fn skips_only_unlabeled_tiny_enlarge_controls_without_losing_words_or_art() {
+        let tiny = tiny_png(40, 120, 190);
+        let mut cursor = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 48, Rgba([22, 33, 44, 255])))
+            .write_to(&mut cursor, ImageFormat::Png)
+            .unwrap();
+        let large = cursor.into_inner();
+        let opf = r#"<package xmlns="http://www.idpf.org/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Fixture</dc:title><dc:creator>Fixture Author</dc:creator></metadata>
+  <manifest>
+    <item id="c" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+    <item id="small" href="control_enlarge.png" media-type="image/png"/>
+    <item id="icon" href="meaningful_icon.png" media-type="image/png"/>
+    <item id="large" href="painting_enlarge.png" media-type="image/png"/>
+    <item id="cover" href="cover_enlarge.png" media-type="image/png" properties="cover-image"/>
+  </manifest><spine><itemref idref="c"/></spine>
+</package>"#;
+        let chapter = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<p>Before the button.</p><img src="control_enlarge.png" alt=""/><p>After the button.</p>
+<img src="control_enlarge.png" alt=""/>
+<img src="meaningful_icon.png" alt=""/><p>A small image is still art.</p>
+<img src="control_enlarge.png" alt="Tiny compass"/><p>A labelled tiny image matters.</p>
+<figure><img src="control_enlarge.png" alt=""/><figcaption>Compass caption.</figcaption></figure>
+<img src="painting_enlarge.png" alt=""/><p>A large illustration remains.</p>
+<img src="meaningful_icon.png" alt=""/><p>Repeated illustrations remain.</p>
+<img src="control_enlarge.png" title="A labelled pointer"/><p>Labels matter.</p>
+</body></html>"#;
+        let build = |body: &str| build_synthetic_epub(vec![
+            ("mimetype", b"application/epub+zip".to_vec()),
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes().to_vec()),
+            ("OEBPS/content.opf", opf.as_bytes().to_vec()),
+            ("OEBPS/chapter.xhtml", body.as_bytes().to_vec()),
+            ("OEBPS/control_enlarge.png", tiny.clone()),
+            ("OEBPS/meaningful_icon.png", tiny.clone()),
+            ("OEBPS/painting_enlarge.png", large.clone()),
+            ("OEBPS/cover_enlarge.png", tiny.clone()),
+        ]);
+        let epub = build(chapter);
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("fixture.epub");
+        fs::write(&source, &epub).unwrap();
+        let (report, prepared) = inspect_epub_for_import(&source).unwrap();
+        // The control-free fixture is the exact expected page sequence, words and artwork.
+        let without_controls = chapter.replacen(r#"<img src="control_enlarge.png" alt=""/>"#, "", 2);
+        let (expected, expected_prepared) =
+            inspect_epub_bytes_for_import(&build(&without_controls), None).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), epub);
+        assert_eq!(report.pages, expected.pages);
+        assert_eq!(report.checklist.inline_images, 6);
+        assert_eq!(report.checklist.captions, 1);
+        assert_eq!(report.warnings.iter().filter(|w| w.contains("Skipped decorative enlarge control")).count(), 2);
+        assert_eq!(prepared.cover_image, Some(("png".to_string(), tiny.clone())));
+        assert_eq!(
+            prepared.pages.iter().map(|p| (&p.text, &p.image)).collect::<Vec<_>>(),
+            expected_prepared.pages.iter().map(|p| (&p.text, &p.image)).collect::<Vec<_>>()
+        );
+        assert_eq!(prepared.pages.iter().filter(|p| p.image.is_some()).count(), 6);
+        assert!(report.pages.iter().any(|p| p.image_alt == "Tiny compass"));
+        assert!(report.pages.iter().any(|p| p.caption == "Compass caption."));
+        assert!(report.pages.iter().any(|p| p.pagemaster_text.contains("Before the button.") && p.pagemaster_text.contains("After the button.")));
+    }
+
+    #[test]
     fn inspects_rich_epub_preserving_cover_toc_emphasis_figures_footnotes_pagebreaks_and_fixed_layout() {
         let cover_png = tiny_png(180, 70, 40);
         let fig_png = tiny_png(40, 120, 190);
@@ -2478,7 +2570,7 @@ mod tests {
 
         // Commit to DB with overrides, then verify assets & undo
         let db_dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&crate::db::db_path(db_dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&crate::db::db_path(db_dir.path())).unwrap();
         let before_books = db.list_books().unwrap().len();
 
         // Wrong SHA must fail
@@ -2610,7 +2702,7 @@ mod tests {
         assert!(!rep.is_fixed_layout);
 
         let db_dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&crate::db::db_path(db_dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&crate::db::db_path(db_dir.path())).unwrap();
         let sample_id = db
             .list_books()
             .unwrap()

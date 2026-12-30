@@ -5,6 +5,7 @@
     exportEpub,
     exportPdf,
     importBackup,
+    importOfflinePack,
     listBooks,
     readCoverImage,
   } from "../api";
@@ -18,7 +19,7 @@
   import SpineShelf from "./SpineShelf.svelte";
 
   type SortMode = "updated" | "title" | "author";
-  type AudienceFilter = "all" | "faith-family" | "kids" | "middle" | "older";
+  type AudienceFilter = "all" | "faith-family" | "kids" | "middle" | "young-adult" | "adult";
 
   interface Props {
     viewMode: "spine" | "3d" | "list";
@@ -179,10 +180,12 @@
   function matchesAudience(book: Book, filter: AudienceFilter): boolean {
     if (filter === "all") return true;
     if (filter === "faith-family") return isFaithFamilyBook(book);
+    if (book.is_sample) return false;
     const band = book.age_band.replace(/[–—]/g, "-");
     if (filter === "kids") return isKidsAgeBand(band);
     if (filter === "middle") return band === "8-12" || band === "10-13";
-    return band === "14-18" || band === "Adult" || band === "College";
+    if (filter === "young-adult") return band === "14-18";
+    return band === "Adult" || band === "College";
   }
 
   let hiddenQaCount = $derived(
@@ -296,17 +299,19 @@
     }
   }
 
-  async function handleImport() {
+  async function handleImport(kind:"backup"|"offline-pack"="backup") {
     if (importing) return;
     importing = true;
     actionError = null;
     menuOpen = false;
     importMenuOpen = false;
     try {
-      const imported = await importBackup();
+      const imported = kind==="offline-pack" ? await importOfflinePack() : await importBackup();
       if (imported) {
         books = [...(books ?? []), imported.book];
-        toastSuccess(`Imported “${imported.book.title}”.`);
+        toastSuccess(kind==="offline-pack"
+          ? `Saved “${imported.book.title}” for local reading. Keep the original descriptor and archive; no publication clearance is granted.`
+          : `Imported “${imported.book.title}”.`);
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -419,10 +424,15 @@
             type="button"
             class="btn btn-secondary btn-compact"
             role="menuitem"
-            onclick={handleImport}
+            onclick={()=>handleImport("backup")}
             disabled={importing}
           >
             {importing ? "Importing…" : "Import Backup (.pagemaster)"}
+          </button>
+          <button type="button" class="btn btn-secondary btn-compact" role="menuitem"
+            onclick={()=>handleImport("offline-pack")} disabled={importing}
+            title="Download the descriptor and matching .pagemaster from PageMaster in your browser, then choose both. This saves one verified local reading copy; no automatic network or sharing.">
+            Import Verified Offline Pack
           </button>
           {#if onImportEpub}
             <button
@@ -483,7 +493,7 @@
               Long-form EPUB
             </button>
           {/if}
-          {#if isReviewMode && onOpenArtwork}
+          {#if onOpenArtwork}
             <button
               type="button"
               class="btn btn-secondary btn-compact"
@@ -569,9 +579,10 @@
     >
       <option value="all">All shelves</option>
       <option value="faith-family">Faith &amp; Family</option>
-      <option value="kids">Kids (0–9)</option>
-      <option value="middle">Middle (8–13)</option>
-      <option value="older">Teen &amp; Adult</option>
+      <option value="kids">Picture Books (0–9)</option>
+      <option value="middle">Middle Grade (8–13)</option>
+      <option value="young-adult">Young Adult (14–18)</option>
+      <option value="adult">Adult &amp; College</option>
     </select>
     <select
       class="layout-select shelf-filter-select"
@@ -630,7 +641,7 @@
     <p>Import a real book backup or create a book from your own manuscript. Everything stays private on this computer.</p>
     <div class="empty-shelf-actions">
       <button type="button" class="btn btn-primary" onclick={onNew}>+ Create Your First Book</button>
-      <button type="button" class="btn btn-secondary" onclick={handleImport} disabled={importing}>
+      <button type="button" class="btn btn-secondary" onclick={()=>handleImport("backup")} disabled={importing}>
         {importing ? "Importing…" : "Import Backup (.pagemaster)"}
       </button>
       {#if onImportEpub}
@@ -648,7 +659,7 @@
         Show {hiddenQaCount} QA test {hiddenQaCount === 1 ? "book" : "books"}
       </button>
       <button type="button" class="btn btn-primary" onclick={onNew}>+ Create Your First Book</button>
-      <button type="button" class="btn btn-secondary" onclick={handleImport} disabled={importing}>
+      <button type="button" class="btn btn-secondary" onclick={()=>handleImport("backup")} disabled={importing}>
         {importing ? "Importing…" : "Import Backup (.pagemaster)"}
       </button>
       {#if onImportEpub}

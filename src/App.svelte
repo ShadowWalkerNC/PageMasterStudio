@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import wordmark from "../assets/brand/wordmark.svg";
   import * as api from "./lib/api";
   import {
     exportPdf,
@@ -22,7 +23,7 @@
   type BuilderTab = "spread" | "studio" | "narration";
   type View =
     | { name: "shelf" }
-    | { name: "reader"; bookId: string }
+    | { name: "reader"; bookId: string; initialPageId?: string | null }
     | { name: "storyboard"; bookId: string; initialPageId?: string | null; initialTab?: BuilderTab }
     | { name: "new" }
     | { name: "artwork"; returnTo?: { bookId: string; pageId: string | null; tab: BuilderTab }; initialReferenceMode?: boolean }
@@ -212,7 +213,7 @@
   <header class="app-header">
     <div class="header-inner">
       <button type="button" class="brand-btn" onclick={goShelf} disabled={view.name==="storyboard"} title={view.name==="storyboard"?"Use Builder Back to leave safely":"Return to your library"} aria-label="PageMaster Studio home">
-        <span class="brand-mark" aria-hidden="true">PM</span>
+        <img class="brand-mark" src={wordmark} alt="" aria-hidden="true" />
         <span class="brand-text">
           <span class="brand-title">PageMaster Studio</span>
           <span class="brand-sub">Offline Book Studio</span>
@@ -261,10 +262,11 @@
         />
       {/key}
     {:else if view.name === "longform"}
-      <LongformReader onBack={goShelf} />
+      <LongformReader onBack={goShelf} {reduceMotion} />
     {:else if view.name === "reader"}
       <Reader
         bookId={view.bookId}
+        initialPageId={view.initialPageId ?? null}
         onBack={goShelf}
         onEdit={(pageId) => {
           if (view.name === "reader") {
@@ -288,9 +290,9 @@
         }}
         onEpubImported={(imported) => handleEpubImported(imported, true)}
         onBack={goShelf}
-        onRead={() => {
+        onRead={(pageId) => {
           if (view.name === "storyboard") {
-            view = { name: "reader", bookId: view.bookId };
+            view = { name: "reader", bookId: view.bookId, initialPageId: pageId ?? null };
           }
         }}
       />

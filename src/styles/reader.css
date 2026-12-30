@@ -1,4 +1,4 @@
-/* PageMaster Studio — Modular Quiet Reader Stylesheet
+/* PageMaster Studio â€” Modular Quiet Reader Stylesheet
  * Responsive layout for .reader-topbar, .reader-bottom-bar, .quiet-stage-center,
  * trim-true .reader-cover containment, .quiet-open-book spread & gutter,
  * .wrap-art float + shape-outside wrapping, edge-tap & arrow turns,
@@ -82,9 +82,15 @@
 
 .quiet-reader-shell .reader-topbar .btn,
 .quiet-reader-shell .reader-bottom-bar .btn {
-  min-height: 34px;
-  padding: 0.2rem 0.55rem;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.25rem 0.65rem;
   font-size: 0.84rem;
+}
+
+.quiet-reader-shell .reader-topbar .btn-primary,
+.quiet-reader-shell .reader-bottom-bar .btn-primary {
+  min-height: 48px;
 }
 
 .quiet-reader-shell .reader-show-controls-pill {
@@ -92,7 +98,8 @@
   top: 0.5rem;
   right: 0.6rem;
   z-index: 30;
-  min-height: 36px;
+  min-height: 44px;
+  min-width: 44px;
   padding: 0.25rem 0.7rem;
   font-size: 0.82rem;
   opacity: 0.92;
@@ -209,8 +216,8 @@
   background: transparent;
   color: var(--reader-chrome-ink, #3b2d1f);
   opacity: 0.55;
-  width: 2rem;
-  min-width: 1.75rem;
+  width: 2.75rem;
+  min-width: 44px;
   min-height: 48px;
   flex-shrink: 0;
   border-radius: 8px;
@@ -256,6 +263,11 @@
   touch-action: pan-y;
 }
 
+.quiet-reader-shell .reader-cover:has(.reader-cover-art) {
+  padding: 0;
+  position: relative;
+}
+
 .quiet-reader-shell .quiet-cover-body {
   width: 100%;
   height: 100%;
@@ -263,22 +275,67 @@
   gap: 0.4rem;
 }
 
+.quiet-reader-shell .reader-cover:has(.reader-cover-art) .quiet-cover-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 0;
+  gap: 0;
+}
+
+.quiet-reader-shell .reader-cover:has(.reader-cover-art) .reader-cover-accent {
+  display: none;
+}
+
 .quiet-reader-shell .reader-cover-art {
   flex: 1 1 0;
   min-height: 0;
-  max-height: 68%;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: 100%;
   margin: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+
+.quiet-reader-shell .reader-cover:has(.reader-cover-art) .reader-cover-art {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
 }
 
 .quiet-reader-shell .reader-cover-art img {
-  max-height: 100%;
+  width: 100%;
+  height: 100%;
   max-width: 100%;
-  height: auto;
-  width: auto;
-  object-fit: contain;
+  max-height: 100%;
+  object-fit: cover;
+  object-position: center;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.quiet-reader-shell .reader-cover:has(.reader-cover-art) .reader-cover-meta {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  padding: clamp(0.9rem, 2.4vw, 1.45rem) clamp(0.75rem, 2vw, 1.25rem) clamp(0.65rem, 1.8vw, 1rem);
+  box-sizing: border-box;
+  background: var(
+    --reader-cover-scrim,
+    linear-gradient(
+      180deg,
+      rgba(18, 12, 8, 0) 0%,
+      rgba(18, 12, 8, 0.72) 42%,
+      rgba(18, 12, 8, 0.9) 100%
+    )
+  );
+  color: #fffdf8;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.48);
 }
 
 /* ==========================================================================
@@ -348,15 +405,27 @@
   margin: 0 auto 0.5rem;
 }
 
-.quiet-sheet.screen-page .quiet-plate img,
-.quiet-sheet.screen-page.reader-layout-full-bleed.has-art .reader-art img,
-.quiet-sheet.screen-page .quiet-plate img.fit-cover {
+.quiet-sheet.screen-page .quiet-plate img:not(.fit-cover) {
   display: block;
   flex: none;
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: var(--screen-art-height, 14rem);
+  object-fit: contain;
+}
+
+.quiet-sheet.screen-page .quiet-plate img.fit-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: var(--screen-art-height, 14rem);
+  object-fit: cover;
+}
+
+.quiet-sheet.screen-page .quiet-plate img.fit-contain,
+.quiet-companion-sheet .quiet-companion-plate img.fit-contain {
   object-fit: contain;
 }
 
@@ -503,7 +572,7 @@
    Compact Framing: 1100x650, 800x1000, 430x900
    ========================================================================== */
 
-/* Short desktop (e.g. 1100x650, 1280x720) — keep page & art well above fold */
+/* Short desktop (e.g. 1100x650, 1280x720) â€” keep page & art well above fold */
 @media (max-height: 760px) {
   .is-reader .app-main {
     padding: 0.2rem 0.4rem;
@@ -514,12 +583,12 @@
   }
 
   .quiet-reader-shell .reader-topbar {
-    min-height: 36px;
+    min-height: 44px;
     padding: 0.15rem 0.45rem;
   }
 
   .quiet-reader-shell .reader-bottom-bar {
-    min-height: 40px;
+    min-height: 44px;
     padding: 0.2rem 0.45rem;
   }
 
@@ -537,7 +606,7 @@
     padding: 0.65rem 1rem 0.45rem;
   }
 
-  .quiet-sheet.screen-page .quiet-plate img {
+  .quiet-sheet.screen-page:not(.is-picture-full-bleed) .quiet-plate img:not(.fit-cover) {
     max-height: min(36vh, var(--screen-art-height, 11rem));
   }
 }
@@ -558,13 +627,13 @@
   }
 
   .reader-edge-turn {
-    width: 1.5rem;
-    min-width: 1.5rem;
-    font-size: 1.35rem;
+    width: 2.75rem;
+    min-width: 44px;
+    font-size: 1.45rem;
   }
 }
 
-/* Mobile / 200% zoom (e.g. 430x900) — keep bottom bar compact on one row for nav */
+/* Mobile / 200% zoom (e.g. 430x900) â€” keep bottom bar compact on one row for nav */
 @media (max-width: 40rem) {
   .quiet-reader-shell .reader-bottom-bar .reader-nav {
     width: 100%;
@@ -610,16 +679,16 @@
   }
 
   .reader-edge-turn {
-    width: 1.2rem;
-    min-width: 1.2rem;
-    font-size: 1.2rem;
+    width: 2.75rem;
+    min-width: 44px;
+    font-size: 1.3rem;
   }
 
   .quiet-reader-shell .quiet-sheet.screen-page {
     padding: 0.55rem 0.65rem 0.4rem;
   }
 
-  .quiet-sheet.screen-page .quiet-plate img {
+  .quiet-sheet.screen-page:not(.is-picture-full-bleed) .quiet-plate img:not(.fit-cover) {
     max-height: min(32vh, var(--screen-art-height, 10rem));
   }
 }
@@ -667,6 +736,51 @@
   z-index: 2;
   background: transparent !important;
   overflow: hidden;
+}
+
+.quiet-sheet.is-picture-full-bleed:not(.is-contain-plate),
+.quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate),
+.quiet-sheet.screen-page.reader-layout-full-bleed.has-art:not(.is-contain-plate) {
+  padding: 0 !important;
+}
+
+.quiet-sheet.screen-page.reader-layout-full-bleed.has-art:not(.is-contain-plate) .reader-art,
+.quiet-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-plate.is-full-bleed-plate,
+.quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-companion-plate.is-full-bleed-plate {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 0;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  pointer-events: none;
+}
+
+.quiet-sheet.screen-page.reader-layout-full-bleed.has-art:not(.is-contain-plate) .reader-art img,
+.quiet-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-plate.is-full-bleed-plate img,
+.quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-companion-plate.is-full-bleed-plate img {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  object-position: center 35%;
+  border-radius: 0 !important;
+}
+
+.quiet-sheet.is-picture-full-bleed:not(.is-contain-plate) .screen-flow,
+.quiet-sheet.screen-page.reader-layout-full-bleed.has-art:not(.is-contain-plate) .screen-flow,
+.quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-companion-body {
+  padding: clamp(0.65rem, 1.6vw, 1.1rem);
+  box-sizing: border-box;
 }
 
 .quiet-sheet.is-picture-full-bleed .quiet-plate.is-full-bleed-plate,
@@ -734,7 +848,9 @@
 }
 
 .quiet-sheet.is-picture-full-bleed.is-contain-plate .quiet-plate.is-full-bleed-plate img,
-.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-plate.is-full-bleed-plate img {
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-plate.is-full-bleed-plate img,
+.quiet-sheet.is-contain-plate .reader-art img,
+.quiet-sheet.screen-page .quiet-plate img.fit-contain {
   object-fit: contain !important;
   object-position: center center !important;
   padding: 0.25rem !important;
@@ -799,34 +915,70 @@
 .quiet-companion-sheet.is-shared-spread-leaf .quiet-companion-prose {
   position: relative;
   z-index: 2;
-  margin: auto 0 0.25rem;
+  margin: auto 0 0.25rem !important;
+  width: 100%;
   max-width: 100%;
   max-height: 58%;
   overflow: hidden;
   padding: 0.55rem 0.85rem;
   border-radius: 10px;
-  background: var(--reader-overlay-bg, rgba(255, 253, 248, 0.9));
+  background: var(--reader-overlay-bg, #fffdf8);
   color: var(--reader-page-ink, var(--ink));
   border: 1px solid var(--reader-overlay-border, rgba(185, 166, 138, 0.72));
   box-shadow: var(--reader-overlay-shadow, 0 6px 20px rgba(38, 29, 21, 0.22));
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
   box-sizing: border-box;
 }
 
+/* Match the existing companion paragraph rhythm when the reader focuses
+   the other leaf. Keep caption, typography, and art positioning untouched. */
+.quiet-sheet.screen-page.is-picture-full-bleed .story-render p,
+.quiet-sheet.screen-page.is-shared-spread-leaf .story-render p {
+  margin: 0 0 0.7rem;
+}
+.quiet-sheet.screen-page.is-picture-full-bleed .story-render p:last-child,
+.quiet-sheet.screen-page.is-shared-spread-leaf .story-render p:last-child {
+  margin-bottom: 0;
+}
+
 @media (min-width: 52rem) {
-  .quiet-open-book > .quiet-sheet.is-picture-full-bleed.is-left-leaf,
+  .quiet-open-book > .quiet-sheet.is-picture-full-bleed:not(.is-contain-plate).is-left-leaf .screen-flow,
+  .quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate).is-left .quiet-companion-body {
+    padding-right: clamp(1.35rem, 2.6vw, 2.2rem);
+  }
+
+  .quiet-open-book > .quiet-sheet.is-picture-full-bleed:not(.is-contain-plate).is-right-leaf .screen-flow,
+  .quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate).is-right .quiet-companion-body {
+    padding-left: clamp(1.35rem, 2.6vw, 2.2rem);
+  }
+
+  .quiet-open-book > .quiet-sheet.is-picture-full-bleed.is-contain-plate.is-left-leaf,
   .quiet-open-book > .quiet-sheet.is-shared-spread-leaf.is-left-leaf,
-  .quiet-companion-sheet.is-picture-full-bleed.is-left,
+  .quiet-companion-sheet.is-picture-full-bleed.is-contain-plate.is-left,
   .quiet-companion-sheet.is-shared-spread-leaf.is-left {
     padding-right: clamp(1.35rem, 2.6vw, 2.2rem);
   }
 
-  .quiet-open-book > .quiet-sheet.is-picture-full-bleed.is-right-leaf,
+  .quiet-open-book > .quiet-sheet.is-picture-full-bleed.is-contain-plate.is-right-leaf,
   .quiet-open-book > .quiet-sheet.is-shared-spread-leaf.is-right-leaf,
-  .quiet-companion-sheet.is-picture-full-bleed.is-right,
+  .quiet-companion-sheet.is-picture-full-bleed.is-contain-plate.is-right,
   .quiet-companion-sheet.is-shared-spread-leaf.is-right {
     padding-left: clamp(1.35rem, 2.6vw, 2.2rem);
   }
+}
+
+.quiet-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-sheet-page-num,
+.quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate) .quiet-companion-page-num {
+  position: absolute;
+  bottom: 0.55rem;
+  right: 0.7rem;
+  margin-top: 0;
+}
+
+.quiet-sheet.is-picture-full-bleed:not(.is-contain-plate).is-left-leaf .quiet-sheet-page-num,
+.quiet-companion-sheet.is-picture-full-bleed:not(.is-contain-plate).is-left .quiet-companion-page-num {
+  left: 0.7rem;
+  right: auto;
 }
 
 .quiet-sheet.is-picture-full-bleed .quiet-sheet-page-num,
@@ -837,7 +989,7 @@
   z-index: 2;
   margin-top: 0.25rem;
   align-self: flex-end;
-  background: var(--reader-overlay-bg, rgba(255, 253, 248, 0.9));
+  background: var(--reader-overlay-bg, #fffdf8);
   color: var(--reader-page-ink, var(--ink));
   padding: 0.08rem 0.48rem;
   border-radius: 999px;
@@ -859,4 +1011,92 @@
   color: var(--reader-page-muted, var(--ink-soft));
   margin: 0.35rem 0 0;
   line-height: 1.3;
+}
+
+
+/* Text-safe picture pages: there is no authored safe region, so every text
+   panel is deliberately outside the illustration, not painted over it. */
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .screen-flow {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .quiet-sheet-body,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-body {
+  justify-content: flex-start !important;
+  overflow: visible !important;
+}
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-body {
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+.quiet-sheet.is-picture-full-bleed.is-contain-plate .reader-text-block,
+.quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-prose {
+  flex: 0 0 auto !important;
+  overflow: visible !important;
+  max-height: none !important;
+}
+.quiet-sheet .reader-text-block.art-only,
+.quiet-companion-sheet .quiet-companion-prose.art-only {
+  display: none !important;
+}
+/* A genuine shared illustration is still rendered once. When either leaf has
+   text, art and copy occupy separate grid rows and the source is contained. */
+.quiet-open-book.is-shared-spread-art.is-separate-spread-copy {
+  grid-template-rows: minmax(0, 52%) minmax(0, 1fr);
+}
+.quiet-open-book.is-separate-spread-copy .spread-shared-backdrop {
+  position: relative;
+  inset: auto;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-height: 0;
+}
+.quiet-open-book.is-separate-spread-copy .spread-shared-backdrop img {
+  object-fit: contain;
+  object-position: center !important;
+}
+.quiet-open-book.is-separate-spread-copy > .quiet-sheet,
+.quiet-open-book.is-separate-spread-copy > .quiet-companion-sheet {
+  grid-row: 2;
+  min-height: 0;
+  background: var(--reader-sheet-bg, #fffdf8) !important;
+}
+.quiet-open-book.is-separate-spread-copy .screen-flow,
+.quiet-open-book.is-separate-spread-copy .quiet-companion-body {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.quiet-open-book.is-separate-spread-copy .quiet-sheet-body,
+.quiet-open-book.is-separate-spread-copy .quiet-companion-body {
+  justify-content: flex-start;
+}
+.quiet-open-book.is-separate-spread-copy .reader-text-block,
+.quiet-open-book.is-separate-spread-copy .quiet-companion-prose {
+  margin: 0 !important;
+  max-height: none;
+  overflow: visible;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.quiet-reader-shell .reader-bottom-bar .reader-count {
+  inline-size: 10rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+/* A wrapped range must not resize the measured page and change its own
+   pagination. Reserve two lines even for short labels, allowing larger text. */
+.is-reader .quiet-reader-shell .reader-bottom-bar .reader-nav .btn.reader-count {
+  line-height: 1.2;
+  padding-block: .25rem;
+  min-height: max(var(--pm-compact-target, 44px), calc(2lh + .5rem + 6px));
+}
+.reader-edition-label {
+  font-size: .72rem;
+  color: var(--reader-chrome-ink, var(--ink-soft));
+}
+@media (max-width: 52rem) {
+  .quiet-reader-shell .reader-bottom-bar .reader-count { inline-size: 8rem; }
 }

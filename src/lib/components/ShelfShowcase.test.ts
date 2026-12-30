@@ -18,6 +18,7 @@ vi.mock("../api", () => ({
   exportPdf: vi.fn(),
   exportEpub: vi.fn(),
   importBackup: vi.fn(),
+  importOfflinePack: vi.fn(),
   pickAndInspectContentBundle: vi.fn(),
   commitContentBundle: vi.fn(),
   discardContentBundle: vi.fn(),
@@ -233,6 +234,36 @@ describe("SpineShelf cover showcase", () => {
   });
 });
 
+it("imports one explicitly chosen verified offline pack and never calls ordinary backup or network",async()=>{
+  localStorage.clear();mockedApi.listBooks.mockResolvedValue([makeBook()]);
+  const downloaded=makeBook({id:"downloaded-id",title:"Downloaded fictional pack"});
+  mockedApi.importOfflinePack.mockResolvedValueOnce({book:downloaded,pages:[]});
+  const host=mountComponent(Shelf,{viewMode:"list",isReviewMode:false,onViewModeChange:vi.fn(),onOpen:vi.fn(),onEdit:vi.fn(),onNew:vi.fn()});
+  await vi.waitFor(()=>{flushSync();expect(host.querySelectorAll(".book-card")).toHaveLength(1);});
+  host.querySelector<HTMLButtonElement>('button[aria-controls="library-import-menu"]')!.click();flushSync();
+  const action=[...host.querySelectorAll<HTMLButtonElement>('#library-import-menu [role="menuitem"]')].find(b=>b.textContent?.trim()==="Import Verified Offline Pack")!;
+  expect(action.title).toContain("choose both");action.click();
+  await vi.waitFor(()=>{flushSync();expect(host.querySelectorAll(".book-card")).toHaveLength(2);expect(host.textContent).toContain("Downloaded fictional pack");});
+  expect(mockedApi.importOfflinePack).toHaveBeenCalledOnce();expect(mockedApi.importBackup).not.toHaveBeenCalled();
+  mockedApi.importOfflinePack.mockRejectedValueOnce(new Error("This offline pack edition already exists."));
+  host.querySelector<HTMLButtonElement>('button[aria-controls="library-import-menu"]')!.click();flushSync();
+  [...host.querySelectorAll<HTMLButtonElement>('#library-import-menu [role="menuitem"]')].find(b=>b.textContent?.trim()==="Import Verified Offline Pack")!.click();
+  await vi.waitFor(()=>{flushSync();expect(host.textContent).toContain("This offline pack edition already exists.");});
+  expect(host.querySelectorAll(".book-card")).toHaveLength(2);
+});
+
+it("exposes local illustrations in normal library while leaving review bundle gate closed",async()=>{
+  mockedApi.getRuntimeMode.mockResolvedValue(false);mockedApi.listBooks.mockResolvedValue([makeBook()]);
+  const open=vi.fn();
+  const host=mountComponent(Shelf,{viewMode:"list",isReviewMode:false,onViewModeChange:vi.fn(),onOpen:vi.fn(),onEdit:vi.fn(),onNew:vi.fn(),onOpenArtwork:open});
+  await vi.waitFor(()=>{flushSync();expect(host.querySelector(".book-card")).not.toBeNull();});
+  const menu=host.querySelector<HTMLButtonElement>('button[aria-controls="library-menu"]')!;menu.click();flushSync();
+  const action=[...host.querySelectorAll<HTMLButtonElement>('#library-menu [role="menuitem"]')].find(b=>b.textContent?.trim()==="Illustrations");
+  expect(action).toBeTruthy();action!.click();expect(open).toHaveBeenCalledOnce();
+  host.querySelector<HTMLButtonElement>('button[aria-controls="library-import-menu"]')!.click();flushSync();
+  expect(host.querySelector("#library-import-menu")?.textContent).not.toContain("Import Bundle");
+});
+
 describe("Shelf cover loading and Import Backup wiring", () => {
   it("fetches cover URIs for books with cover_image and wires Import Backup", async () => {
     const initialBooks = [
@@ -298,7 +329,7 @@ describe("Shelf cover loading and Import Backup wiring", () => {
     ).toBe(false);
   });
 
-  it("uses trim-accurate --trim-aspect, unified Complete badge, and non-destructive QA filter", async () => {
+  it("uses trim-accurate --trim-aspect, unified Text complete badge, and non-destructive QA filter", async () => {
     localStorage.clear();
     const books = [
       makeBook({
@@ -329,7 +360,7 @@ describe("Shelf cover loading and Import Backup wiring", () => {
     expect(spineHost.querySelector(".spine-cover-thumb")?.getAttribute("style")).toContain(
       "--trim-aspect: 8.5 / 11",
     );
-    expect(spineHost.querySelector(".badge-done")?.textContent?.trim()).toBe("Complete");
+    expect(spineHost.querySelector(".badge-done")?.textContent?.trim()).toBe("Text complete");
 
     const cardHost = mountComponent(BookCard, {
       book: books[0],
@@ -346,7 +377,7 @@ describe("Shelf cover loading and Import Backup wiring", () => {
     expect(cardHost.querySelector(".book-card-cover")?.getAttribute("style")).toContain(
       "--trim-aspect: 8.5 / 11",
     );
-    expect(cardHost.querySelector(".badge-done")?.textContent?.trim()).toBe("Complete");
+    expect(cardHost.querySelector(".badge-done")?.textContent?.trim()).toBe("Text complete");
 
     mockedApi.listBooks.mockResolvedValue(books);
     const shelfHost = mountComponent(Shelf, {
@@ -496,7 +527,7 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
   expect(Array.from(host.querySelectorAll("#library-menu button")).some((b) => /Import (Backup|EPUB|Bundle)/.test(b.textContent ?? ""))).toBe(false);
 
   const badges = Array.from(host.querySelectorAll(".book-card .badge")).map((b) => b.textContent?.trim());
-  expect(badges).toContain("Complete");
+  expect(badges).toContain("Text complete");
   expect(badges).toContain("In progress");
 
   // Sort by title places Alpha Tale first
@@ -506,13 +537,17 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
   flushSync();
   expect(host.querySelector(".book-card h3")?.textContent?.trim()).toBe("Alpha Tale");
 
-  // Audience filter isolates Teen & Adult book
+  // Audience filter isolates Young Adult (14-18) separately from Adult & College
   const audSel = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by audience"]')!;
-  audSel.value = "older";
+  audSel.value = "young-adult";
   audSel.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
   expect(host.querySelectorAll(".book-card").length).toBe(1);
   expect(host.textContent).toContain("Storybook 6");
+  audSel.value = "adult";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll(".book-card").length).toBe(0);
   audSel.value = "all";
   audSel.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
@@ -802,7 +837,7 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
   localStorage.clear();
  });
 
- it("groups books into collection shelves (Faith & Family, Picture, Middle, Teen & Adult), renders upright full-bleed covers, and filters Faith & Family", async () => {
+ it("groups books into unified R5.5 collection shelves (Faith & Family, Picture, Middle, Young Adult, Adult & College), renders upright full-bleed covers, and filters each section", async () => {
   localStorage.clear();
   const books = [
     makeBook({
@@ -815,6 +850,7 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
     }),
     makeBook({ id: "pic-1", title: "Peter Rabbit", age_band: "4-7", trim: "trade-6x9" }),
     makeBook({ id: "mid-1", title: "Basket of Flowers", age_band: "10-13", trim: "trade-6x9" }),
+    makeBook({ id: "ya-1", title: "Young Adult Journey", age_band: "14-18", trim: "trade-6x9" }),
     makeBook({ id: "old-1", title: "Classic Essay", age_band: "Adult", trim: "portrait-8.5x11" }),
   ];
   mockedApi.listBooks.mockResolvedValue(books);
@@ -830,7 +866,7 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
 
   await vi.waitFor(() => {
     flushSync();
-    expect(host.querySelectorAll("button.book-spine").length).toBe(4);
+    expect(host.querySelectorAll("button.book-spine").length).toBe(5);
     expect(host.querySelector("button.book-spine.has-cover-art")).not.toBeNull();
   });
 
@@ -839,9 +875,10 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
   );
   expect(sectionLabels).toEqual([
     "Faith & Family",
-    "Picture Books (Ages 0–9)",
-    "Middle Grade & Classics (Ages 8–13)",
-    "Teen & Adult",
+    "Picture Books (Ages 4-7)",
+    "Middle Grade & Classics (Ages 10-13)",
+    "Young Adult (Ages 14–18)",
+    "Adult & College",
   ]);
 
   const coverSpine = host.querySelector("button.book-spine.has-cover-art")!;
@@ -856,6 +893,18 @@ describe("full multi-shelf bookcase and search/filter/sort",()=>{
   flushSync();
   expect(host.querySelectorAll("button.book-spine").length).toBe(1);
   expect(host.querySelector(".bookcase-shelf-label")?.textContent?.trim()).toBe("Faith & Family");
+
+  audSel.value = "young-adult";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll("button.book-spine").length).toBe(1);
+  expect(host.querySelector(".bookcase-shelf-label")?.textContent?.trim()).toBe("Young Adult (Ages 14–18)");
+
+  audSel.value = "adult";
+  audSel.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+  expect(host.querySelectorAll("button.book-spine").length).toBe(1);
+  expect(host.querySelector(".bookcase-shelf-label")?.textContent?.trim()).toBe("Adult & College");
   localStorage.clear();
  });
 });

@@ -998,7 +998,9 @@ main {
 .landing-shot img {
   display: block;
   width: 100%;
-  height: auto;
+  height: 14rem;
+  margin-bottom: .6rem;
+  object-fit: contain;
   border-radius: 6px;
 }
 .landing-shot figcaption {
@@ -1076,3 +1078,8 @@ main {
   .topbar-actions .btn { flex: 1 1 auto; min-height: 44px; font-size: 0.82rem; padding: 0.35rem 0.6rem; }
   .landing-ctas .btn { width: 100%; }
 }
+
+.release-consent { display: flex; align-items: center; gap: .65rem; min-height: 48px; }
+.release-consent input { width: 1.25rem; height: 1.25rem; flex: none; }
+.release-file, .download-primary .onboarding-steps, .download-actions a { overflow-wrap: anywhere; }
+.download-primary .checksum-box { white-space: pre-wrap; overflow-wrap: anywhere; }

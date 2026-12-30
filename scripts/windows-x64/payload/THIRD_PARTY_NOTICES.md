@@ -1,0 +1,7 @@
+# Third-party notices – PageMaster Studio 0.1.0
+
+PageMaster project declares MIT OR Apache-2.0. The original MIT notice is unchanged. LICENSE-APACHE is the official complete Apache-2.0 text, replacing a malformed historical notice; no relicensing or ownership change.
+
+THIRD_PARTY_LICENSE_TEXTS.zip contains exact prior upstream license/notice texts and corresponding package inventories, not software or user data. The 237-item conservative Windows Cargo normal dependency graph (includes proc macros and possible build-only entries) is unchanged at the exact Cargo.lock. Additional five absent native license files resolved using upstream evidence: alloc-stdlib, selectors (official MPL text and preserved source pointers), webview2-com, webview2-com-macros, webview2-com-sys. The conservative frontend lock inventory and exact upstream attributions are included; the reproduced frontend bundle audit lists 120 module entries and verifies exclusion of is-reference, locate-character and svelte/compiler. @types/estree exact cached MIT attribution is included. Retain all actual upstream copyright statements and license terms for shipped components.
+
+The original source archives for the five listed Mozilla Public License components are in MPL-SOURCES.zip. See MPL-SOURCE-ACCESS.md for versions, checksums and source locations. WebView2 is a separate prerequisite. The optional voice helper has its own notices. This package does not include model weights or the optional voice runtime.

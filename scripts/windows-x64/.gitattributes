@@ -1,0 +1,5 @@
+# The release preflight checks the exact bytes, including line endings.
+*.nsi -text
+*.ps1 -text
+*.json -text
+payload/** -text

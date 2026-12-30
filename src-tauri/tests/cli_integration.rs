@@ -617,6 +617,11 @@ fn import_epub_and_backup_roundtrip_and_data_dir_env() {
     let expected_db = db_path(&data_root.join("app-data"));
     assert!(!expected_db.exists(), "--dry-run import must not create DB");
 
+    // Review CLI and desktop must start with the same empty shelf.
+    let first_list = run_cli(&["list", "--json"], &[("PAGEMASTER_DATA_DIR", &data_root)]);
+    assert_eq!(first_list.status.code(), Some(0));
+    assert_eq!(parse_json_stdout(&first_list)["data"]["count"], 0);
+
     // 2. Real import --epub into PAGEMASTER_DATA_DIR
     let imp_epub = run_cli(
         &[
@@ -635,6 +640,9 @@ fn import_epub_and_backup_roundtrip_and_data_dir_env() {
     assert_eq!(imp_json["data"]["book"]["title"], "River Override Title");
     assert_eq!(imp_json["data"]["report"]["checklist"]["has_cover"], true);
     assert!(expected_db.is_file(), "PAGEMASTER_DATA_DIR must write <root>/app-data/pagemaster.db");
+    let imported_list = run_cli(&["list", "--json"], &[("PAGEMASTER_DATA_DIR", &data_root)]);
+    assert_eq!(imported_list.status.code(), Some(0));
+    assert_eq!(parse_json_stdout(&imported_list)["data"]["count"], 1);
 
     // 3. Export backup from that book, then import into a second temp DB twice (collision-safe idempotency)
     let bak_file = dir.path().join("river.pagemaster");
@@ -678,4 +686,95 @@ fn import_epub_and_backup_roundtrip_and_data_dir_env() {
     assert_eq!(b2.book.title, "River Override Title");
     assert!(opened2.read_cover_image_bytes(&id1).unwrap().is_some());
     assert!(opened2.read_cover_image_bytes(&id2).unwrap().is_some());
+}
+
+
+#[test]
+fn private_backup_cli_requires_explicit_unencrypted_consent_and_restores_scope() {
+    use pagemaster_lib::db::{CreatePrivateEditionInput,compute_master_revision};
+    use pagemaster_lib::models::{NewBookInput,SavePageInput,TRIM_SQUARE_8X8};
+    let tmp=tempfile::tempdir().unwrap();
+    let src=tmp.path().join("source");fs::create_dir(&src).unwrap();
+    let source_db=db_path(&src);
+    let db=Database::open_empty_review(&source_db).unwrap();
+    let master=db.create_book(&NewBookInput{title:"Synthetic private template".into(),author:"QA".into(),age_band:"4-7".into(),page_count:4,trim:TRIM_SQUARE_8X8.into()}).unwrap();
+    for p in &master.pages{
+        db.save_page(&SavePageInput{id:master.book.id.clone(),page_id:p.id.clone(),original_text:p.text.clone(),text:"A synthetic page.".into(),text_align:p.text_align.clone(),font_size:p.font_size.clone(),layout:p.layout.clone(),image_alt:String::new(),caption:String::new(),image_fit:p.image_fit.clone()}).unwrap();
+    }
+    let master=db.get_book(&master.book.id).unwrap();
+    let ed=db.create_private_edition(&CreatePrivateEditionInput{master_book_id:master.book.id.clone(),expected_master_revision:compute_master_revision(&master.book,&master.pages),edition_title:"Synthetic private copy".into(),slot_values:Default::default(),dedication_note:None,art_profile:None,affected_scene_targets:vec![]}).unwrap().edition;
+    drop(db);
+    let backup=tmp.path().join("private.pagemaster");let db_arg=source_db.to_str().unwrap();let file=backup.to_str().unwrap();
+    let denied=run_cli(&["--json","--db",db_arg,"export-backup",&ed.book.id,"--out",file],&[]);
+    assert_eq!(denied.status.code(),Some(4));assert!(!backup.exists());
+    let allowed=run_cli(&["--json","--db",db_arg,"export-backup",&ed.book.id,"--out",file,"--allow-private-unencrypted"],&[]);
+    assert!(allowed.status.success());assert_eq!(parse_json_stdout(&allowed)["data"]["private_unencrypted"],true);
+    let frozen=fs::read(&backup).unwrap();
+    let duplicate=run_cli(&["--json","--db",db_arg,"export-backup",&ed.book.id,"--out",file,"--allow-private-unencrypted"],&[]);
+    assert_eq!(duplicate.status.code(),Some(4));assert_eq!(fs::read(&backup).unwrap(),frozen);
+    let restored_dir=tmp.path().join("restored");fs::create_dir(&restored_dir).unwrap();
+    let restored_db=db_path(&restored_dir);let restored=Database::open_empty_review(&restored_db).unwrap();
+    let copied=pagemaster_lib::import_book_backup_from_path(&restored,&backup).unwrap();
+    assert_ne!(copied.book.id,ed.book.id);assert_eq!(copied.pages.len(),4);
+    let meta=restored.get_private_edition_meta(&copied.book.id).unwrap().unwrap();
+    assert_eq!(meta.scope,"local-private");assert!(!meta.publication_allowed);
+    assert_eq!(meta.master_book_id,master.book.id);
+    assert!(restored.require_portable_export_allowed(&copied.book.id).is_err());
+}
+
+
+#[cfg(windows)]
+#[test]
+fn offline_pack_cli_explicit_identity_dry_run_import_and_duplicate_refusal(){
+    use pagemaster_lib::models::{NewBookInput,TRIM_SQUARE_8X8};
+    let tmp=tempfile::tempdir().unwrap();
+    // The CLI requires ordinary absolute paths, without aliases or device prefixes.
+    let full = tmp.path().canonicalize().unwrap();
+    let long = full.to_str().unwrap();
+    let profile = Path::new(long.strip_prefix(r"\\?\").unwrap_or(long));
+    let src=profile.join("source");fs::create_dir(&src).unwrap();
+    let db=Database::open_empty_review(&db_path(&src)).unwrap();
+    let book=db.create_book(&NewBookInput{title:"Synthetic pack CLI".into(),author:"QA".into(),age_band:"4-7".into(),page_count:4,trim:TRIM_SQUARE_8X8.into()}).unwrap();
+    for page in &book.pages {
+        db.save_page(&pagemaster_lib::models::SavePageInput {
+            id: book.book.id.clone(),
+            page_id: page.id.clone(),
+            original_text: page.text.clone(),
+            text: "One exact local test page.".into(),
+            text_align: page.text_align.clone(),
+            font_size: page.font_size.clone(),
+            layout: page.layout.clone(),
+            image_alt: String::new(),
+            caption: String::new(),
+            image_fit: page.image_fit.clone(),
+        }).unwrap();
+    }
+    let book=db.get_book(&book.book.id).unwrap();
+    let archive=profile.join("edition.pagemaster");
+    pagemaster_lib::export_book_backup_to_path(&db,&book,&archive).unwrap();
+    let bytes=fs::read(&archive).unwrap();
+    let desc=profile.join("descriptor.json");
+    fs::write(&desc,serde_json::to_vec(&serde_json::json!({
+        "format":"pagemaster-offline-pack","version":1,"edition_id":book.book.id,"title":book.book.title,
+        "archive_bytes":bytes.len(),"archive_sha256":pagemaster_lib::studio::sha256_hex(&bytes),
+        "access":"owner-private","download_path":"/api/books/qa-pack/download"
+    })).unwrap()).unwrap();
+    let target=profile.join("target");fs::create_dir(&target).unwrap();
+    let dest=db_path(&target);
+    let d=dest.to_str().unwrap();let a=archive.to_str().unwrap();let p=desc.to_str().unwrap();
+    let dry=run_cli(&["--json","--dry-run","--db",d,"import-offline-pack","--descriptor",p,"--archive",a],&[]);
+    assert!(dry.status.success());assert!(!dest.exists());
+    let value=parse_json_stdout(&dry);assert_eq!(value["data"]["inspection"]["archive_identity_verified"],true);assert_eq!(value["data"]["inspection"]["content_import_validation_pending"],true);
+    drop(Database::open_empty_review(&dest).unwrap());
+    let imported=run_cli(&["--json","--db",d,"import-offline-pack","--descriptor",p,"--archive",a],&[]);
+    assert!(imported.status.success());let value=parse_json_stdout(&imported);assert_eq!(value["data"]["publication_clearance"],false);
+    let id=value["data"]["book"]["id"].as_str().unwrap().to_string();
+    assert_ne!(id,book.book.id);
+    let duplicate=run_cli(&["--json","--db",d,"import-offline-pack","--descriptor",p,"--archive",a],&[]);
+    assert_eq!(duplicate.status.code(),Some(4));
+    let target_db=Database::open_empty_review(&dest).unwrap();
+    assert_eq!(target_db.list_books().unwrap().len(),1);
+    assert_eq!(target_db.get_book(&id).unwrap().pages[0].text,"One exact local test page.");
+    assert!(target_db.require_portable_export_allowed(&id).is_err());
+    assert_eq!(fs::read(&archive).unwrap(),bytes);
 }

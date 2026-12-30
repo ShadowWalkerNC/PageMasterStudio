@@ -20,7 +20,7 @@ use crate::asset_library::{ASSET_ROLES, LABEL_MAX, META_MAX};
 use crate::db::{
     ArchiveArtworkAssignmentImport, ArchiveBackupSidecar, ArchiveBookImport,
     ArchiveNarrationMetaImport, ArchivePageImport, ArchiveReaderStateImport,
-    ArchiveSceneReferenceImport, Database, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_PAGE_TEXT_BYTES,
+    ArchiveSceneReferenceImport, ArchivePrivateEdition, Database, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_PAGE_TEXT_BYTES,
     SCENE_REFERENCE_ROLES, audio_ext_for_mime, ext_for_mime, is_safe_asset_filename,
     validate_audio_bytes, validate_image_bytes, write_file_atomic,
 };
@@ -44,6 +44,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub(crate) const ARCHIVE_FORMAT_ID: &str = "pagemaster-archive";
 pub(crate) const ARCHIVE_FORMAT_VERSION: u8 = 3;
+// Distinct format ID prevents older readers and the public web uploader from
+// interpreting a private edition as an ordinary shareable archive.
+const PRIVATE_ARCHIVE_FORMAT_ID: &str = "pagemaster-private-edition-backup";
+const PRIVATE_ARCHIVE_FORMAT_VERSION: u8 = 1;
 pub(crate) const ARCHIVE_LEGACY_ZIP_VERSION: u8 = 2;
 pub(crate) const MAX_ARCHIVE_BYTES: usize = 150 * 1024 * 1024;
 pub(crate) const MAX_ZIP_ENTRIES: usize = 196;
@@ -100,6 +104,32 @@ struct ArchiveSidecar {
     scene_references: Vec<ArchiveSceneReference>,
 }
 
+// Legacy Kokoro backups can record why no timing was produced. This is
+// archival metadata only, never evidence for synchronized playback.
+fn valid_unavailable_marker(raw: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Marker {
+        version: u8,
+        mode: String,
+        reason: String,
+    }
+
+    // Parse the original object so duplicate fields cannot disappear into a Value.
+    if raw.len() > crate::tts::MAX_TIMINGS_JSON_BYTES {
+        return false;
+    }
+    let Ok(marker) = serde_json::from_str::<Marker>(raw) else {
+        return false;
+    };
+    marker.version == 1
+        && marker.mode == "unavailable"
+        && !marker.reason.trim().is_empty()
+        && marker.reason.len() <= 256
+        && !marker.reason.chars().any(char::is_control)
+        && !contains_markup(&marker.reason)
+}
+
 fn is_lower_hex_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -141,6 +171,67 @@ fn default_ink_json() -> String {
     "[]".to_string()
 }
 
+// FlatReader saves one locator in note_text, not a note on a page named pm-bookmark.
+pub(crate) const BOOKMARK_PAGE_KEY: &str = "pm-bookmark";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ArchiveBookmark {
+    version: u8,
+    page_id: String,
+    page_position: usize,
+    word_index: usize,
+    updated_at: u64,
+}
+
+impl ArchiveBookmark {
+    fn parse(raw: &str, pages: &[ArchivePageImport]) -> Result<Self, &'static str> {
+        const INVALID: &str = "Invalid backup reader bookmark.";
+        // Serde also accepts positional arrays for structs. Only accept the reader's object.
+        if !raw.trim_start().starts_with('{') {
+            return Err(INVALID);
+        }
+        let bookmark: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        if bookmark.version != 1 || bookmark.updated_at > 8_640_000_000_000_000 {
+            return Err(INVALID);
+        }
+        if bookmark.page_id == "cover" {
+            return (bookmark.page_position == 0 && bookmark.word_index == 0)
+                .then_some(bookmark)
+                .ok_or(INVALID);
+        }
+        let index = bookmark.page_position.checked_sub(1).ok_or(INVALID)?;
+        let page = pages.get(index).filter(|p| p.id == bookmark.page_id).ok_or(INVALID)?;
+        // The reader numbers words across runs, including adjacent bold/italic runs.
+        use crate::richtext::Block;
+        let words = crate::richtext::parse_blocks(&page.text)
+            .into_iter()
+            .flat_map(|block| match block {
+                Block::Heading(runs) | Block::Paragraph(runs) => runs,
+            })
+            // Match JavaScript /\s+/ (BOM is whitespace, next-line U+0085 is not).
+            .map(|run| {
+                run.text
+                    .split(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+                    .filter(|part| !part.is_empty())
+                    .count()
+            })
+            .sum::<usize>();
+        if bookmark.word_index >= words {
+            return Err(INVALID);
+        }
+        Ok(bookmark)
+    }
+
+    pub(crate) fn remapped_json(&self, ids: &HashMap<String, String>) -> Result<String, &'static str> {
+        let mut mapped = self.clone();
+        if self.page_id != "cover" {
+            mapped.page_id = ids.get(&self.page_id).ok_or("Missing bookmark page.")?.clone();
+        }
+        serde_json::to_string(&mapped).map_err(|_| "Could not restore reader bookmark.")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ArchiveManifest {
     format: String,
@@ -151,6 +242,10 @@ struct ArchiveManifest {
     reader_state: Vec<ArchiveReaderState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidecar: Option<ArchiveSidecar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_edition: Option<ArchivePrivateEdition>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    reference_assets: std::collections::BTreeMap<String,String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,16 +302,58 @@ fn is_safe_archive_asset_path(path: &str) -> bool {
 }
 
 pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec<u8>, String> {
+    db.require_backup_export_allowed(&source.book.id)?;
+    let private_edition=match db.get_private_edition_meta(&source.book.id)?{
+        Some(meta)=>{
+            if &db.get_book(&source.book.id)?!=source{return Err("Private edition changed; reopen before backing up.".into());}
+            Some(ArchivePrivateEdition{meta,readiness:db.list_private_edition_scene_readiness(&source.book.id)?})
+        },
+        None=>None,
+    };
+    let private_sidecar=if private_edition.is_some(){Some(db.read_archive_backup_sidecar(&source.book.id)?)}else{None};
+    let private_notes=if private_edition.is_some(){Some(db.list_reader_state(&source.book.id)?)}else{None};
+
+    let mut private_remaining=MAX_ARCHIVE_BYTES as u64;
+    // Private media uses the same bounded no-alias handle checks as edition cloning.
+    fn private_media(db:&Database,id:&str,name:Option<&str>,audio:bool,remaining:&mut u64)->Result<Option<(String,Vec<u8>)>,String>{
+        let Some(name)=name else{return Ok(None);};
+        let bytes=db.read_private_edition_media(id,name,if audio{MAX_AUDIO_BYTES}else{MAX_IMAGE_BYTES},remaining)?;
+        let mime=if audio{validate_audio_bytes(&bytes)?.1}else{
+            let ext=crate::db::checked_private_image_extension(&bytes)?;
+            crate::db::mime_for_ext(ext).ok_or("Unsupported private image type.")?
+        };
+        Ok(Some((mime.to_owned(),bytes)))
+    }
     // Enforce complete book/page validation before building the archive.
-    let _ = publication::from_book(source)?;
+    crate::validate_book_backup(source, private_edition.is_some())?;
 
     let book = &source.book;
     let mut ordered: Vec<_> = source.pages.iter().collect();
     ordered.sort_unstable_by_key(|p| p.position);
 
     let mut asset_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut reference_assets=std::collections::BTreeMap::new();
+    if let Some(sidecar)=&private_sidecar{
+        for slot in &sidecar.scene_references{
+            if !is_lower_hex_sha256(&slot.sha256) || slot.asset_id!=format!("ast_{}",slot.sha256) || slot.provenance!="unverified/private"{
+                return Err("Private scene reference identity invalid.".into());
+            }
+            if reference_assets.contains_key(&slot.asset_id){continue;}
+            if reference_assets.len()>=64{return Err("Private backup exceeds 64 distinct reference images.".into());}
+            let bytes=db.read_reference_snapshot(&book.id,&slot.asset_id)?;
+            private_remaining=private_remaining.checked_sub(bytes.len() as u64).ok_or("Private backup reference total exceeds archive limit")?;
+            if slot.asset_id!=format!("ast_{}",studio::sha256_hex(&bytes)) || slot.sha256!=studio::sha256_hex(&bytes){
+                return Err("Private reference asset identity invalid.".into());
+            }
+            let ext=crate::asset_library::validate_asset_bytes(&bytes)?;
+            let path=format!("assets/reference-{}.{}",slot.sha256,ext);
+            reference_assets.insert(slot.asset_id.clone(),path.clone());
+            asset_entries.push((path,bytes));
+        }
+    }
 
-    let cover_image_rel = if let Some((mime, bytes)) = db.read_cover_image_bytes(&book.id)? {
+    let cover_source=if private_edition.is_some(){private_media(db,&book.id,book.cover_image.as_deref(),false,&mut private_remaining)?}else{db.read_cover_image_bytes(&book.id)?};
+    let cover_image_rel = if let Some((mime, bytes)) = cover_source {
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
             return Err("Cover image exceeds the 10 MiB limit.".into());
         }
@@ -229,10 +366,20 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
         None
     };
 
+    // Only coalesce illustrations when writing one entry per placement
+    // would exceed the ZIP entry budget. Keep ordinary small backups compatible.
+    let placements = ordered.iter().map(|p| {
+        usize::from(p.image_file.is_some()) + usize::from(p.audio_file.is_some())
+    }).sum::<usize>();
+    let share_images = private_edition.is_none()
+        && 1 + asset_entries.len() + placements > MAX_ZIP_ENTRIES;
+    let mut image_entries: HashMap<String, usize> = HashMap::new();
+    let mut expanded_bytes = asset_entries.iter().map(|(_, b)| b.len()).sum::<usize>();
     let mut page_metas = Vec::with_capacity(ordered.len());
     for page in ordered {
+        let image_source=if private_edition.is_some(){private_media(db,&book.id,page.image_file.as_deref(),false,&mut private_remaining)?}else{db.read_page_image_bytes(&book.id,&page.id)?};
         let page_image_rel =
-            if let Some((mime, bytes)) = db.read_page_image_bytes(&book.id, &page.id)? {
+            if let Some((mime, bytes)) = image_source {
                 if bytes.len() as u64 > MAX_IMAGE_BYTES {
                     return Err(format!(
                         "Page {} image exceeds the 10 MiB limit.",
@@ -241,15 +388,34 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
                 }
                 let ext = ext_for_mime(&mime)
                     .ok_or_else(|| "Unsupported page image format for backup.".to_string())?;
-                let rel = format!("assets/{}.{ext}", page.id);
-                asset_entries.push((rel.clone(), bytes));
-                Some(rel)
+                expanded_bytes += bytes.len();
+                if expanded_bytes > MAX_ARCHIVE_BYTES {
+                    return Err("Backup exceeds decompressed archive limit.".into());
+                }
+                let key = share_images.then(|| studio::sha256_hex(&bytes));
+                let existing = key.as_ref().and_then(|k| image_entries.get(k))
+                    .map(|&i| &asset_entries[i]).filter(|(_, data)| *data == bytes);
+                if let Some((rel, _)) = existing {
+                    Some(rel.clone())
+                } else {
+                    let rel = format!("assets/{}.{ext}", page.id);
+                    if let Some(k) = key {
+                        image_entries.insert(k, asset_entries.len());
+                    }
+                    asset_entries.push((rel.clone(), bytes));
+                    Some(rel)
+                }
             } else {
                 None
             };
 
+        if blank(&page.text) && page_image_rel.is_none() {
+            return Err(format!("Page {} is missing its illustration.", page.position));
+        }
+
+        let audio_source=if private_edition.is_some(){private_media(db,&book.id,page.audio_file.as_deref(),true,&mut private_remaining)?}else{db.read_page_audio_bytes(&book.id,&page.id)?};
         let page_audio_rel =
-            if let Some((mime, bytes)) = db.read_page_audio_bytes(&book.id, &page.id)? {
+            if let Some((mime, bytes)) = audio_source {
                 if bytes.len() as u64 > MAX_AUDIO_BYTES {
                     return Err(format!(
                         "Page {} audio exceeds the 15 MiB limit.",
@@ -258,6 +424,10 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
                 }
                 let ext = audio_ext_for_mime(&mime)
                     .ok_or_else(|| "Unsupported page audio format for backup.".to_string())?;
+                expanded_bytes += bytes.len();
+                if expanded_bytes > MAX_ARCHIVE_BYTES {
+                    return Err("Backup exceeds decompressed archive limit.".into());
+                }
                 let rel = format!("assets/{}-audio.{ext}", page.id);
                 asset_entries.push((rel.clone(), bytes));
                 Some(rel)
@@ -279,17 +449,34 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
         });
     }
 
-    let reader_state = db
-        .list_reader_state(&book.id)?
-        .into_iter()
-        .map(|s| ArchiveReaderState {
-            page_key: s.page_key,
-            note_text: s.note_text,
-            ink_json: s.ink_json,
-        })
-        .collect();
-
-    let raw_sidecar = db.read_archive_backup_sidecar(&book.id)?;
+    let reader_rows=match private_notes{Some(rows)=>rows,None=>db.list_reader_state(&book.id)?};
+    let reader_state=reader_rows.iter().map(|s|ArchiveReaderState{page_key:s.page_key.clone(),note_text:s.note_text.clone(),ink_json:s.ink_json.clone()}).collect();
+    let mut raw_sidecar=match private_sidecar{Some(sidecar)=>sidecar,None=>db.read_archive_backup_sidecar(&book.id)?};
+    if let Some(p)=&private_edition{
+        let ids=source.pages.iter().map(|page|page.id.as_str()).collect::<HashSet<_>>();
+        crate::db::validate_private_backup(p,&book.id,&ids,&book.credits,raw_sidecar.studio_config.as_ref())?;
+        // Optimistic consistency check before building the complete ZIP.
+        // Detect concurrent metadata-only edits as well as changed book/media paths.
+        if db.get_private_edition_meta(&book.id)?.as_ref()!=Some(&p.meta)
+            || db.list_private_edition_scene_readiness(&book.id)?!=p.readiness
+            || db.read_archive_backup_sidecar(&book.id)?!=raw_sidecar
+            || db.list_reader_state(&book.id)?!=reader_rows {
+            return Err("Private edition notes or provenance changed during backup; reopen before retrying.".into());
+        }
+        // Keep original audio and stale provenance, but never reintroduce
+        // unverifiable exact word cues as current after a private restore.
+        for nm in &mut raw_sidecar.narration_meta {
+            if nm.timings_json.trim().is_empty(){continue;}
+            let valid=source.pages.iter().find(|p|p.id==nm.page_id)
+                .and_then(|p|page_metas.iter().find(|m|m.id==p.id).and_then(|m|m.audio.as_ref()).and_then(|a|asset_entries.iter().find(|(path,_)|path==a)).map(|(_,audio)|(p,audio)))
+                .is_some_and(|(p,audio)|{
+                    let voice=nm.voice_name.strip_prefix("kokoro:").unwrap_or(&nm.voice_name);
+                    crate::tts::validate_narration_timings_json(&nm.timings_json,&crate::tts::story_to_spoken_text(&p.text),audio,voice).is_some()
+                });
+            if !valid {nm.timings_json.clear();}
+        }
+        if &db.get_book(&book.id)?!=source{return Err("Private edition changed during backup; reopen before retrying.".into());}
+    }
     let sidecar = if raw_sidecar.is_empty() {
         None
     } else {
@@ -338,8 +525,8 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
     };
 
     let manifest = ArchiveManifest {
-        format: ARCHIVE_FORMAT_ID.to_string(),
-        version: ARCHIVE_FORMAT_VERSION,
+        format: if private_edition.is_some(){PRIVATE_ARCHIVE_FORMAT_ID}else{ARCHIVE_FORMAT_ID}.to_string(),
+        version: if private_edition.is_some(){PRIVATE_ARCHIVE_FORMAT_VERSION}else{ARCHIVE_FORMAT_VERSION},
         book: ArchiveBookMeta {
             id: book.id.clone(),
             title: book.title.clone(),
@@ -357,6 +544,8 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
         pages: page_metas,
         reader_state,
         sidecar,
+        private_edition,
+        reference_assets,
     };
 
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)
@@ -366,6 +555,10 @@ pub(crate) fn encode_backup(db: &Database, source: &BookWithPages) -> Result<Vec
         return Err("Backup manifest exceeds the 4 MiB limit.".into());
     }
 
+    if asset_entries.len()+1>MAX_ZIP_ENTRIES{return Err("Backup contains too many assets.".into());}
+    if manifest_bytes.len() + expanded_bytes > MAX_ARCHIVE_BYTES{
+        return Err("Backup exceeds decompressed archive limit.".into());
+    }
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut cursor);
@@ -400,8 +593,35 @@ pub(crate) fn save_backup_to_path(
     source: &BookWithPages,
     path: &Path,
 ) -> Result<(), String> {
+    let private=db.get_private_edition_meta(&source.book.id)?.is_some();
     let bytes = encode_backup(db, source)?;
-    write_file_atomic(path, &bytes)
+    if !private {return write_file_atomic(path,&bytes);}
+    // Private backup is intentionally local and unencrypted. Refuse a
+    // reparse/UNC destination or overwrite. Publish a complete synced ZIP
+    // via atomic no-clobber hard link, then discard its owned temp name.
+    crate::validate_local_disk_path_syntax(path,"Private backup destination")?;
+    let parent=path.parent().ok_or("Choose an existing local folder for private backup.")?;
+    let canonical=crate::canonical_local_disk_dir(parent,"Private backup destination")?;
+    let name=path.file_name().and_then(|n|n.to_str()).ok_or("Invalid private backup filename.")?;
+    if !is_safe_asset_filename(name)||!name.to_ascii_lowercase().ends_with(".pagemaster"){
+        return Err("Use a private backup filename with letters, digits, hyphens or underscores and .pagemaster.".into());
+    }
+    let dest=canonical.join(name);
+    if !matches!(std::fs::symlink_metadata(&dest),Err(e) if e.kind()==std::io::ErrorKind::NotFound){
+        return Err("Choose a new filename; private backups never overwrite existing files.".into());
+    }
+    let tmp=canonical.join(format!(".pagemaster-private-{}.tmp",uuid::Uuid::new_v4()));
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+        .map_err(|e|format!("Could not create private backup temporary file: {e}"))?;
+    let result=file.write_all(&bytes).and_then(|_|file.sync_all());
+    drop(file);
+    if let Err(e)=result {let _=std::fs::remove_file(&tmp);return Err(format!("Could not write private backup: {e}"));}
+    if let Err(e)=std::fs::hard_link(&tmp,&dest){
+        let _=std::fs::remove_file(&tmp);
+        return Err(format!("Could not publish private backup without overwrite; choose a local filesystem supporting atomic file links: {e}"));
+    }
+    let _=std::fs::remove_file(&tmp);
+    Ok(())
 }
 
 pub(crate) fn import_backup_from_bytes(
@@ -413,7 +633,7 @@ pub(crate) fn import_backup_from_bytes(
     }
     // Auto-detect ZIP archive (.pagemaster) vs legacy v1 JSON.
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
-        import_zip_archive(db, bytes)
+        import_zip_archive(db, bytes, None)
     } else {
         let pub_data = publication::decode(bytes)?;
         db.import_publication(&pub_data)
@@ -586,7 +806,12 @@ fn validate_zip_central_directory(zip_bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, String> {
+pub(crate) fn import_verified_pack_from_bytes(db:&Database,pack:&crate::offline_pack::PackDescriptor,bytes:&[u8])->Result<BookWithPages,String>{
+    pack.verify_archive(bytes)?;
+    import_zip_archive(db,bytes,Some(pack))
+}
+
+fn import_zip_archive(db: &Database, zip_bytes: &[u8],pack:Option<&crate::offline_pack::PackDescriptor>) -> Result<BookWithPages, String> {
     validate_zip_central_directory(zip_bytes)?;
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|e| format!("Could not open backup archive: {e}"))?;
@@ -662,18 +887,27 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         .map_err(|e| format!("Could not read backup manifest JSON: {e}"))?;
 
     // Validate all manifest fields before touching disk or SQLite.
-    if manifest.format != ARCHIVE_FORMAT_ID {
-        return Err("This file is not a Pagemaster archive backup.".into());
+    let private=manifest.format==PRIVATE_ARCHIVE_FORMAT_ID;
+    if let Some(p)=pack{
+        if private || manifest.format!=ARCHIVE_FORMAT_ID || manifest.book.id!=p.edition_id || manifest.book.title!=p.title ||
+            !manifest.reader_state.is_empty() || !manifest.reference_assets.is_empty() ||
+            manifest.sidecar.as_ref().is_some_and(|s|s.studio_config.is_some()||!s.scene_prompts.is_empty()||!s.artwork_assignments.is_empty()||!s.scene_references.is_empty()){
+            return Err("Offline pack must match the approved edition/title and contain only the safe publication archive, without private annotations or studio references.".into());
+        }
     }
-    if manifest.version != ARCHIVE_FORMAT_VERSION && manifest.version != ARCHIVE_LEGACY_ZIP_VERSION
-    {
-        return Err(format!(
-            "Unsupported Pagemaster archive version: {}.",
-            manifest.version
-        ));
-    }
-    if manifest.version == ARCHIVE_LEGACY_ZIP_VERSION && manifest.sidecar.is_some() {
-        return Err("Legacy archive version 2 cannot contain sidecar metadata.".into());
+    if private {
+        if manifest.version!=PRIVATE_ARCHIVE_FORMAT_VERSION || manifest.private_edition.is_none() || manifest.sidecar.is_none(){
+            return Err("Invalid private edition backup format or missing provenance.".into());
+        }
+    } else {
+        if manifest.format!=ARCHIVE_FORMAT_ID{return Err("This file is not a Pagemaster archive backup.".into());}
+        if manifest.version!=ARCHIVE_FORMAT_VERSION && manifest.version!=ARCHIVE_LEGACY_ZIP_VERSION{
+            return Err(format!("Unsupported Pagemaster archive version: {}.",manifest.version));
+        }
+        if manifest.private_edition.is_some(){return Err("Private edition metadata requires the dedicated private archive format.".into());}
+        if manifest.version==ARCHIVE_LEGACY_ZIP_VERSION&&manifest.sidecar.is_some(){
+            return Err("Legacy archive version 2 cannot contain sidecar metadata.".into());
+        }
     }
     if !valid_identifier(&manifest.book.id) {
         return Err("Backup manifest has an invalid book ID.".into());
@@ -683,9 +917,14 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
     {
         return Err("Book timestamps are too long.".into());
     }
+    // V3 backups may contain complete long works and standalone illustrations.
+    // The ZIP, decompression, manifest and validated media bounds still apply.
+    let full_book = !private && pack.is_none() && manifest.version == ARCHIVE_FORMAT_VERSION;
+    let title_max = if full_book { publication::BACKUP_TITLE_MAX } else { TITLE_MAX_CHARS };
+    let page_max = if full_book { publication::BACKUP_PAGE_MAX } else { PAGE_COUNT_MAX };
     let title = manifest.book.title.trim();
-    if title.is_empty() || title.chars().count() > TITLE_MAX_CHARS || contains_markup(title) {
-        return Err("Book title must be plain text (1–120 characters).".into());
+    if title.is_empty() || title.chars().count() > title_max || contains_markup(title) {
+        return Err(format!("Book title must be plain text (1–{title_max} characters)."));
     }
     let author = manifest.book.author.trim();
     if author.is_empty() || author.chars().count() > AUTHOR_MAX_CHARS || contains_markup(author) {
@@ -701,12 +940,29 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
     validate_credits(&manifest.book.credits)?;
 
     let page_count = i64::try_from(manifest.pages.len()).unwrap_or(i64::MAX);
-    if !(PAGE_COUNT_MIN..=PAGE_COUNT_MAX).contains(&page_count) {
+    if !(PAGE_COUNT_MIN..=page_max).contains(&page_count) {
         return Err(format!(
-            "Book must contain between {PAGE_COUNT_MIN} and {PAGE_COUNT_MAX} pages."
+            "Book must contain between {PAGE_COUNT_MIN} and {page_max} pages."
         ));
     }
 
+    // Duplicate ZIP names are rejected above. A v3 illustration may be
+    // placed more than once, but never alias a cover, audio or reference asset.
+    // Charge repeated bytes before cloning any payloads into page records.
+    let mut seen_images = HashSet::new();
+    if full_book {
+        for path in manifest.pages.iter().filter_map(|p| p.image.as_deref()) {
+            if !seen_images.insert(path) {
+                let image = assets.get(path)
+                    .ok_or_else(|| format!("Backup archive is missing asset: {path}"))?;
+                cumulative_decompressed += image.len() as u64;
+                if cumulative_decompressed > MAX_ARCHIVE_BYTES as u64 {
+                    return Err("Repeated illustrations exceed the 150 MiB expanded limit.".into());
+                }
+            }
+        }
+    }
+    let mut page_images = HashSet::new();
     let mut referenced_assets: HashSet<String> = HashSet::new();
 
     let cover_image_data = if let Some(ref cover_path) = manifest.book.cover_image {
@@ -717,7 +973,7 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         let raw = assets
             .get(cover_path)
             .ok_or_else(|| format!("Backup archive is missing cover asset: {cover_path}"))?;
-        let ext = validate_image_bytes(raw)?;
+        let ext = if private||pack.is_some(){crate::db::checked_private_image_extension(raw)?}else{validate_image_bytes(raw)?};
         Some((ext.to_string(), raw.clone()))
     } else {
         None
@@ -728,13 +984,13 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
 
     for (index, page) in manifest.pages.iter().enumerate() {
         let number = index + 1;
-        if !valid_identifier(&page.id) {
+        if !valid_identifier(&page.id) || page.id == BOOKMARK_PAGE_KEY {
             return Err(format!("Page {number} is missing a valid stable ID."));
         }
         if !seen_page_ids.insert(page.id.as_str()) {
             return Err(format!("Page {number} has a duplicate page ID."));
         }
-        if blank(&page.text) {
+        if blank(&page.text) && !(full_book && page.image.is_some()) {
             return Err(format!("Page {number} is missing story text."));
         }
         if page.text.len() > MAX_PAGE_TEXT_BYTES {
@@ -755,15 +1011,18 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
             if !is_safe_archive_asset_path(img_path) {
                 return Err(format!("Page {number} has invalid asset path: {img_path}"));
             }
-            if !referenced_assets.insert(img_path.clone()) {
+            if !referenced_assets.insert(img_path.clone())
+                && !(full_book && page_images.contains(img_path))
+            {
                 return Err(format!(
                     "Page {number} references duplicate asset path: {img_path}"
                 ));
             }
+            page_images.insert(img_path.clone());
             let raw = assets
                 .get(img_path)
                 .ok_or_else(|| format!("Backup archive is missing asset: {img_path}"))?;
-            let ext = validate_image_bytes(raw)?;
+            let ext = if private||pack.is_some(){crate::db::checked_private_image_extension(raw)?}else{validate_image_bytes(raw)?};
             Some((ext.to_string(), raw.clone()))
         } else {
             None
@@ -801,6 +1060,24 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         });
     }
 
+    let mut reference_payloads=std::collections::BTreeMap::new();
+    if !manifest.reference_assets.is_empty(){
+        if !private || manifest.reference_assets.len()>64{
+            return Err("Reference payloads require a bounded private archive.".into());
+        }
+        for (id,path) in &manifest.reference_assets{
+            let sha=id.strip_prefix("ast_").ok_or("Invalid reference asset ID")?;
+            if !is_lower_hex_sha256(sha) || !referenced_assets.insert(path.clone()){
+                return Err("Invalid or aliased reference asset path".into());
+            }
+            let raw=assets.get(path).ok_or("Missing private reference image payload")?;
+            let ext=crate::asset_library::validate_asset_bytes(raw)?;
+            if path!=&format!("assets/reference-{sha}.{ext}") || studio::sha256_hex(raw)!=sha{
+                return Err("Reference asset hash or canonical path mismatch.".into());
+            }
+            reference_payloads.insert(id.clone(),raw.clone());
+        }
+    }
     for extra_asset in assets.keys() {
         if !referenced_assets.contains(extra_asset) {
             return Err(format!(
@@ -810,8 +1087,11 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
     }
 
     let mut imported_reader_state = Vec::with_capacity(manifest.reader_state.len());
+    let mut seen_bookmark = false;
     for rs in manifest.reader_state {
-        if rs.page_key != "cover" && !seen_page_ids.contains(rs.page_key.as_str()) {
+        let is_bookmark = rs.page_key == BOOKMARK_PAGE_KEY
+            && !private && pack.is_none() && manifest.version == ARCHIVE_FORMAT_VERSION;
+        if !is_bookmark && rs.page_key != "cover" && !seen_page_ids.contains(rs.page_key.as_str()) {
             continue;
         }
         if rs.note_text.chars().count() > READER_NOTE_MAX_CHARS {
@@ -825,7 +1105,16 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         if !parsed.is_array() {
             return Err("Backup private reader ink must be a JSON array.".into());
         }
-        imported_reader_state.push(ArchiveReaderStateImport {
+        if is_bookmark {
+            if seen_bookmark || parsed != serde_json::json!([]) {
+                return Err("Duplicate reader bookmark or unexpected bookmark ink.".into());
+            }
+            seen_bookmark = true;
+            let bookmark = ArchiveBookmark::parse(&rs.note_text, &imported_pages)?;
+            imported_reader_state.push(ArchiveReaderStateImport::Bookmark(bookmark));
+            continue;
+        }
+        imported_reader_state.push(ArchiveReaderStateImport::Annotation {
             page_key: rs.page_key,
             note_text: rs.note_text,
             ink_json: rs.ink_json,
@@ -914,14 +1203,36 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
                 return Err("Backup narration metadata timestamp is too long.".into());
             }
             let timings_trimmed = nm.timings_json.trim();
+            let mut stored_timings = timings_trimmed;
             if !timings_trimmed.is_empty() {
                 if timings_trimmed.len() > crate::tts::MAX_TIMINGS_JSON_BYTES {
                     return Err("Backup narration timings exceed the 64 KiB limit.".into());
                 }
                 let parsed: serde_json::Value = serde_json::from_str(timings_trimmed)
                     .map_err(|_| "Backup narration timings must be valid JSON.".to_string())?;
-                if !parsed.is_object() || !parsed.get("cues").is_some_and(|v| v.is_array()) {
+                let mode = parsed.get("mode").and_then(|v| v.as_str());
+                let measured = mode == Some("measured-segments");
+                if mode == Some("unavailable") {
+                    if private || pack.is_some() || !valid_unavailable_marker(&nm.timings_json) {
+                        return Err("Backup narration timings JSON is invalid.".into());
+                    }
+                    stored_timings = &nm.timings_json;
+                } else if !parsed.get(if measured { "segments" } else { "cues" }).is_some_and(|v| v.is_array()) {
                     return Err("Backup narration timings JSON is invalid.".into());
+                }
+                if measured {
+                    let audio=page.audio.as_ref().ok_or("Missing measured narration bytes")?;
+                    if crate::tts::validate_narration_timings_json(timings_trimmed,&crate::tts::story_to_spoken_text(&page.text),&audio.1,&nm.voice_name).is_none(){
+                        return Err("Backup measured phrase timings do not match exact local audio and story.".into());
+                    }
+                }
+            }
+            if (private||pack.is_some()) && !timings_trimmed.is_empty() {
+                let spoken=crate::tts::story_to_spoken_text(&page.text);
+                let voice=nm.voice_name.strip_prefix("kokoro:").unwrap_or(&nm.voice_name);
+                let audio=page.audio.as_ref().ok_or("Private backup missing narration bytes.")?;
+                if crate::tts::validate_narration_timings_json(timings_trimmed,&spoken,&audio.1,voice).is_none(){
+                    return Err("Private backup cannot restore invalid, stale or unverified narration timings.".into());
                 }
             }
             narration_meta.push(ArchiveNarrationMetaImport {
@@ -931,7 +1242,7 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
                 voice_name: nm.voice_name,
                 speech_rate: nm.speech_rate,
                 created_at: nm.created_at,
-                timings_json: timings_trimmed.to_string(),
+                timings_json: stored_timings.to_string(),
             });
         }
 
@@ -1034,12 +1345,22 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
             });
         }
 
+        let private_edition=manifest.private_edition;
+        if let Some(p)=&private_edition{
+            crate::db::validate_private_backup(p,&manifest.book.id,&seen_page_ids,&manifest.book.credits,studio_config.as_ref())?;
+            let refs:HashSet<_>=scene_references.iter().map(|r|r.asset_id.as_str()).collect();
+            if refs.len()!=reference_payloads.len() || reference_payloads.keys().any(|id|!refs.contains(id.as_str())){
+                return Err("Private scene reference bytes are missing or unbound.".into());
+            }
+        }
         let built = ArchiveBackupSidecar {
+            private_edition,
             studio_config,
             scene_prompts,
             narration_meta,
             artwork_assignments,
             scene_references,
+            reference_assets: reference_payloads,
         };
         if built.is_empty() {
             None
@@ -1067,7 +1388,10 @@ fn import_zip_archive(db: &Database, zip_bytes: &[u8]) -> Result<BookWithPages, 
         reader_state: imported_reader_state,
     };
 
-    db.import_archive_book_with_backup_sidecar(&import, imported_sidecar.as_ref())
+    match pack{
+        Some(p)=>db.import_archive_book_with_pack(&import,imported_sidecar.as_ref(),p),
+        None=>db.import_archive_book_with_backup_sidecar(&import,imported_sidecar.as_ref()),
+    }
 }
 
 #[cfg(test)]
@@ -1183,14 +1507,132 @@ mod tests {
             ],
             reader_state: Vec::new(),
             sidecar: None,
+            private_edition: None,
+            reference_assets: Default::default(),
         };
         serde_json::to_vec(&m).unwrap()
     }
 
     #[test]
-    fn lossless_pagemaster_zip_round_trip_and_collision_safe_reimport() {
+    fn bookmark_round_trip_remaps_only_the_target_page() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&valid_manifest_json("bookmark", None, None)).unwrap();
+        manifest["pages"][1]["text"] = "One **two**three".into();
+        let locator = serde_json::json!({
+            "version": 1, "pageId": "p2", "pagePosition": 2,
+            "wordIndex": 2, "updatedAt": 1_700_000_000_123_u64
+        });
+        let archive = |m: &serde_json::Value| {
+            build_custom_zip(vec![("manifest.json", serde_json::to_vec(m).unwrap())])
+        };
+        let book = import_backup_from_bytes(&db, &archive(&manifest)).unwrap();
+        db.save_reader_state(&book.book.id, "pm-bookmark", &locator.to_string(), "[]").unwrap();
+        db.save_reader_state(&book.book.id, "pm-unknown", "ignored", "[]").unwrap();
+        let exported = encode_backup(&db, &book).unwrap();
+        let copy = import_backup_from_bytes(&db, &exported).unwrap();
+        assert_ne!(copy.pages[1].id, book.pages[1].id);
+        let rows = db.list_reader_state(&copy.book.id).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].page_key, "pm-bookmark");
+        assert_eq!(rows[0].ink_json, "[]");
+        let mut expected = locator.clone();
+        expected["pageId"] = copy.pages[1].id.clone().into();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&rows[0].note_text).unwrap(), expected);
+
+        for (field, value) in [
+            ("pageId", "missing".into()),
+            ("pagePosition", 1.into()),
+            ("wordIndex", 3.into()),
+            ("wordIndex", (-1).into()),
+            ("version", 2.into()),
+            ("extra", "unexpected".into()),
+        ] {
+            let mut bad = locator.clone();
+            bad[field] = value;
+            manifest["reader_state"] = serde_json::json!([{
+                "page_key":"pm-bookmark", "note_text":bad.to_string(), "ink_json":"[]"
+            }]);
+            assert_eq!(
+                import_backup_from_bytes(&db, &archive(&manifest)).unwrap_err(),
+                "Invalid backup reader bookmark."
+            );
+        }
+        assert_eq!(db.list_books().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unavailable_timing_round_trip_is_ordinary_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let audio = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\xc0\x5d\0\0\x80\xbb\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&valid_manifest_json("timing", None, None)).unwrap();
+        m["pages"][0]["audio"] = "assets/p1-audio.wav".into();
+        m["sidecar"] = serde_json::json!({"narration_meta": [{
+            "page_id":"p1", "source_kind":"kokoro-offline-tts", "voice_name":"af_heart",
+            "text_sha256":studio::sha256_hex(b"One")
+        }]});
+        let archive = |manifest: &serde_json::Value| build_custom_zip(vec![
+            ("manifest.json", serde_json::to_vec(manifest).unwrap()),
+            ("assets/p1-audio.wav", audio.to_vec()),
+        ]);
+        let invalid = "Backup narration timings JSON is invalid.";
+        for raw in [
+            r#" {"version":1,"mode":"unavailable","reason":"model did not emit phoneme durations"} "#,
+            r#"{"version":1,"mode":"unavailable","reason":"no timings emitted"}"#,
+        ] {
+            m["sidecar"]["narration_meta"][0]["timings_json"] = raw.into();
+            let bytes = archive(&m);
+            let pack = crate::offline_pack::PackDescriptor {
+                format: "pagemaster-offline-pack".into(), version: 1,
+                edition_id: "timing".into(), title: "Safe Archive".into(),
+                archive_bytes: bytes.len() as u64, archive_sha256: studio::sha256_hex(&bytes),
+                access: "owner-private".into(), download_path: "/api/books/timing/download".into(),
+            };
+            assert_eq!(import_verified_pack_from_bytes(&db, &pack, &bytes).unwrap_err(), invalid);
+            let mut private = m.clone();
+            private["format"] = PRIVATE_ARCHIVE_FORMAT_ID.into();
+            private["version"] = PRIVATE_ARCHIVE_FORMAT_VERSION.into();
+            private["private_edition"] = serde_json::json!({"readiness":[], "meta":{
+                "book_id":"timing","master_book_id":"master","master_revision":"1",
+                "scope":"private","publication_allowed":false,"master_default_rights":"",
+                "master_content_notice":"","slot_values_json":"{}","art_profile_json":"{}","created_at":"1"
+            }});
+            assert_eq!(import_backup_from_bytes(&db, &archive(&private)).unwrap_err(), invalid);
+
+            let book = import_backup_from_bytes(&db, &bytes).unwrap();
+            let status = db.list_page_narration_status(&book.book.id).unwrap();
+            assert!(status[0].has_audio && !status[0].is_stale && status[0].timings_json.is_empty());
+            let exported = encode_backup(&db, &book).unwrap();
+            let mut zip = ZipArchive::new(Cursor::new(exported)).unwrap();
+            let restored: ArchiveManifest = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+            assert_eq!(restored.sidecar.unwrap().narration_meta[0].timings_json, raw);
+            let mut wav = Vec::new();
+            zip.by_name(restored.pages[0].audio.as_deref().unwrap()).unwrap().read_to_end(&mut wav).unwrap();
+            assert_eq!(wav, audio);
+        }
+        for bad in [
+            r#"{"version":2,"mode":"unavailable","reason":"none"}"#,
+            r#"{"version":1,"mode":"unavailable","reason":" "}"#,
+            r#"{"version":1,"mode":"unavailable","reason":"a\nb"}"#,
+            r#"{"version":1,"mode":"unavailable","reason":"<b>none</b>"}"#,
+            r#"{"version":1,"mode":"unavailable","reason":"none","reason":"again"}"#,
+            r#"{"version":1,"mode":"unavailable","reason":"none","extra":1}"#,
+            r#"{"version":1,"mode":"unavailable","reason":"none","cues":[]}"#,
+            r#"{"version":1,"mode":"unavailable","reason":"none","segments":[]}"#,
+            &serde_json::json!({"version":1,"mode":"unavailable","reason":"x".repeat(257)}).to_string(),
+        ] {
+            m["sidecar"]["narration_meta"][0]["timings_json"] = bad.into();
+            assert_eq!(import_backup_from_bytes(&db, &archive(&m)).unwrap_err(), invalid);
+        }
+    }
+
+    #[test]
+    fn lossless_pagemaster_zip_round_trip_and_collision_safe_reimport() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let created = db
             .create_book(&NewBookInput {
                 title: "Lantern Fox".into(),
@@ -1311,7 +1753,7 @@ mod tests {
     #[test]
     fn auto_detects_legacy_json_backup_on_import() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let json_path = dir.path().join("legacy.json");
         fs::write(
             &json_path,
@@ -1345,7 +1787,7 @@ mod tests {
     #[test]
     fn rejects_traversal_duplicates_unreferenced_assets_and_fake_images() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let png = tiny_png([10, 20, 30, 255]);
 
         // 1. Path traversal entry
@@ -1407,7 +1849,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_asset_entries_with_valid_png_payloads() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let png1 = tiny_png([10, 20, 30, 255]);
         let png2 = tiny_png([40, 50, 60, 255]);
 
@@ -1441,7 +1883,7 @@ mod tests {
     #[test]
     fn rejects_zip_bomb_exceeding_cumulative_decompressed_limit() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
 
         // 17 entries of 9.5 MB each = 161.5 MB decompressed (> 150 MiB = 157,286,400 bytes),
         // even though each individual entry is under 10 MiB and compresses tiny in the ZIP!
@@ -1470,7 +1912,7 @@ mod tests {
     #[test]
     fn rejects_zip64_eocd_offset_overflow_and_multidisk_without_panicking() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
 
         // 1. Crafted ZIP with ZIP64 EOCD Locator pointing to z64_offset = u64::MAX
         let mut overflow_zip = Vec::new();
@@ -1532,7 +1974,7 @@ mod tests {
     #[test]
     fn round_trips_catalog_age_bands_and_rejects_en_dash_in_backup_zip() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
 
         for band in ["7-9", "Adult"] {
             let created = db
@@ -1591,7 +2033,7 @@ mod tests {
     #[test]
     fn imports_old_v2_archive_and_round_trips_v4_metadata_and_reader_state() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
 
         // 1. Old v2 archive without dedication/credits/caption/reader_state imports cleanly (old-to-new).
         let old_manifest = serde_json::json!({
@@ -1679,7 +2121,7 @@ mod tests {
     #[test]
     fn round_trips_full_sidecar_studio_prompts_narration_provenance_and_references_including_collision_remap() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let created = db
             .create_book(&NewBookInput {
                 title: "Sidecar Roundtrip".into(),
@@ -1810,7 +2252,9 @@ mod tests {
         assert_eq!(p1_narr.source_kind, "recorded");
         assert_eq!(p1_narr.voice_name, "Fixture Voice");
         assert_eq!(p1_narr.speech_rate, 1);
-        assert!(p1_narr.timings_json.contains("sentence-aligned"));
+        // Legacy guessed cue data is stored for historical backup compatibility,
+        // but must not be returned as validated timing for live playback.
+        assert!(p1_narr.timings_json.is_empty());
 
         let copy_cover_target = db.review_artwork_target(&copy.book.id, None).unwrap();
         assert_eq!(copy_cover_target.assignment.unwrap().sha256, cover_hash);
@@ -1832,7 +2276,7 @@ mod tests {
     #[test]
     fn imports_older_v2_archive_without_sidecar_and_without_creating_sidecar_tables() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let v2_manifest = serde_json::json!({
             "format": "pagemaster-archive",
             "version": 2,
@@ -1884,7 +2328,7 @@ mod tests {
     #[test]
     fn rejects_backup_with_invalid_sidecar_references_and_missing_assets() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&db::db_path(dir.path())).unwrap();
+        let db = Database::open_seeded_test_fixture(&db::db_path(dir.path())).unwrap();
         let png = tiny_png([30, 60, 90, 255]);
         let wrong_hash = "0".repeat(64);
         let base_pages = serde_json::json!([
