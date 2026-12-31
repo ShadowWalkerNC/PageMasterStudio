@@ -16,8 +16,6 @@ const state = {
   accessModalSlug: null,
   feedbackInbox: null,
   releaseCounts: null,
-  feedbackOpen: false,
-  feedbackStatus: "",
   releaseInfo: null,
   releaseError: "",
   pageIndex: 0,
@@ -358,8 +356,6 @@ function renderTopbar() {
           if (state.audioEl) state.audioEl.pause();
           state.activeBook = null;
           state.offlineStatus = "";
-          state.feedbackOpen = false;
-          state.feedbackStatus = "";
           loadBooksAndRender();
         },
       }),
@@ -492,7 +488,7 @@ function renderLandingView() {
     ]),
     el("article", { class: "pillar-card" }, [
       el("h3", { text: "Per-Title Sharing Controls" }),
-      el("p", { text: "Share selected titles publicly, via unlisted token link, or behind a PIN — with separate download permissions, rights checks, and private feedback." }),
+      el("p", { text: "Share selected titles publicly, via unlisted token link, or behind a PIN — with separate download permissions and rights checks." }),
     ]),
   ]);
 
@@ -1319,7 +1315,7 @@ function renderShelf() {
           ? el("p", { class: "meta", text: `Optional reports since server start · Download clicks ${state.releaseCounts.downloadClick} · Installed ${state.releaseCounts.installed} · Problems ${state.releaseCounts.trouble}` })
           : null,
         state.feedbackInbox.length === 0
-          ? el("p", { class: "meta", text: "No private reader feedback submitted yet." })
+          ? el("p", { class: "meta", text: "No saved book feedback." })
           : el(
               "ul",
               { class: "feedback-list" },
@@ -2194,16 +2190,6 @@ function renderReader() {
             text: "Download",
           })
         : null,
-      el("button", {
-        class: "btn",
-        type: "button",
-        text: state.feedbackOpen ? "Close Feedback" : "Feedback",
-        onclick: () => {
-          state.feedbackOpen = !state.feedbackOpen;
-          state.feedbackStatus = "";
-          renderReader();
-        },
-      }),
       canSaveBookOffline(state.status)
         ? el("button", {
             class: "btn",
@@ -2222,54 +2208,6 @@ function renderReader() {
     ]),
   ]);
   mainEl.appendChild(toolbar);
-
-  if (state.feedbackOpen) {
-    const msgEl = el("textarea", {
-      rows: "2",
-      maxlength: "1000",
-      placeholder: "Send a private note to the book owner…",
-      "aria-label": "Private feedback message",
-    });
-    const senderEl = el("input", {
-      type: "text",
-      maxlength: "60",
-      placeholder: "Your name (optional)",
-      "aria-label": "Your name",
-    });
-    mainEl.appendChild(
-      el("form", {
-        class: "feedback-form",
-        onsubmit: async (e) => {
-          e.preventDefault();
-          const tokenQ = state.activeShareToken ? `?token=${encodeURIComponent(state.activeShareToken)}` : "";
-          const r = await fetch(`/api/books/${encodeURIComponent(data.slug)}/feedback${tokenQ}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              message: msgEl.value.trim(),
-              senderLabel: senderEl.value.trim(),
-              pageNumber: state.pageIndex > 0 ? state.pageIndex : null,
-            }),
-          });
-          if (!r.ok) {
-            const d = await r.json().catch(() => ({}));
-            state.feedbackStatus = d.error || "Could not send feedback.";
-          } else {
-            state.feedbackStatus = "Sent privately to the book owner. Thank you!";
-            msgEl.value = "";
-          }
-          renderReader();
-        },
-      }, [
-        senderEl,
-        msgEl,
-        el("button", { class: "btn btn-primary", type: "submit", text: "Send privately" }),
-      ]),
-    );
-  }
-  if (state.feedbackStatus) {
-    mainEl.appendChild(el("p", { class: "status-msg", role: "status", text: state.feedbackStatus }));
-  }
 
   if (state.offlineStatus) {
     mainEl.appendChild(el("p", { class: "status-msg", role: "status", text: state.offlineStatus }));
@@ -2547,8 +2485,6 @@ async function openBook(slug, shareToken = "") {
   state.activeAudioSlideIdx = null;
   state.pendingSeek = null;
   state.offlineStatus = "";
-  state.feedbackOpen = false;
-  state.feedbackStatus = "";
   state.view = "reader";
   syncBodyViewClass();
   renderTopbar();

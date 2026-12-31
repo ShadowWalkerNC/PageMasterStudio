@@ -724,7 +724,7 @@ test("PWA two-page open-book spread, illustration text-wrap, branding, SW cache 
   assert.match(css, /overflow-wrap:\s*anywhere/);
 
   const sw = fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8");
-  assert.match(sw, /pagemaster-shell-v13/);
+  assert.match(sw, /pagemaster-shell-v14/);
   assert.match(sw, /SW_UPDATED/);
   assert.match(sw, /client\.navigate/);
   assert.match(sw, /cache:\s*"reload"/);
@@ -1499,9 +1499,14 @@ test("release-meta GitHub Releases fallback reports available: true, /app serves
     const appJs = await (await fetch(`${base}/app.js`)).text();
     assert.doesNotMatch(appJs, /hash === "#app" \|\| hash === "#shelf" \|\| s\.authenticated/);
     assert.match(appJs, /return openLandingView\(\);/);
+    assert.doesNotMatch(appJs, /feedbackOpen|feedback-form|Send privately|Private feedback message|Your name|\/feedback\$\{/);
+    assert.match(appJs, /Feedback Inbox/);
+    assert.match(appJs, /\/api\/release\/signal/);
+    const privacy = await (await fetch(base + "/privacy.html")).text();
+    assert.match(privacy, /Book feedback is paused/);
 
     const swJs = await (await fetch(`${base}/sw.js`)).text();
-    assert.match(swJs, /pagemaster-shell-v13/);
+    assert.match(swJs, /pagemaster-shell-v14/);
     assert.match(swJs, /SW_UPDATED/);
     assert.match(swJs, /client\.navigate/);
   } finally {
