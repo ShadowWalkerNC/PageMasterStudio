@@ -1257,7 +1257,7 @@ test("simultaneous multi-session reads, concurrent upload, independent logout, a
   }
 });
 
-test("per-title access controls: public/unlisted/pin, rights-terms gate, separate download, revoke, private feedback, and restart", async () => {
+test("per-title access controls: public/unlisted/pin, rights-terms gate, separate download, revoke, paused feedback, and restart", async () => {
   const libDir = fs.mkdtempSync(path.join(os.tmpdir(), "pm-access-"));
   const secret = "access-test-secret-2026";
   const makeArchive = (title) =>
@@ -1352,17 +1352,41 @@ test("per-title access controls: public/unlisted/pin, rights-terms gate, separat
       403,
     );
 
-    // Unlisted reader submits private feedback -> visible ONLY to authenticated owner
-    const fbPost = await fetch(`${started.base}/api/books/shared-book/feedback?token=${unlistJson.shareToken}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: "Lovely page one!", pageNumber: 1, senderLabel: "Tester" }),
-    });
-    assert.equal(fbPost.status, 201);
-    assert.equal((await fetch(`${started.base}/api/feedback`)).status, 401);
-    const fbInbox = await (await fetch(`${started.base}/api/feedback`, { headers: { Cookie: cookie } })).json();
-    assert.equal(fbInbox.feedback.length, 1);
-    assert.equal(fbInbox.feedback[0].message, "Lovely page one!");
+    // Even a valid share link grants no submission rights. Stale clients get
+    // the same response for nonexistent books, bad tokens and invalid bodies.
+    const inboxPath = path.join(libDir, "private-feedback.jsonl");
+    const assertPaused = async (route, headers = {}) => {
+      for (const body of [
+        JSON.stringify({ senderLabel: "fixture", message: "synthetic", pageNumber: 1 }),
+        "{",
+        "x".repeat(8193),
+      ]) {
+        const result = await fetch(started.base + route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body,
+        });
+        assert.equal(result.status, 403);
+        assert.deepEqual(await result.json(), { error: "Book feedback is paused." });
+      }
+    };
+    const route = "/api/books/shared-book/feedback";
+    await assertPaused("/api/books/missing/feedback");
+    await assertPaused("/api/books/private-book/feedback");
+    await assertPaused(route);
+    await assertPaused(route + "?token=invalid");
+    await assertPaused(route + "?token=" + unlistJson.shareToken);
+    await assertPaused(route, { "X-PageMaster-Token": unlistJson.shareToken });
+    assert.equal(fs.existsSync(inboxPath), false);
+
+    // Seed only the temporary fixture to model an inbox created before the pause.
+    const existing = { id: "legacy", slug: "shared-book", message: "fixture only", pageNumber: 1 };
+    const saved = JSON.stringify(existing) + "\n";
+    fs.writeFileSync(inboxPath, saved, { flag: "wx" });
+    await assertPaused(route, { Cookie: cookie });
+    assert.equal((await fetch(started.base + "/api/feedback")).status, 401);
+    const fbInbox = await (await fetch(started.base + "/api/feedback", { headers: { Cookie: cookie } })).json();
+    assert.deepEqual(fbInbox.feedback, [existing]);
 
     // Rotate token -> old token revoked immediately, new token works
     const rot = await (
@@ -1392,6 +1416,9 @@ test("per-title access controls: public/unlisted/pin, rights-terms gate, separat
     ).json();
     assert.equal(pub.visibility, "public");
     assert.equal(pub.allowDownload, true);
+    await assertPaused(route);
+    await assertPaused(route + "/");
+    assert.equal(fs.readFileSync(inboxPath, "utf8"), saved);
 
     // Restart server -> permissions, public shelf, download permission, and private feedback persist
     await new Promise((resolve) => started.server.close(resolve));
@@ -1407,7 +1434,9 @@ test("per-title access controls: public/unlisted/pin, rights-terms gate, separat
     assert.equal((await fetch(`${started.base}/api/books/shared-book/download`)).status, 200);
     assert.equal((await fetch(`${started.base}/api/books/private-book`)).status, 401);
     const fbAfter = await (await fetch(`${started.base}/api/feedback`, { headers: { Cookie: cookie } })).json();
-    assert.equal(fbAfter.feedback.length, 1);
+    assert.deepEqual(fbAfter.feedback, [existing]);
+    await assertPaused(route);
+    assert.equal(fs.readFileSync(inboxPath, "utf8"), saved);
 
     // Revoke back to PIN-only -> anonymous read & download denied immediately
     await fetch(`${started.base}/api/books/shared-book/access`, {

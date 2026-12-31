@@ -587,6 +587,13 @@ export function createPageMasterServer(options = {}) {
     try {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const pathname = decodeURIComponent(url.pathname);
+      // Pause book feedback for all clients, including cached readers. Reject
+      // before resolving a session, looking up a book or reading a body.
+      if (req.method === "POST" && /^\/api\/books\/[^/]+\/feedback\/?$/.test(pathname)) {
+        sendJson(res, 403, { error: "Book feedback is paused." });
+        return;
+      }
+
       // Unauthenticated health check for Railway / load balancers
       if (pathname === "/api/health" && req.method === "GET") {
         sendJson(res, 200, { ok: true });
@@ -874,55 +881,6 @@ export function createPageMasterServer(options = {}) {
                 ? `/#book/${encodeURIComponent(slug)}?token=${encodeURIComponent(nextMeta.shareToken)}`
                 : null,
           });
-          return;
-        }
-
-        const feedbackPostMatch = pathname.match(/^\/api\/books\/([a-z0-9-]+)\/feedback$/);
-        if (feedbackPostMatch && req.method === "POST") {
-          const slug = feedbackPostMatch[1];
-          const entry = scanLibrary().get(slug);
-          if (!entry) {
-            sendJson(res, 404, { error: "Book not found." });
-            return;
-          }
-          const meta = getBookMeta(slug);
-          if (!isAuthorizedToRead(req, url, meta)) {
-            sendJson(res, meta.visibility === "unlisted" ? 403 : 401, {
-              error: "Authorization required to send feedback for this book.",
-            });
-            return;
-          }
-          let body;
-          try {
-            body = await readJsonBody(req, 8192);
-          } catch (err) {
-            sendJson(res, err.statusCode || 400, { error: err.message });
-            return;
-          }
-          const message = String(body.message ?? "").trim();
-          if (!message || message.length > 1000) {
-            sendJson(res, 400, { error: "Feedback message must be 1 to 1000 characters." });
-            return;
-          }
-          const rawPage = body.pageNumber;
-          const pageNumber =
-            rawPage === undefined || rawPage === null || rawPage === ""
-              ? null
-              : Number.isInteger(Number(rawPage)) && Number(rawPage) >= 1 && Number(rawPage) <= 500
-                ? Number(rawPage)
-                : null;
-          const senderLabel = String(body.senderLabel ?? "").trim().slice(0, 60);
-          const item = {
-            id: crypto.randomBytes(8).toString("hex"),
-            slug,
-            title: entry.book.title,
-            pageNumber,
-            senderLabel,
-            message,
-            createdAt: new Date().toISOString(),
-          };
-          fs.appendFileSync(FEEDBACK_PATH, JSON.stringify(item) + "\n", "utf8");
-          sendJson(res, 201, { ok: true, id: item.id });
           return;
         }
 
