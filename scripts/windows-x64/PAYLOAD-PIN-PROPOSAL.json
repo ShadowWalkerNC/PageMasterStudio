@@ -1,17 +1,17 @@
 {
-  "status": "unsigned 0.1.0 exact Windows payload, fresh install only",
-  "version": "0.1.0",
-  "recipeSha256": "859d501ca9d2971c4654dd8ec87406f2efbc1bd31c59ee1bd72a04c3e647d9ae",
+  "status": "unsigned 0.1.3 exact Windows payload, fresh install only",
+  "version": "0.1.3",
+  "recipeSha256": "f826d0eb6b185181b7b8922ca76ac5eee38d685e2b20f031c94087208928f41e",
   "iconSha256": "3df3a7a7ad799310938f71860e59faf65143403a0f42b58167f42dc6dcb204da",
   "compilerSha256": "65343c225ec88393cc4453b0963caf63f763f42f48cb55736d51893ff2e29d4a",
   "files": {
     "README.md": {
       "bytes": 962,
-      "sha256": "b0e4da2355df78898b4b57bf58b74f3d8ad9e497f7df2cdf5f045835b2925a73"
+      "sha256": "60aba515e932b69afc02dc027e20dec6e8edbdae6982dae219a5f8b53297ac58"
     },
     "CHANGELOG.md": {
-      "bytes": 599,
-      "sha256": "6801e36b1390201961e3997df40a476092bc490e9f8017f88b80602d5b6c787a"
+      "bytes": 1072,
+      "sha256": "0a22e07bb05e2df9b4e4bcbf9bc0eef1390ffdcc5aee30525ad44c3bbec8b7d4"
     },
     "LICENSE-APACHE": {
       "bytes": 11358,
@@ -27,7 +27,7 @@
     },
     "THIRD_PARTY_NOTICES.md": {
       "bytes": 1499,
-      "sha256": "e0c92b0fc47139729b518f8e884dfd4a79b2c4c5289fccb678cf675cabe82ca5"
+      "sha256": "df7a6c68fbf1e96c5773cf2d91231700dd3baaa4009056d7a83acc659dce6744"
     },
     "MPL-SOURCE-ACCESS.md": {
       "bytes": 1582,
@@ -35,19 +35,19 @@
     },
     "UNSIGNED-NOTICE.txt": {
       "bytes": 591,
-      "sha256": "f99643a215df982bd5e0dcf68e43ace174a86a1737021c7a5a84b60f3d8aa828"
+      "sha256": "4a2f2f27f6ceb5f6b2e531b451cfa7025f9edcbd6dfce064f37cb15412dccba5"
     },
     "RELEASE-MANIFEST.json": {
-      "bytes": 973,
-      "sha256": "ac13dadc1fc0162c1fcc19b52330dad6c894e7df7b1d16297691b6e23d609b2c"
+      "bytes": 947,
+      "sha256": "6ee04549de07f532d90882ce076058990d18b3b3ac2b29d71d6f20a24bf8716c"
     },
     "PageMasterStudio.exe": {
-      "bytes": 19451392,
-      "sha256": "0867505bd492b3ab12d5a98a4ccf11f91a40168491ce306520199351cdc6518d"
+      "bytes": 19452416,
+      "sha256": "211538fec134c396097a6424fc47e5dae25b6417677704164008dfb1b1ac3e62"
     },
     "pagemaster-cli.exe": {
       "bytes": 6208512,
-      "sha256": "3ce508c6ac6ef2a8e528af345af6134340eb69086fdc5b04ca75172e7ff28516"
+      "sha256": "f0138d90efbd9ff1db9ac3dec5c66f2ba15eb9d1ce7771cbb98d3ad8fc79aaad"
     },
     "kokoro-setup/Setup-Kokoro.cmd": {
       "bytes": 281,

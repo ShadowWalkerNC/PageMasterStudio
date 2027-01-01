@@ -1,4 +1,4 @@
-# PageMaster Studio 0.1.0
+# PageMaster Studio 0.1.3
 
 Open PageMaster Studio from the Windows Start menu. Microsoft Edge WebView2 Evergreen is required. The command-line tool is pagemaster-cli.exe in the application directory.
 

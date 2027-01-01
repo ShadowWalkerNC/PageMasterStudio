@@ -815,6 +815,8 @@
 
 .quiet-sheet.is-picture-full-bleed.is-contain-plate,
 .quiet-companion-sheet.is-picture-full-bleed.is-contain-plate {
+  /* Fill the grid cell before the image supplies an intrinsic width. */
+  width: 100%;
   background: var(--reader-sheet-bg, #fffdf8) !important;
   display: flex !important;
   flex-direction: column !important;
@@ -836,9 +838,11 @@
 .quiet-companion-sheet.is-picture-full-bleed.is-contain-plate .quiet-companion-plate.is-full-bleed-plate {
   position: relative !important;
   inset: auto !important;
-  flex: 1 1 52% !important;
+  /* The copy below is non-shrinking. Give the illustration the remaining
+     height without cropping artwork or painting over the story. */
+  flex: 1 1 0 !important;
   min-height: 0 !important;
-  max-height: 58% !important;
+  max-height: none !important;
   height: auto !important;
   width: 100% !important;
   display: flex !important;
@@ -1099,4 +1103,73 @@
 }
 @media (max-width: 52rem) {
   .quiet-reader-shell .reader-bottom-bar .reader-count { inline-size: 8rem; }
+}
+
+/* Manual playback must not repaginate the spread when Play becomes Pause. */
+.is-reader .quiet-reader-shell .reader-bottom-bar .voice-player-bar:has(.voice-manual-seek) {
+  & .voice-play-btn {
+    min-inline-size: 4rem;
+    min-block-size: 48px;
+  }
+
+  & :focus-visible {
+    outline-offset: -3px;
+  }
+
+  @media (min-width: 64rem) and (max-width: 75rem) {
+    & .voice-scrubber-group {
+      flex-basis: 8.5rem;
+    }
+  }
+}
+
+/* Reserve the same compact title row on every spread, including manual recordings. */
+@media (min-width: 64rem) and (max-width: 75rem) and (max-height: 760px) {
+  .quiet-reader-shell {
+    &:has(> .reader-resume-banner) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr);
+
+      /* Notices keep their own rows above the flexible reading area. */
+      &:has(> :is(.reader-audio-error, .reader-audio-freshness)) {
+        grid-template-rows: auto auto minmax(0, 1fr);
+      }
+      &:has(> .reader-audio-error):has(> .reader-audio-freshness) {
+        grid-template-rows: auto auto auto minmax(0, 1fr);
+      }
+    }
+
+    & > :is(.reader-audio-error, .reader-audio-freshness, .quiet-workspace, .quiet-markers, .reader-bottom-bar) {
+      grid-column: 1 / -1;
+    }
+
+    & > .reader-resume-banner {
+      padding-block: 0;
+    }
+
+    & > .reader-topbar {
+      min-height: 49px; /* 48px action plus the border */
+    }
+
+    & .reader-resume-actions :focus-visible {
+      outline-offset: -3px;
+    }
+  }
+
+  .quiet-reader-shell:has(.voice-segment-slot) {
+    /* Wrap beside navigation while reserving a full line for the phrase. */
+    & .reader-bottom-bar .voice-player-bar {
+      flex: 1 1 35rem;
+      row-gap: 3px;
+    }
+
+    & .reader-bottom-bar .voice-player-bar .voice-play-btn {
+      min-height: 48px;
+    }
+
+    & .voice-player-bar :focus-visible {
+      outline-offset: -3px;
+    }
+  }
 }

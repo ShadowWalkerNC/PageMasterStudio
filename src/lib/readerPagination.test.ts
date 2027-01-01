@@ -39,6 +39,21 @@ function makePage(id: string, text: string, hasArt = false): PublicationPage {
 }
 
 describe("readerPagination", () => {
+  it("avoids an orphan on a facing leaf only when both measured slices fit", () => {
+    const words = Array.from({ length: 37 }, (_, i) => String(i + 1));
+    words[28] += ".";
+    const parsed = buildPageRenderBlocks(words.join(" "));
+    const measure = (blocks: ReturnType<typeof sliceRenderBlocks>) =>
+      extractWordsFromRenderBlocks(blocks).length * 20;
+    const ranges = paginatePageByMeasure(parsed, i => i === 0 ? 720 : 180, measure);
+    expect(ranges).toEqual([[0, 29], [29, 37]]);
+    expect(ranges.flatMap(([a, b]) =>
+      extractWordsFromRenderBlocks(sliceRenderBlocks(parsed.blocks, a, b))
+    )).toEqual(words);
+    expect(paginatePageByMeasure(parsed, i => i === 0 ? 720 : 48, measure))
+      .toEqual([[0, 36], [36, 37]]);
+  });
+
   it("keeps a visible spread stable while later pages acquire more slices", () => {
     const pages = Array.from({ length: 29 }, (_, i) => makePage("p" + i, "First second third"));
     const initial = buildReaderSlots(pages, {}, { p0: [[0, 1], [1, 3]] });

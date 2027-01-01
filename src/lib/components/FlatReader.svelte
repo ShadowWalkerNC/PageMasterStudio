@@ -217,10 +217,10 @@
     return page ? { pageId: page.id, pagePosition: pageIdx, wordIndex: 0 } : null;
   }
 
-  function anchorToSlot(slot: ReaderSlot | null | undefined) {
+  function anchorToSlot(slot: ReaderSlot | null | undefined, restoredWord?: number) {
     anchoredPageLocator =
       slot && slot.kind === "page-slice"
-        ? { pageId: slot.pageId, pagePosition: slot.pageIndex, wordIndex: slot.startWordIndex }
+        ? { pageId: slot.pageId, pagePosition: slot.pageIndex, wordIndex: restoredWord ?? slot.startWordIndex }
         : null;
   }
 
@@ -264,6 +264,9 @@
 
   // Measure open-book stage container for true viewport-fit pagination
   $effect(() => {
+    // A restored bookmark adds a banner. Measure that height before the
+    // first resumed paint instead of waiting for the resize callback.
+    void resumeBanner;
     const el = stageCenterEl;
     if (!el || typeof ResizeObserver === "undefined") return;
     const update = () => {
@@ -737,7 +740,8 @@
       version: 1,
       pageId: targetSlot.pageId,
       pagePosition: targetSlot.pageIndex,
-      wordIndex: targetSlot.startWordIndex,
+      // A resumed word can lie inside a slice. Only fresh navigation starts at its boundary.
+      wordIndex: anchoredPageLocator?.wordIndex ?? targetSlot.startWordIndex,
       updatedAt: Date.now(),
     };
     saveLocalBookmark(publication.id, bm);
@@ -751,9 +755,10 @@
   let pageTurn = $state<"a" | "b" | null>(null);
   let pageTurnDirection = $state<"forward" | "backward">("forward");
 
-  function setSlot(nextSlotIdx: number, preservePendingAutoPlay = false, userAction = true) {
+  function setSlot(nextSlotIdx: number, preservePendingAutoPlay = false, userAction = true, restoredWord?: number) {
     const clamped = Math.min(Math.max(0, nextSlotIdx), maxSlot);
     if (clamped === slotIndex) return;
+    cancelSwipe();
     const turnStartMs = nowMs();
     if (userAction) {
       userNavigatedSinceOpen = true;
@@ -786,7 +791,7 @@
       audioDuration = 0;
     }
     lastSyncProbePages = 0;
-    anchorToSlot(targetSlot);
+    anchorToSlot(targetSlot, restoredWord);
     slotIndex = clamped;
     if (userAction && resumeBanner?.mode === "resumed") {
       resumeBanner = null;
@@ -1062,8 +1067,7 @@
       }
     }
   });
-  let touchStartX = $state<number | null>(null);
-  let touchStartY = $state<number | null>(null);
+  let swipe: { id: number; x: number; y: number; slot: ReaderSlot } | null = null;
   let drawing = false;
   let currentStroke: InkPoint[] | null = null;
 
@@ -1165,11 +1169,15 @@
       companionPage?.image_alt?.trim() ||
       `${publication.title} spread illustration`,
   );
+  // Reserve the text-bearing plate while its own image is pending. A resolved
+  // null (including a failed read) has a matching key and falls back to text.
+  let activeHasCopy = $derived(Boolean(current?.text.trim() || current?.caption.trim()));
+  let companionHasCopy = $derived(Boolean(companionPage?.text.trim() || companionPage?.caption.trim()));
   let activeFullBleed = $derived(
     !isCover &&
       !isSharedSpreadArt &&
       activeSlot.showArt &&
-      imageUri !== null &&
+      (imageUri !== null || (activeHasCopy && currentImageKey !== null && currentImageKey !== loadedImageKey)) &&
       current !== null &&
       current.layout !== "text-only" &&
       (current.layout === "full-bleed" || (isKidsMode && !wrapArt)),
@@ -1178,7 +1186,7 @@
     !isCover &&
       !isSharedSpreadArt &&
       Boolean(companionSlot?.showArt) &&
-      companionImageUri !== null &&
+      (companionImageUri !== null || (companionHasCopy && companionImageKey !== null && companionImageKey !== loadedCompanionImageKey)) &&
       companionPage !== null &&
       companionPage.layout !== "text-only" &&
       (companionPage.layout === "full-bleed" || (isKidsMode && !wrapArt)),
@@ -1186,8 +1194,6 @@
   // No content-aware safe artwork region is stored in the publication.
   // A text-bearing illustration therefore gets its own area; never cover a
   // narrative subject with an opaque automatic plaque.
-  let activeHasCopy = $derived(Boolean(current?.text.trim() || current?.caption.trim()));
-  let companionHasCopy = $derived(Boolean(companionPage?.text.trim() || companionPage?.caption.trim()));
   let separateSpreadCopy = $derived(isSharedSpreadArt && (activeHasCopy || companionHasCopy));
   let activeContainedArt = $derived(activeFullBleed && (activeHasCopy || (current?.image_fit === "contain" && current.layout !== "full-bleed")));
   let companionContainedArt = $derived(companionFullBleed && (companionHasCopy || (companionPage?.image_fit === "contain" && companionPage.layout !== "full-bleed")));
@@ -1587,7 +1593,7 @@
           const targetSlot = resolveSlotForLocator(slots, bm);
           if (targetSlot > 0) {
             slotIndex = targetSlot;
-            anchorToSlot(slots[targetSlot]);
+            anchorToSlot(slots[targetSlot], bm.wordIndex);
             resumeBanner = {
               mode: "resumed",
               pagePosition: bm.pagePosition,
@@ -1611,7 +1617,7 @@
           const targetSlot = resolveSlotForLocator(slots, bm);
           if (targetSlot > 0) {
             slotIndex = targetSlot;
-            anchorToSlot(slots[targetSlot]);
+            anchorToSlot(slots[targetSlot], bm.wordIndex);
             resumeBanner = {
               mode: "resumed",
               pagePosition: bm.pagePosition,
@@ -2043,28 +2049,38 @@
     }
   }
 
+  function cancelSwipe() {
+    swipe = null;
+  }
+
   function handleTouchStart(event: TouchEvent) {
     const touch = event.touches[0];
-    touchStartX = touch?.clientX ?? null;
-    touchStartY = touch?.clientY ?? null;
+    swipe = !annotating && event.touches.length === 1 && touch
+      ? { id: touch.identifier, x: touch.clientX, y: touch.clientY, slot: activeSlot }
+      : null;
   }
 
   function handleTouchEnd(event: TouchEvent) {
-    if (touchStartX === null || touchStartY === null) return;
+    // Only the initiating finger may finish a swipe on the same leaf.
+    const start = swipe;
+    cancelSwipe();
+    if (!start || annotating || start.slot !== activeSlot || event.touches.length) return;
     const touch = event.changedTouches[0];
-    const endX = touch?.clientX ?? touchStartX;
-    const endY = touch?.clientY ?? touchStartY;
-    const dx = endX - touchStartX;
-    const dy = endY - touchStartY;
-    touchStartX = null;
-    touchStartY = null;
+    if (event.changedTouches.length !== 1 || touch?.identifier !== start.id) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
     if (Math.abs(dx) <= Math.abs(dy)) return;
     if (dx <= -48) next();
     else if (dx >= 48) prev();
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window
+  onkeydown={handleKeydown}
+  onblur={cancelSwipe}
+  ontouchcancel={cancelSwipe}
+  ontouchstart={(event) => { if (event.touches.length > 1) cancelSwipe(); }}
+/>
 
 <section
   bind:this={readerShellEl}
@@ -2324,7 +2340,7 @@
               const saved = resumeBanner;
               if (!saved) return;
               stopAudio();
-              setSlot(resolveSlotForLocator(slots, saved), false, true);
+              setSlot(resolveSlotForLocator(slots, saved), false, true, saved.wordIndex);
               resumeBanner = null;
             }}
           >
@@ -2461,6 +2477,8 @@
                           <figcaption>{current.caption}</figcaption>
                         {/if}
                       </figure>
+                    {:else if activeContainedArt}
+                      <span class="reader-art quiet-plate is-full-bleed-plate" aria-hidden="true"></span>
                     {/if}
 
                     <div class="reader-text-block quiet-text-column" class:art-only={hasPageArt && !activeHasCopy}>
@@ -2560,6 +2578,8 @@
                           <span class="quiet-companion-caption">{companionPage.caption}</span>
                         {/if}
                       </span>
+                    {:else if companionContainedArt}
+                      <span class="quiet-companion-plate is-full-bleed-plate" aria-hidden="true"></span>
                     {/if}
                     <span class={`quiet-companion-prose align-${companionPage.text_align} size-${companionPage.font_size}`} class:art-only={companionHasArt && !companionHasCopy}>
                       {#if companionBlocks.length > 0}
