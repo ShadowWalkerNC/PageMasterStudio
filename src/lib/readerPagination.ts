@@ -510,6 +510,30 @@ export function paginatePageByMeasure(
         hi = mid - 1;
       }
     }
+    // A greedy fit can strand a word on the facing leaf. Only move a break
+    // when both resulting slices fit their own measured budgets.
+    const tail = totalWords - start - best;
+    if (tail > 0 && tail < 4 && best >= 7 && ranges.length + 1 < maxSlices) {
+      const words = extractWordsFromRenderBlocks(remainingSlice);
+      const nextBudget = Math.max(48, budgetForSlice(ranges.length + 1));
+      const firstBreak = Math.max(4, words.length - 12);
+      const breaks: number[] = [];
+      for (let i = words.length - 4; i >= firstBreak; i--) {
+        if (/[.!?…]["'’”)]*$/u.test(words[i - 1])) breaks.push(i);
+      }
+      // Prefer a sentence boundary, then a short phrase if the last sentence is long.
+      breaks.push(Math.max(4, words.length - 6), words.length - 4);
+      for (const split of new Set(breaks)) {
+        const mid = start + split;
+        if (
+          measureBlocksHeight(sliceRenderBlocks(parsed.blocks, mid, totalWords)) <= nextBudget &&
+          measureBlocksHeight(sliceRenderBlocks(parsed.blocks, start, mid)) <= budget
+        ) {
+          best = split;
+          break;
+        }
+      }
+    }
     ranges.push([start, start + best]);
     start += best;
   }

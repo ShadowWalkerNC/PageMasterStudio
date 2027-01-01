@@ -934,7 +934,11 @@ describe("FlatReader narration integration", () => {
       expect(hPic.querySelector(".quiet-companion-sheet.is-picture-full-bleed")).not.toBeNull();
     });
     expect(hPic.querySelector(".quiet-open-book.is-shared-spread-art")).toBeNull();
-    expect(hPic.querySelector(".quiet-sheet.is-contain-plate .quiet-plate img.fit-contain")).not.toBeNull();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(hPic.querySelector(".quiet-sheet.is-contain-plate .quiet-plate img.fit-contain")).not.toBeNull();
+      expect(hPic.querySelector(".quiet-companion-sheet.is-contain-plate img")).not.toBeNull();
+    });
     expect(hPic.querySelector(".quiet-companion-sheet.is-contain-plate")).not.toBeNull();
     expect(hPic.querySelector(".reader-overlay-caption")?.textContent?.trim()).toBe("Owl plate caption");
     expect(hPic.querySelector(".quiet-plate figcaption")).toBeNull();
@@ -993,6 +997,47 @@ describe("FlatReader narration integration", () => {
     const style = hLong.querySelector(".quiet-open-book")?.getAttribute("style") ?? "";
     expect(style).toContain("--quiet-scale: 1.61");
     expect(hLong.querySelector(".reader-text-block")?.textContent).toContain("TAIL_MARKER_END");
+  });
+
+  it("commits one turn only for an uninterrupted single-finger swipe", async () => {
+    installSpreadMatchMedia(false);
+    const { host } = mountReader(makePublication(), { initialIndex: 1 });
+    const sheet = () => host.querySelector<HTMLElement>(".screen-page")!;
+    await vi.waitFor(() => expect(sheet()?.getAttribute("aria-label")).toBe("Page 1 of 4"));
+    mockedApi.saveReaderState.mockClear();
+    const finger = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 100 });
+    const a = finger(7, 400);
+    const b = finger(9, 180);
+    const end = finger(7, 220);
+    const touch = (type: string, touches: typeof a[], changed: typeof a) => {
+      sheet().dispatchEvent(Object.assign(new Event(type, { bubbles: true }), {
+        touches, changedTouches: [changed],
+      }));
+      flushSync();
+    };
+    touch("touchstart", [a], a);
+    touch("touchstart", [a, b], b);
+    touch("touchend", [a], b);
+    touch("touchend", [], a);
+    touch("touchstart", [a], a);
+    touch("touchcancel", [], a);
+    touch("touchend", [], end);
+    touch("touchstart", [a], a);
+    window.dispatchEvent(new Event("blur"));
+    touch("touchend", [], end);
+    expect(mockedApi.saveReaderState).not.toHaveBeenCalled();
+    expect(sheet().getAttribute("aria-label")).toBe("Page 1 of 4");
+
+    touch("touchstart", [a], a);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    flushSync();
+    touch("touchend", [], end);
+    expect(sheet().getAttribute("aria-label")).toBe("Page 2 of 4");
+    touch("touchstart", [a], a);
+    touch("touchend", [], end);
+    expect(sheet().getAttribute("aria-label")).toBe("Page 3 of 4");
+    expect(mockedApi.saveReaderState.mock.calls.map(call => JSON.parse(call[2]).pageId))
+      .toEqual(["p2", "p3"]);
   });
 
   it("renders a two-page open-book spread, turns full spreads on Next, and persists bookmark resume", async () => {
@@ -1116,6 +1161,42 @@ describe("FlatReader narration integration", () => {
       expect(host.querySelector(".quiet-sheet")?.getAttribute("aria-label")).toBe("Page 3 of 3");
       expect(host.querySelector(".reader-count")?.textContent?.trim()).toBe("Page 3 of 3");
     });
+  });
+
+  it("preserves an interior word on resume, dismissal and explicit return from the cover", async () => {
+    installSpreadMatchMedia(true);
+    const pub = makePublication();
+    pub.pages[1].text = Array.from({ length: 160 }, (_, i) => `unit${i}`).join(" ");
+    const key = `pagemaster.bookmark.v1.${pub.id}`;
+    const saved = { version: 1, pageId: pub.pages[1].id, pagePosition: 2, wordIndex: 125, updatedAt: 5000 };
+    localStorage.setItem(key, JSON.stringify(saved));
+    const { host } = mountReader(pub);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(host.querySelector(".reader-resume-banner")).not.toBeNull();
+    });
+    const action = (name: string) => {
+      const btn = Array.from(host.querySelectorAll("button")).find(b => b.textContent?.trim() === name);
+      expect(btn).toBeDefined();
+      btn!.click();
+      flushSync();
+    };
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(saved);
+    action("Restart from Cover");
+    expect(JSON.parse(localStorage.getItem(key)!).pagePosition).toBe(0);
+    action("Resume Page 2");
+    const restored = JSON.parse(localStorage.getItem(key)!);
+    expect(restored).toMatchObject({ pageId: saved.pageId, pagePosition: 2, wordIndex: 125 });
+    expect(mockedApi.saveReaderState).toHaveBeenCalledWith(pub.id, "pm-bookmark", JSON.stringify(restored), "[]");
+    const reopened = mountReader(pub);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(reopened.host.querySelector(".reader-resume-banner")).not.toBeNull();
+    });
+    const dismiss = reopened.host.querySelectorAll<HTMLButtonElement>(".reader-resume-actions button")[1];
+    dismiss.click();
+    flushSync();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(restored);
   });
 
   it("prefers newer local bookmark over stale DB row and never auto-jumps after user navigates during async load", async () => {

@@ -1,4 +1,4 @@
-# Third-party notices – PageMaster Studio 0.1.0
+# Third-party notices – PageMaster Studio 0.1.3
 
 PageMaster project declares MIT OR Apache-2.0. The original MIT notice is unchanged. LICENSE-APACHE is the official complete Apache-2.0 text, replacing a malformed historical notice; no relicensing or ownership change.
 

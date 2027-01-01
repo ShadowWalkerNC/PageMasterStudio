@@ -1,4 +1,4 @@
-PageMaster Studio 0.1.0 for Windows x64
+PageMaster Studio 0.1.3 for Windows x64
 
 This installer and the application executables are unsigned. Windows cannot confirm their publisher. Check the installer SHA-256 against the one supplied independently by the distributor. If the hash is different or the source is uncertain, cancel. Do not disable Windows protections or bypass security warnings.
 

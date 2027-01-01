@@ -17,7 +17,7 @@ function Plain($p){
 }
 if((Digest $Lock) -ne $ExpectedLockSha256.ToLowerInvariant()){throw 'Independent lock digest mismatch'}
 $m=Get-Content -Raw -LiteralPath $Lock|ConvertFrom-Json
-if($m.version -ne '0.1.0' -or $m.status -ne 'unsigned 0.1.0 exact Windows payload, fresh install only'){throw 'Wrong candidate'}
+if($m.version -ne '0.1.3' -or $m.status -ne 'unsigned 0.1.3 exact Windows payload, fresh install only'){throw 'Wrong candidate'}
 if((Digest (Join-Path $PSScriptRoot 'PageMasterStudio.nsi')) -ne $m.recipeSha256){throw 'Recipe mismatch'}
 if((Digest (Plain $Icon).FullName) -ne $m.iconSha256){throw 'Icon mismatch'}
 if((Digest (Plain $Compiler).FullName) -ne $m.compilerSha256){throw 'Compiler mismatch'}

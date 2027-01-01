@@ -30,11 +30,11 @@ SetCompressor /SOLID zlib
 Name "PageMaster Studio"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\PageMasterStudio"
-VIProductVersion "0.1.0.0"
+VIProductVersion "0.1.3.0"
 VIAddVersionKey "ProductName" "PageMaster Studio"
-VIAddVersionKey "FileDescription" "PageMaster Studio 0.1.0 Setup for Windows x64 (unsigned)"
-VIAddVersionKey "ProductVersion" "0.1.0"
-VIAddVersionKey "FileVersion" "0.1.0"
+VIAddVersionKey "FileDescription" "PageMaster Studio 0.1.3 Setup for Windows x64 (unsigned)"
+VIAddVersionKey "ProductVersion" "0.1.3"
+VIAddVersionKey "FileVersion" "0.1.3"
 VIAddVersionKey "LegalCopyright" "PageMaster contributors"
 Var CheckPath
 Var PlainOK
@@ -241,7 +241,7 @@ Section "PageMaster Studio (reader, builder, CLI)" SEC_CORE
  SetRegView 64
  WriteRegStr HKCU "${NSIS_KEY}" "ProductId" "${ID}"
  WriteRegStr HKCU "${NSIS_KEY}" "DisplayName" "PageMaster Studio"
- WriteRegStr HKCU "${NSIS_KEY}" "DisplayVersion" "0.1.0"
+ WriteRegStr HKCU "${NSIS_KEY}" "DisplayVersion" "0.1.3"
  WriteRegStr HKCU "${NSIS_KEY}" "DisplayIcon" '$\"$INSTDIR\PageMasterStudio.ico$\",0'
  WriteRegStr HKCU "${NSIS_KEY}" "InstallLocation" "$INSTDIR"
  WriteRegStr HKCU "${NSIS_KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
